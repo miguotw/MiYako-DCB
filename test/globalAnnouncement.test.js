@@ -2,7 +2,7 @@
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { ChannelType, Collection, PermissionFlagsBits } = require('discord.js');
+const { ChannelType, Collection, MessageFlags, PermissionFlagsBits } = require('discord.js');
 const { loadConfig } = require('../core/config');
 const { createCommand } = require('../src/commands/globalAnnouncement');
 
@@ -17,8 +17,12 @@ function testConfig() {
     return config;
 }
 
-function embedDescription(payload) {
-    return payload.embeds[0].data?.description ?? payload.embeds[0].description;
+function statusDescription(payload) {
+    assert.equal(payload.flags, MessageFlags.IsComponentsV2);
+    assert.deepEqual(payload.embeds, []);
+    assert.equal(payload.content, null);
+    assert.equal(payload.components.length, 1);
+    return payload.components[0].toJSON().components[1].content;
 }
 
 function createChannel({
@@ -148,7 +152,7 @@ test('預覽允許省略 Banner，但拒絕沒有主要內文的來源訊息', a
         sourceMessage: { id: SOURCE_MESSAGE_ID, content: '   ', attachments: new Collection() }
     });
     await command.execute(empty, {});
-    assert.match(embedDescription(empty.replies.at(-1)[1]), /來源訊息必須包含主要文字內容/);
+    assert.match(statusDescription(empty.replies.at(-1)[1]), /來源訊息必須包含主要文字內容/);
 });
 
 test('新預覽取代舊預覽，舊按鈕不會清除新 session，取消與過期均為單次操作', async () => {
@@ -166,23 +170,23 @@ test('新預覽取代舊預覽，舊按鈕不會清除新 session，取消與過
     await command.execute(newPreview, {});
     const oldButton = createInteraction({ customId: confirmationId(oldPreview) });
     await command.buttonHandlers.global_announcement_confirm(oldButton, {});
-    assert.match(embedDescription(oldButton.replies.at(-1)[1]), /已失效/);
+    assert.match(statusDescription(oldButton.replies.at(-1)[1]), /已失效/);
     assert.equal(command._test.sessions.get(PROVIDER_ID).token, 'new-token');
 
     const cancel = createInteraction({ customId: confirmationId(newPreview, 'cancel') });
     await command.buttonHandlers.global_announcement_cancel(cancel, {});
-    assert.match(embedDescription(cancel.replies.at(-1)[1]), /已取消/);
+    assert.match(statusDescription(cancel.replies.at(-1)[1]), /已取消/);
     assert.equal(command._test.sessions.size, 0);
     const duplicateCancel = createInteraction({ customId: cancel.customId });
     await command.buttonHandlers.global_announcement_cancel(duplicateCancel, {});
-    assert.match(embedDescription(duplicateCancel.replies.at(-1)[1]), /已失效/);
+    assert.match(statusDescription(duplicateCancel.replies.at(-1)[1]), /已失效/);
 
     const expiring = createInteraction();
     await command.execute(expiring, {});
     currentTime += 10 * 60 * 1000;
     const expired = createInteraction({ customId: confirmationId(expiring) });
     await command.buttonHandlers.global_announcement_confirm(expired, {});
-    assert.match(embedDescription(expired.replies.at(-1)[1]), /已失效/);
+    assert.match(statusDescription(expired.replies.at(-1)[1]), /已失效/);
 });
 
 test('廣播優先系統頻道，安全備援排除 NSFW 並依頻道位置選擇', async () => {
@@ -255,7 +259,7 @@ test('確認發布只執行一次，並彙總系統、備援、無頻道與失�
     const confirm = createInteraction({ guilds, customId: confirmationId(preview) });
     await command.buttonHandlers.global_announcement_confirm(confirm, { signal: new AbortController().signal });
 
-    const summary = embedDescription(confirm.replies.at(-1)[1]);
+    const summary = statusDescription(confirm.replies.at(-1)[1]);
     assert.match(summary, /系統頻道成功：\*\*1\*\*/);
     assert.match(summary, /備援頻道成功：\*\*1\*\*/);
     assert.match(summary, /無可用頻道：\*\*1\*\*/);
@@ -264,7 +268,7 @@ test('確認發布只執行一次，並彙總系統、備援、無頻道與失�
 
     const duplicate = createInteraction({ guilds, customId: confirm.customId });
     await command.buttonHandlers.global_announcement_confirm(duplicate, {});
-    assert.match(embedDescription(duplicate.replies.at(-1)[1]), /已失效/);
+    assert.match(statusDescription(duplicate.replies.at(-1)[1]), /已失效/);
     assert.equal(system.sent.length + fallback.sent.length + failed.sent.length, 3);
 });
 
@@ -297,7 +301,7 @@ test('全域發布維持五路 worker，進行中會拒絕建立另一份預覽'
 
     const competing = createInteraction({ guilds });
     await command.execute(competing, {});
-    assert.match(embedDescription(competing.replies.at(-1)[1]), /已有一則全域消息正在發布/);
+    assert.match(statusDescription(competing.replies.at(-1)[1]), /已有一則全域消息正在發布/);
     await publishing;
     assert.equal(maximumActive, 5);
 });

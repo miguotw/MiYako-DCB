@@ -225,7 +225,7 @@ test('一言 API 失敗時使用共用錯誤回覆', async () => {
     assert.equal(interaction.replies.length, 1);
     const [method, payload] = interaction.replies[0];
     assert.equal(method, 'editReply');
-    assert.match(payload.embeds[0].toJSON().description, /一言 API 無法連線.*\n.*\n事件 ID：/);
+    assert.match(payload.components[0].toJSON().components[1].content, /一言 API 無法連線.*\n.*\n```\n[0-9a-f-]{36}\n```$/);
 });
 
 test('Minecraft 玩家外觀以 Components V2 顯示頭像、全身圖、來源和下載按鈕', async () => {
@@ -265,13 +265,13 @@ test('Minecraft 玩家外觀回覆失敗時使用共用錯誤回覆', async () =
     const player = createInteraction({ subcommand: '玩家外觀資訊', '玩家名稱': 'Steve' });
     const editReply = player.editReply.bind(player);
     player.editReply = async payload => {
-        if (payload.flags === MessageFlags.IsComponentsV2) throw new Error('Discord 回覆失敗');
+        if (!payload.embeds) throw new Error('Discord 回覆失敗');
         return editReply(payload);
     };
     await command.execute(player, {});
     const [method, payload] = player.replies[0];
     assert.equal(method, 'editReply');
-    assert.match(payload.embeds[0].toJSON().description, /Discord 回覆失敗/);
+    assert.match(payload.components[0].toJSON().components[1].content, /Discord 回覆失敗/);
 });
 
 test('Minecraft 伺服器指令使用 fake transport，且預設圖示不依賴 CWD', async () => {
@@ -332,7 +332,7 @@ test('Minecraft 伺服器指令使用 fake transport，且預設圖示不依賴 
     const missing = createInteraction({ subcommand: '伺服器狀態資訊' });
     await command.execute(missing, {});
     assert.equal(missing.replies.at(-1)[0], 'editReply');
-    assert.match(missing.replies.at(-1)[1].embeds[0].toJSON().description, /請選擇預設伺服器/);
+    assert.match(missing.replies.at(-1)[1].components[0].toJSON().components[1].content, /請選擇預設伺服器/);
 });
 
 test('時間戳指令涵蓋立即回覆、Modal 與輸入驗證', async () => {
@@ -467,14 +467,17 @@ test('臨時語音移除使用已設定頻道下拉選單，並拒絕過期選�
     remove.values = [voiceChannel.id];
     await temporaryVoice.componentHandlers.temporary_voice_remove_select(remove, context);
     assert.equal(remove.replies.at(-1)[0], 'update');
-    assert.deepEqual(remove.replies.at(-1)[1].components, []);
+    const result = remove.replies.at(-1)[1];
+    assert.deepEqual(result.embeds, []);
+    assert.equal(result.components.length, 1);
+    assert.match(result.components[0].toJSON().components[1].content, /已移除入口/);
 
     await temporaryVoice.componentHandlers.temporary_voice_remove_select(remove, context);
-    assert.match(remove.replies.at(-1)[1].embeds[0].data.description, /已不存在/);
+    assert.match(remove.replies.at(-1)[1].components[0].toJSON().components[1].content, /已不存在/);
 
     const empty = createInteraction({ subcommand: '移除', guildChannels });
     await temporaryVoice.execute(empty, context);
-    assert.match(empty.replies.at(-1)[1].embeds[0].data.description, /目前沒有已設定/);
+    assert.match(empty.replies.at(-1)[1].components[0].toJSON().components[1].content, /目前沒有已設定/);
 });
 
 test('臨時語音移除選單每頁最多 25 筆並可切換頁面', async t => {

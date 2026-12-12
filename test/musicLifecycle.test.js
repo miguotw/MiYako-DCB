@@ -172,12 +172,12 @@ test('音樂面板、序列、暫停、移除、清空與 preparation 狀態皆�
     interaction.replied = false;
     interaction.message = { ...panelMessage, id: 'stale-panel' };
     await command.buttonHandlers.music_summon(interaction, context);
-    assert.match(calls.at(-1)[1].embeds[0].data.description, /面板已過期/);
+    assert.match(calls.at(-1)[1].components[0].toJSON().components[1].content, /面板已過期/);
     interaction.replied = false;
     interaction.message = panelMessage;
     interaction.member.voice.channel = null;
     await command.buttonHandlers.music_summon(interaction, context);
-    assert.match(calls.at(-1)[1].embeds[0].data.description, /先加入語音頻道/);
+    assert.match(calls.at(-1)[1].components[0].toJSON().components[1].content, /先加入語音頻道/);
     interaction.member.voice.channel = voiceChannel;
 
     interaction.customId = 'music_request';

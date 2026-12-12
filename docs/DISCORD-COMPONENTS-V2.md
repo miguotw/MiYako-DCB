@@ -6,6 +6,21 @@
 
 `/麥塊 玩家外觀資訊` 的 Components V2 版面於 2026-12-12 通過驗收。卡片依序顯示玩家名稱與右側頭像、以 `Media Gallery` 顯示的 Hero 全身圖，以及圖片來源。下載按鈕置於卡片下方。Hero 全身圖載入失敗已另記為 [BUG-001](BUGS.md)，待確認 StarLight Skins 端點與舊版 Embed 的實際表現。
 
+## 批次 2.1 驗收狀態
+
+使用者已確認測試 Bot 的 Discord 客戶端實機驗收通過。此批涵蓋共用成功、驗證失敗與系統錯誤回覆，以及全域公告的操作結果。卡片由標題與內文兩個 `Text Display` 組成，系統錯誤的事件 ID 以獨立的程式碼區塊呈現，方便複製並與日誌比對。公告正文在批次 2.2 遷移。
+
+共用狀態卡片預設隱藏側邊色。要顯示側邊色，在 `config.yml` 的既有 `embed` 區塊加入下列設定，然後重啟 Bot。
+
+```yaml
+embed:
+  showStatusAccentColor: true
+```
+
+開啟後，成功卡片使用 `embed.color.success`，驗證失敗與系統錯誤卡片使用 `embed.color.error`。省略 `showStatusAccentColor` 或設為 `false` 時都會隱藏側邊色。 [設定範例](../config_example/config.yml)
+
+離線驗證中，設定與回覆的 26 項測試及 smoke test 通過。`npm run check` 有 257 項通過，兩項 Bilibili HTTP 412 測試失敗和整體函式覆蓋率低於 80% 門檻，均在修改前重現。
+
 ## 卡片版面規則
 
 - 每個卡片模組若有標題，統一在 `TextDisplay` 使用 `###`（Markdown 三級標題）。無標題的模組可省略標題。

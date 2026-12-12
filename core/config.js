@@ -85,6 +85,7 @@ const baseConfigSchema = strictObject({
         timezone: integerRange('log.timezone', -12, 14)
     }),
     embed: strictObject({
+        showStatusAccentColor: z.boolean().default(false),
         color: strictObject({
             default: color('embed.color.default'),
             success: color('embed.color.success'),

@@ -46,6 +46,8 @@ chmod 600 config/config.yml config/configCommands.yml config/configModules.yml
 
 設定路徑預設為專案根目錄的 `config/`。可用 `MIYAKO_CONFIG_DIR` 指定其他目錄；相對路徑仍以專案根目錄解析，不受啟動 CWD 影響。
 
+`config.yml` 的 `embed.showStatusAccentColor` 預設為 `false`。設為 `true` 並重啟 Bot 後，共用成功卡片使用 `embed.color.success`，驗證失敗與系統錯誤卡片使用 `embed.color.error`。
+
 `startup.guildId` 是選填的測試伺服器 ID，只有 `deploy:guild` 與 `undeploy:guild` 會使用；只操作全域指令的正式環境可以省略。若有填寫，必須是有效的 Discord Snowflake。
 
 重要容量設定：
@@ -137,7 +139,7 @@ npm run undeploy:guild
 { client, config, logger, router, http, store, scheduler, processManager, signal }
 ```
 
-Router 對 Slash、Modal、Button 與所有 Select 分別維護 exact/prefix Map。prefix 只匹配 `prefix:<非空 payload>`；啟動時會拒絕重複 route、namespace 覆蓋與不同 access 的覆蓋。管理員與 `about.provider` 服務提供者權限均由 Router 統一檢查，Discord default permissions 只作管理指令的介面 gate。未知、過期或關機中的互動會立即收到私密 validation Embed。
+Router 對 Slash、Modal、Button 與所有 Select 分別維護 exact/prefix Map。prefix 只匹配 `prefix:<非空 payload>`；啟動時會拒絕重複 route、namespace 覆蓋與不同 access 的覆蓋。管理員與 `about.provider` 服務提供者權限均由 Router 統一檢查，Discord default permissions 只作管理指令的介面 gate。未知、過期或關機中的互動會立即收到私密的 Components V2 驗證回覆。
 
 互動系統錯誤由 `errorReply()` 單點記錄，終端與 Discord 日誌各只送一次。使用者回覆只包含經 secret/control-character／路徑遮罩及截斷的錯誤第一行與事件 ID，不包含 stack 或 debug details；可預期的 Discord 輸入錯誤使用 validation 回覆且不寫 ERROR 日誌。
 
@@ -262,7 +264,7 @@ Coverage 明確包含 `index.js`、`core/`、`src/`、`util/`、`scripts/` 的�
 - 新設定同步修改 strict schema、`config_example/`、測試與 README。
 - 新 runtime 資料同步修改 store registry、測試、備份與恢復說明。
 - Command 與 interaction handler 維持 `(interaction, context)`，不得重新引入全域 config、`client.commands` 或動態 client 屬性。
-- 成功、驗證與未知錯誤使用 `infoReply`、`validationReply`、`errorReply`；功能內容與進度可使用專用 Embed。
+- 共用狀態回覆使用 Components V2。成功、驗證與未知錯誤分別由 `infoReply`、`validationReply`、`errorReply` 處理。功能內容與進度可有專用版面。
 - 中文註釋只解釋原因、不變量與補償流程，不逐行重述程式碼。
 - 提交前執行 `npm run check`；依賴變更必須同步提交 `package-lock.json`。
 

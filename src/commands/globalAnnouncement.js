@@ -176,7 +176,7 @@ function summarizeResults(results) {
 
 function createCommand(config, dependencies = {}) {
     const { sendLog } = createLogTools(config);
-    const { createStatusEmbed, errorReply, infoReply, validationReply } = createReplyTools(config);
+    const { errorReply, infoReply, validationReply } = createReplyTools(config);
     const now = dependencies.now || Date.now;
     const randomUUID = dependencies.randomUUID || crypto.randomUUID;
     const sessions = new Map();
@@ -224,11 +224,8 @@ function createCommand(config, dependencies = {}) {
             } else {
                 await sendLog(interaction.client, `📢 全域消息發布完成，成功發送至 ${summary.success} 個伺服器。`);
             }
-            return interaction.editReply({
-                embeds: [createStatusEmbed({ status: summary.success > 0 ? 'success' : 'validation', message: summary.message })],
-                components: [],
-                allowedMentions: { parse: [] }
-            });
+            const reply = summary.success > 0 ? infoReply : validationReply;
+            return reply(interaction, summary.message, { method: 'editReply' });
         } catch (error) {
             return errorReply(interaction, error, { context: '發布全域消息', components: [] });
         } finally {

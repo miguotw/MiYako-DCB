@@ -284,7 +284,7 @@ test('啟用/停用簽到面板為 ephemeral 七按鈕，切換後原地更新�
     const expired = createInteraction({ customId: 'game_checkin_game_toggle:unknown:game' });
     await setup.command.buttonHandlers.game_checkin_game_toggle(expired, setup.context);
     assert.equal(expired.calls.at(-1)[0], 'reply');
-    assert.equal(expired.calls.at(-1)[1].flags, MessageFlags.Ephemeral);
+    assert.equal(expired.calls.at(-1)[1].flags, MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral);
 
     const customConfig = structuredClone(config);
     customConfig.commands.gameCheckIn.toggleEmojis = { enabled: '🟩', disabled: '⬜' };

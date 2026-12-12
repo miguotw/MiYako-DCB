@@ -87,6 +87,25 @@ test('loadConfig 回傳統一 camelCase 結構，空白外部憑證可停用輪�
     }
 });
 
+test('共用狀態卡片預設停用側邊色，且開關只接受布林值', () => {
+    for (const value of [undefined, true, false, 'true']) {
+        const documents = createValidConfigDocuments();
+        const embed = documents['config.yml'].embed;
+        if (value === undefined) delete embed.showStatusAccentColor;
+        else embed.showStatusAccentColor = value;
+        const fixture = useFixture({ documents });
+        try {
+            if (value === 'true') {
+                assert.throws(() => loadConfig(), /embed\.showStatusAccentColor/);
+            } else {
+                assert.equal(loadConfig().embed.showStatusAccentColor, value ?? false);
+            }
+        } finally {
+            removeConfigFixture(fixture.directory);
+        }
+    }
+});
+
 test('startup.guildId 可省略，有填寫時必須是有效 Snowflake', () => {
     const validDocuments = createValidConfigDocuments();
     validDocuments['config.yml'].startup.guildId = '234567890123456789';

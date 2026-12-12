@@ -1,10 +1,10 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { MessageFlags } = require('discord.js');
+const { ActionRowBuilder, ButtonBuilder, ButtonStyle, ComponentType, MessageFlags } = require('discord.js');
 const { loadConfig } = require('../core/config');
 const { createReplyTools } = require('../core/Reply');
 const { commandInputError } = require('../util/discordCommandInput');
-const { createStatusEmbed, errorReply, infoReply, validationReply } = createReplyTools(loadConfig());
+const { errorReply, infoReply, validationReply } = createReplyTools(loadConfig());
 
 function createInteraction(state = {}) {
     const calls = [];
@@ -22,6 +22,12 @@ test('Reply auto 依生命週期選擇 reply 或 editReply', async () => {
     const fresh = createInteraction();
     await infoReply(fresh.interaction, '成功');
     assert.equal(fresh.calls[0].method, 'reply');
+    const card = fresh.calls[0].payload.components[0].toJSON();
+    assert.equal(card.type, ComponentType.Container);
+    assert.equal(card.accent_color, undefined);
+    assert.deepEqual(card.components.map(component => component.content), [
+        `### ${loadConfig().emoji.success} ┃ 操作成功`, '成功'
+    ]);
 
     const deferred = createInteraction({ deferred: true });
     await infoReply(deferred.interaction, '成功');
@@ -35,17 +41,22 @@ test('Reply auto 依生命週期選擇 reply 或 editReply', async () => {
 test('Reply 支援明確 method、components 與 ephemeral follow-up', async () => {
     for (const method of ['reply', 'editReply', 'update', 'followUp']) {
         const target = createInteraction();
-        const components = [{ type: 1 }];
+        const row = new ActionRowBuilder().addComponents(
+            new ButtonBuilder().setCustomId('status_action').setLabel('操作').setStyle(ButtonStyle.Secondary)
+        );
+        const ephemeral = ['reply', 'followUp'].includes(method);
         await infoReply(target.interaction, '成功', {
             method,
-            components,
-            ephemeral: ['reply', 'followUp'].includes(method)
+            components: [row],
+            ephemeral
         });
         assert.equal(target.calls[0].method, method);
-        assert.equal(target.calls[0].payload.components, components);
-        if (['reply', 'followUp'].includes(method)) {
-            assert.equal(target.calls[0].payload.flags, MessageFlags.Ephemeral);
-        }
+        const { payload } = target.calls[0];
+        assert.equal(payload.components[1].toJSON().components[0].custom_id, 'status_action');
+        assert.equal(payload.flags, MessageFlags.IsComponentsV2 | (ephemeral ? MessageFlags.Ephemeral : 0));
+        assert.deepEqual(payload.allowedMentions, { parse: [] });
+        assert.equal(payload.content, ephemeral ? undefined : null);
+        assert.deepEqual(payload.embeds, ephemeral ? undefined : []);
     }
 });
 
@@ -53,7 +64,8 @@ test('deferUpdate 後的驗證錯誤可使用私密 follow-up', async () => {
     const target = createInteraction({ deferred: true });
     await validationReply(target.interaction, '沒有權限', { method: 'followUp', ephemeral: true });
     assert.equal(target.calls[0].method, 'followUp');
-    assert.equal(target.calls[0].payload.flags, MessageFlags.Ephemeral);
+    assert.equal(target.calls[0].payload.flags, MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral);
+    assert.equal(target.calls[0].payload.embeds, undefined);
 });
 
 test('update/editReply 不允許設定 ephemeral', async () => {
@@ -64,20 +76,17 @@ test('update/editReply 不允許設定 ephemeral', async () => {
 });
 
 test('系統錯誤顯示遮罩後第一行與事件 ID，不洩漏後續內容', async () => {
-    const validation = createStatusEmbed({ status: 'validation', message: '輸入錯誤' }).toJSON();
-    assert.doesNotMatch(validation.description, /Issue|GitHub|repository/i);
-
     const originalConsoleLog = console.log;
     console.log = () => {};
     try {
         const target = createInteraction();
         await errorReply(target.interaction, new Error(`可辨識的第一行 /home/bot/private/config.yml\n後續秘密 ${loadConfig().startup.token}`), { context: '測試' });
-        const description = target.calls[0].payload.embeds[0].data.description;
+        const description = target.calls[0].payload.components[0].toJSON().components[1].content;
         assert.match(description, /可辨識的第一行/);
         assert.match(description, /路徑已遮罩/);
         assert.doesNotMatch(description, /\/home\/bot/);
         assert.doesNotMatch(description, /後續秘密|Discord Bot Token/);
-        assert.match(description, /事件 ID：`[0-9a-f-]{36}`/);
+        assert.match(description, /\n```\n[0-9a-f-]{36}\n```$/);
     } finally {
         console.log = originalConsoleLog;
     }
@@ -93,11 +102,35 @@ test('輸入驗證錯誤經 errorReply 仍使用 validation，且不寫 ERROR �
     } finally {
         console.log = originalConsoleLog;
     }
-    const embed = target.calls[0].payload.embeds[0].data;
-    assert.match(embed.title, /無法完成操作/);
-    assert.match(embed.description, /白名單僅接受/);
-    assert.doesNotMatch(embed.description, /事件 ID/);
+    const card = target.calls[0].payload.components[0].toJSON();
+    assert.equal(card.accent_color, undefined);
+    assert.match(card.components[0].content, /無法完成操作/);
+    assert.match(card.components[1].content, /白名單僅接受/);
+    assert.doesNotMatch(card.components[1].content, /事件 ID|Issue|GitHub|repository/i);
     assert.equal(logCount, 0);
+});
+
+test('啟用共用側邊色時依回覆狀態使用設定色', async () => {
+    const config = structuredClone(loadConfig());
+    config.embed.showStatusAccentColor = true;
+    config.embed.color.success = 0x00ff00;
+    config.embed.color.error = 0xff0000;
+    const replies = createReplyTools(config);
+    const target = createInteraction();
+    await replies.infoReply(target.interaction, '成功');
+    await replies.validationReply(target.interaction, '輸入有誤');
+    assert.deepEqual(target.calls.map(({ payload }) => payload.components[0].toJSON().accent_color), [
+        config.embed.color.success, config.embed.color.error
+    ]);
+});
+
+test('超過 Text Display 上限的回覆以卡片中的附件保留全文', async () => {
+    const target = createInteraction();
+    const message = '驗'.repeat(4000);
+    await validationReply(target.interaction, message);
+    const { components, files } = target.calls[0].payload;
+    assert.equal(components[0].toJSON().components[1].file.url, `attachment://${files[0].name}`);
+    assert.equal(files[0].attachment.toString('utf8'), message);
 });
 
 test('單一系統錯誤只各送一次終端與 Discord 日誌', async () => {
