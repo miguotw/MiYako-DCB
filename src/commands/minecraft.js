@@ -1,6 +1,10 @@
 const path = require('path');
 const fs = require('fs');
-const { SlashCommandBuilder, EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } = require('discord.js');
+const {
+    SlashCommandBuilder, EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle,
+    ContainerBuilder, MediaGalleryBuilder, MediaGalleryItemBuilder, MessageFlags,
+    SectionBuilder, TextDisplayBuilder, ThumbnailBuilder, escapeMarkdown
+} = require('discord.js');
 const { createLogTools } = require('../../core/sendLog');
 const { createReplyTools } = require('../../core/Reply');
 const { PROJECT_ROOT } = require('../../core/config');
@@ -64,15 +68,16 @@ const command = {
                 const Minotar_Avatar = `https://minotar.net/avatar/${playerName}/64.png`;
                 const Minotar_Download = `https://minotar.net/download/${playerName}`;
             
-                // 創建嵌入訊息
-                const embed = new EmbedBuilder()
-                    .setColor(EMBED_COLOR)
-                    .setTitle(`${EMBED_EMOJI} ┃ 玩家外觀 - ${playerName}`)
-                    .setThumbnail(Minotar_Avatar)
-                    .setImage(Starlight_Skin)
-                    .setFooter({ text: '使用 Minotar 與 StarLight Skins API' });
-
-                // 創建下載按鈕
+                const header = new SectionBuilder()
+                    .addTextDisplayComponents(
+                        new TextDisplayBuilder().setContent(`### ${EMBED_EMOJI} ┃ 玩家外觀 - ${escapeMarkdown(playerName)}`)
+                    )
+                    .setThumbnailAccessory(
+                        new ThumbnailBuilder().setURL(Minotar_Avatar).setDescription(`${playerName} 的頭像`)
+                    );
+                const gallery = new MediaGalleryBuilder().addItems(
+                    new MediaGalleryItemBuilder().setURL(Starlight_Skin).setDescription(`${playerName} 的全身外觀`)
+                );
                 const row = new ActionRowBuilder()
                     .addComponents(
                         new ButtonBuilder()
@@ -81,7 +86,17 @@ const command = {
                             .setURL(Minotar_Download)
                     );
 
-                await interaction.editReply({ embeds: [embed], components: [row] });
+                const card = new ContainerBuilder()
+                    .setAccentColor(EMBED_COLOR)
+                    .addSectionComponents(header)
+                    .addMediaGalleryComponents(gallery)
+                    .addTextDisplayComponents(new TextDisplayBuilder().setContent('-# 使用 Minotar 與 StarLight Skins API'));
+
+                await interaction.editReply({
+                    flags: MessageFlags.IsComponentsV2,
+                    components: [card, row],
+                    allowedMentions: { parse: [] }
+                });
 
             } catch (error) {
                 // 錯誤處理

@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
-const { ChannelType, Collection } = require('discord.js');
+const { ButtonStyle, ChannelType, Collection, ComponentType, MessageFlags } = require('discord.js');
 const { loadConfig } = require('../core/config');
 const { createHttpClient, setDefaultHttpClient } = require('../core/http');
 const { createStoreRegistry } = require('../core/storeRegistry');
@@ -130,12 +130,54 @@ test('一般查詢指令完整執行成功與驗證路徑', async () => {
     assert.equal(validIP.replies.at(-1)[0], 'editReply');
 });
 
-test('Minecraft 玩家與伺服器指令使用 fake transport，且預設圖示不依賴 CWD', async () => {
+test('Minecraft 玩家外觀以 Components V2 顯示頭像、全身圖、來源和下載按鈕', async () => {
     const command = require('../src/commands/minecraft').createCommand(config);
     const player = createInteraction({ subcommand: '玩家外觀資訊', '玩家名稱': 'Steve' });
     await command.execute(player, {});
-    assert.equal(player.replies.at(-1)[0], 'editReply');
+    assert.equal(player.replies.length, 1);
+    const [method, payload] = player.replies[0];
+    assert.equal(method, 'editReply');
+    assert.equal(payload.flags, MessageFlags.IsComponentsV2);
+    assert.equal(payload.embeds, undefined);
+    assert.equal(payload.content, undefined);
+    assert.deepEqual(payload.allowedMentions, { parse: [] });
+    const components = payload.components.map(component => component.toJSON());
+    assert.deepEqual(components.map(component => component.type), [ComponentType.Container, ComponentType.ActionRow]);
+    const [card, row] = components;
+    assert.equal(card.accent_color, config.embed.color.default);
+    assert.deepEqual(card.components.map(component => component.type), [
+        ComponentType.Section, ComponentType.MediaGallery, ComponentType.TextDisplay
+    ]);
+    const [header, gallery, source] = card.components;
+    assert.match(header.components[0].content, /^### .*玩家外觀 - Steve$/);
+    assert.equal(header.accessory.type, ComponentType.Thumbnail);
+    assert.equal(header.accessory.media.url, 'https://minotar.net/avatar/Steve/64.png');
+    assert.equal(gallery.items.length, 1);
+    assert.equal(gallery.items[0].media.url, 'https://starlightskins.lunareclipse.studio/render/default/Steve/full');
+    assert.match(source.content, /使用 Minotar 與 StarLight Skins API/);
+    assert.equal(row.components.length, 1);
+    const [download] = row.components;
+    assert.equal(download.style, ButtonStyle.Link);
+    assert.equal(download.label, '下載 Steve 的外觀');
+    assert.equal(download.url, 'https://minotar.net/download/Steve');
+});
 
+test('Minecraft 玩家外觀回覆失敗時使用共用錯誤回覆', async () => {
+    const command = require('../src/commands/minecraft').createCommand(config);
+    const player = createInteraction({ subcommand: '玩家外觀資訊', '玩家名稱': 'Steve' });
+    const editReply = player.editReply.bind(player);
+    player.editReply = async payload => {
+        if (payload.flags === MessageFlags.IsComponentsV2) throw new Error('Discord 回覆失敗');
+        return editReply(payload);
+    };
+    await command.execute(player, {});
+    const [method, payload] = player.replies[0];
+    assert.equal(method, 'editReply');
+    assert.match(payload.embeds[0].toJSON().description, /Discord 回覆失敗/);
+});
+
+test('Minecraft 伺服器指令使用 fake transport，且預設圖示不依賴 CWD', async () => {
+    const command = require('../src/commands/minecraft').createCommand(config);
     setDefaultHttpClient(createHttpClient({ transport: async request => {
         assert.match(request.url, /mcsrvstat/);
         return { data: {
