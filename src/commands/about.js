@@ -1,4 +1,8 @@
-const { SlashCommandBuilder, EmbedBuilder } = require('discord.js');
+const {
+    SlashCommandBuilder, ContainerBuilder, MessageFlags, SectionBuilder, SeparatorBuilder,
+    TextDisplayBuilder, ThumbnailBuilder, escapeMarkdown
+} = require('discord.js');
+const { MAX_MESSAGE_TEXT_LENGTH, addTextDisplaysWithOverflow } = require('../../util/textDisplay');
 const { createLogTools } = require('../../core/sendLog');
 const { createReplyTools } = require('../../core/Reply');
 
@@ -54,23 +58,42 @@ const command = {
 
             // 根據用戶選擇格式化伺服器列表
             const guildList = guilds.map(guild => {
-                return showServerID ? `- ${guild.name}（ID: ${guild.id}）` : `- ${guild.name}`;
+                const name = escapeMarkdown(guild.name);
+                return showServerID ? `- ${name} \`${guild.id}\`` : `- ${name}`;
             }).join('\n');
 
-            // 創建嵌入訊息
-            const embed = new EmbedBuilder()
-                .setColor(EMBED_COLOR)
-                .setTitle(`${EMBED_EMOJI} ┃ 關於${botUsername}`)
-                .setThumbnail(botAvatar)
-                .setDescription(INTRODUCE)
-                .addFields(
-                    { name: '服務提供者', value: `<@${PROVIDER}>`, inline: true },
-                    { name: 'GitHub 儲存庫', value: `[前往 GitHub 儲存庫](${REPOSITORY})`, inline: true },
-                    { name: `共有 ${commandCount} 條指令`, value: commands || '無', inline: false },
-                    { name: `在 ${guilds.size.toString()} 個伺服器服務 ${totalMembers.toString()} 位成員`, value: guildList || '無', inline: false }
-                );
+            const title = `### ${EMBED_EMOJI} ┃ 關於${escapeMarkdown(botUsername)}`;
+            const provider = `**服務提供者**\n<@${PROVIDER}>`;
+            const repository = `**儲存庫**\n[前往 GitHub 儲存庫](${REPOSITORY})`;
+            const lists = [
+                `**共有 ${commandCount} 條指令**\n${commands || '無'}`,
+                `**在 ${guilds.size} 個伺服器服務 ${totalMembers} 位成員**\n${guildList || '無'}`
+            ];
+            const reservedLength = title.length + provider.length + repository.length;
+            const fitsInline = reservedLength + INTRODUCE.length + lists.join('').length <= MAX_MESSAGE_TEXT_LENGTH;
+            const header = new SectionBuilder()
+                .addTextDisplayComponents(new TextDisplayBuilder().setContent(title))
+                .setThumbnailAccessory(new ThumbnailBuilder().setURL(botAvatar).setDescription(`${botUsername} 的頭像`));
+            if (fitsInline) header.addTextDisplayComponents(new TextDisplayBuilder().setContent(INTRODUCE));
 
-                await interaction.editReply({ embeds: [embed], ephemeral: false });
+            const card = new ContainerBuilder()
+                .setAccentColor(EMBED_COLOR)
+                .addSectionComponents(header)
+                .addSeparatorComponents(new SeparatorBuilder())
+                .addTextDisplayComponents(
+                    new TextDisplayBuilder().setContent(provider),
+                    new TextDisplayBuilder().setContent(repository)
+                );
+            const files = fitsInline
+                ? addTextDisplaysWithOverflow(card, lists, reservedLength + INTRODUCE.length, 'bot-information.txt')
+                : addTextDisplaysWithOverflow(card, [INTRODUCE, ...lists], reservedLength, 'bot-information.txt');
+
+            await interaction.editReply({
+                flags: MessageFlags.IsComponentsV2,
+                components: [card],
+                allowedMentions: { parse: [] },
+                files
+            });
 
         } catch (error) {
             // 錯誤處理

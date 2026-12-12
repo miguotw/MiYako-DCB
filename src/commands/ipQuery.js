@@ -1,5 +1,5 @@
 const net = require('net');
-const { SlashCommandBuilder, EmbedBuilder } = require('discord.js');
+const { SlashCommandBuilder, ContainerBuilder, MessageFlags, TextDisplayBuilder, escapeMarkdown } = require('discord.js');
 const { createLogTools } = require('../../core/sendLog');
 const { createReplyTools } = require('../../core/Reply');
 const { getIPInfo } = require('../../util/getIPInfo');
@@ -80,21 +80,27 @@ const command = {
             // 使用 ip-api.com 查詢位址資訊
             const { IPInfoMobile, IPInfoHosting, IPInfoProxy, IPInfoCountry, IPInfoCity, IPInfoISP, IPInfoAS } = await getIPInfo(address);
 
-            // 創建嵌入訊息
-            const embed = new EmbedBuilder()
-                .setColor(EMBED_COLOR)
-                .setTitle(`${EMBED_EMOJI} ┃ 網際協定位址資訊 - ${address}`)
-                .addFields(
-                    { name: '是行動網路', value: IPInfoMobile, inline: true },
-                    { name: '是託管服務', value: IPInfoHosting, inline: true },
-                    { name: '是代理服務', value: IPInfoProxy, inline: true },
-                    { name: '地理位置', value: `${IPInfoCountry}, ${IPInfoCity}`, inline: false },
-                    { name: '服務供應商', value: IPInfoISP, inline: false },
-                    { name: '自治系統', value: IPInfoAS, inline: false }
+            const details = [
+                `**是行動網路**：${IPInfoMobile}`,
+                `**是託管服務**：${IPInfoHosting}`,
+                `**是代理服務**：${IPInfoProxy}`,
+                `**服務供應商**：${escapeMarkdown(IPInfoISP || 'N/A')}`,
+                `**地理位置**：${escapeMarkdown(`${IPInfoCountry}, ${IPInfoCity}`)}`,
+                `**自治系統**：${escapeMarkdown(IPInfoAS || 'N/A')}`
+            ];
+            const card = new ContainerBuilder()
+                .setAccentColor(EMBED_COLOR)
+                .addTextDisplayComponents(
+                    new TextDisplayBuilder().setContent(`### ${EMBED_EMOJI} ┃ 網際協定位址資訊 - ${address}`),
+                    ...details.map(detail => new TextDisplayBuilder().setContent(detail)),
+                    new TextDisplayBuilder().setContent('-# 使用 ip-api.com API')
                 );
 
-            // 回覆訊息
-            await interaction.editReply({ embeds: [embed] });
+            await interaction.editReply({
+                flags: MessageFlags.IsComponentsV2,
+                components: [card],
+                allowedMentions: { parse: [] }
+            });
 
         } catch (error) {
             // 錯誤處理

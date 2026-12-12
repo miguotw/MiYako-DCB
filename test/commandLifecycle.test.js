@@ -109,8 +109,33 @@ test('一般查詢指令完整執行成功與驗證路徑', async () => {
         signal: new AbortController().signal
     };
 
-    await require('../src/commands/about').createCommand(config)
-        .execute(createInteraction({ '顯示伺服器唯一編號': true }), context);
+    const about = require('../src/commands/about').createCommand(config);
+    for (const showID of [true, false]) {
+        const interaction = createInteraction({ '顯示伺服器唯一編號': showID });
+        await about.execute(interaction, context);
+        const [header, separator, provider, repository, commands, guildList] = getV2Card(interaction);
+        assert.equal(header.accessory.media.url, 'https://example.test/bot.png');
+        const [title, introduction] = header.components.map(component => component.content);
+        assert.match(title, /^### .*關於MiYako/);
+        assert.equal(introduction, config.commands.about.introduce);
+        assert.equal(separator.type, ComponentType.Separator);
+        assert.equal(provider.content, `**服務提供者**\n<@${config.commands.about.provider}>`);
+        assert.equal(repository.content, `**儲存庫**\n[前往 GitHub 儲存庫](${config.commands.about.repository})`);
+        assert.equal(commands.content, '**共有 2 條指令**\n`延遲` | `一言`');
+        const guildLine = showID ? '- 測試站 `111111111111111111`' : '- 測試站';
+        assert.equal(guildList.content, `**在 1 個伺服器服務 12 位成員**\n${guildLine}`);
+    }
+    const longAbout = createInteraction({ '顯示伺服器唯一編號': true });
+    const intro = `${'介'.repeat(3999)}🌟${'紹'.repeat(95)}`;
+    await require('../src/commands/about').createCommand({
+        ...config, commands: { ...config.commands, about: { ...config.commands.about, introduce: intro } }
+    }).execute(longAbout, context);
+    const longCard = getV2Card(longAbout);
+    const [longFile] = longAbout.replies[0][1].files;
+    assert.equal(longCard.at(-1).file.url, `attachment://${longFile.name}`);
+    const fullText = longFile.attachment.toString('utf8');
+    assert.ok(fullText.startsWith(intro));
+    assert.ok(fullText.endsWith('- 測試站 `111111111111111111`'));
     const invalidIP = createInteraction({ '位址': 'example.com', userID: 'ip-invalid' });
     await require('../src/commands/ipQuery').createCommand(config).execute(invalidIP, context);
     assert.equal(invalidIP.replies.at(-1)[0], 'reply');
@@ -120,13 +145,23 @@ test('一般查詢指令完整執行成功與驗證路徑', async () => {
     }) }));
     const validIP = createInteraction({ '位址': '203.0.113.10', userID: 'ip-valid' });
     await require('../src/commands/ipQuery').createCommand(config).execute(validIP, context);
-    assert.equal(validIP.replies.at(-1)[0], 'editReply');
+    const [title, ...details] = getTextCard(validIP);
+    assert.equal(details.pop(), '-# 使用 ip-api.com API');
+    assert.match(title, /203\.0\.113\.10/);
+    assert.deepEqual(details, [
+        '**是行動網路**：否',
+        '**是託管服務**：否',
+        '**是代理服務**：是',
+        '**服務供應商**：ISP',
+        '**地理位置**：TW, Taipei',
+        '**自治系統**：AS1'
+    ]);
 });
 
-function getTextCard(interaction) {
+function getV2Card(interaction, expectedMethod = 'editReply') {
     assert.equal(interaction.replies.length, 1);
     const [method, payload] = interaction.replies[0];
-    assert.equal(method, 'editReply');
+    assert.equal(method, expectedMethod);
     assert.equal(payload.flags, MessageFlags.IsComponentsV2);
     assert.equal(payload.embeds, undefined);
     assert.equal(payload.content, undefined);
@@ -135,7 +170,11 @@ function getTextCard(interaction) {
     const card = payload.components[0].toJSON();
     assert.equal(card.type, ComponentType.Container);
     assert.equal(card.accent_color, config.embed.color.default);
-    return card.components.map(component => {
+    return card.components;
+}
+
+function getTextCard(interaction, expectedMethod) {
+    return getV2Card(interaction, expectedMethod).map(component => {
         assert.equal(component.type, ComponentType.TextDisplay);
         return component.content;
     });
@@ -237,11 +276,12 @@ test('Minecraft 玩家外觀回覆失敗時使用共用錯誤回覆', async () =
 
 test('Minecraft 伺服器指令使用 fake transport，且預設圖示不依賴 CWD', async () => {
     const command = require('../src/commands/minecraft').createCommand(config);
+    let serverMOTD = 'Hello';
     setDefaultHttpClient(createHttpClient({ transport: async request => {
-        assert.match(request.url, /mcsrvstat/);
+        assert.equal(request.url, 'https://api.mcsrvstat.us/2/mc.example.test');
         return { data: {
             online: true, hostname: 'mc.example.test', ip: '203.0.113.20', port: 25565,
-            version: '1.21', protocol: 767, motd: { clean: ['Hello'] },
+            version: '1.21', protocol: 767, motd: { clean: [serverMOTD] },
             players: { online: 1, max: 20, list: ['Test_Player'] }
         } };
     } }));
@@ -250,18 +290,56 @@ test('Minecraft 伺服器指令使用 fake transport，且預設圖示不依賴 
     process.chdir(os.tmpdir());
     try { await command.execute(server, {}); }
     finally { process.chdir(originalCwd); }
-    assert.equal(server.replies.at(-1)[0], 'editReply');
+    const [header, separator, ...body] = getV2Card(server);
+    const source = body.pop();
+    const players = body.pop();
+    const [icon] = server.replies[0][1].files;
+    assert.equal(icon.name, 'default_icon.png');
+    assert.ok(path.isAbsolute(icon.attachment));
+    assert.equal(header.accessory.media.url, `attachment://${icon.name}`);
+    assert.equal(separator.type, ComponentType.Separator);
+    assert.equal(header.components.length, 2);
+    const [title, motd] = header.components.map(component => component.content);
+    assert.match(title, /伺服器狀態 - mc\.example\.test/);
+    assert.equal(motd, 'Hello');
+    assert.equal(players.type, ComponentType.TextDisplay);
+    assert.equal(players.content, '**線上玩家**：Test\\_Player\n-# 一次僅顯示最多 12 位玩家');
+    assert.equal(source.type, ComponentType.TextDisplay);
+    assert.equal(source.content, '-# 使用 mcsrvstat.us API');
+    assert.deepEqual(body.map(detail => {
+        assert.equal(detail.type, ComponentType.TextDisplay);
+        return detail.content;
+    }), [
+        '**遊戲版本**：1.21',
+        '**協定版本**：767',
+        '**線上模式**：是',
+        '**主機名稱**：mc.example.test',
+        '**真實位址**：||203.0.113.20:25565||',
+        '**玩家在線**：1 / 20'
+    ]);
+
+    serverMOTD = '服'.repeat(4096);
+    const longStatus = createInteraction({ subcommand: '伺服器狀態資訊', '輸入伺服器位址': 'mc.example.test' });
+    await command.execute(longStatus, {});
+    const longStatusCard = getV2Card(longStatus);
+    const [longStatusIcon, statusFile] = longStatus.replies[0][1].files;
+    assert.equal(longStatusCard[0].accessory.media.url, `attachment://${longStatusIcon.name}`);
+    assert.equal(longStatusCard[0].components.length, 1);
+    assert.equal(longStatusCard.at(-2).file.url, `attachment://${statusFile.name}`);
+    assert.deepEqual(longStatusCard.at(-1), source);
+    assert.ok(statusFile.attachment.toString('utf8').startsWith(serverMOTD));
 
     const missing = createInteraction({ subcommand: '伺服器狀態資訊' });
     await command.execute(missing, {});
     assert.equal(missing.replies.at(-1)[0], 'editReply');
+    assert.match(missing.replies.at(-1)[1].embeds[0].toJSON().description, /請選擇預設伺服器/);
 });
 
 test('時間戳指令涵蓋立即回覆、Modal 與輸入驗證', async () => {
     const command = require('../src/commands/unixTimestamp').createCommand(config);
     const now = createInteraction({ subcommand: '現在時間' });
     await command.execute(now, {});
-    assert.equal(now.replies.at(-1)[0], 'editReply');
+    const nowCard = getV2Card(now);
 
     const specified = createInteraction({ subcommand: '指定時間' });
     await command.execute(specified, {});
@@ -271,7 +349,28 @@ test('時間戳指令涵蓋立即回覆、Modal 與輸入驗證', async () => {
     const modal = createInteraction();
     modal.fields = { getTextInputValue: id => values[id] };
     await command.modalSubmitHandlers.unixTimestamp_modal(modal);
-    assert.equal(modal.replies.at(-1)[0], 'reply');
+    const specifiedCard = getV2Card(modal, 'reply');
+    const expectedSeconds = Date.parse('2026-07-14T12:34:56') / 1000 - 8 * 60 * 60;
+    const nowSeconds = nowCard[1].content.match(/<t:(\d+):t>/)?.[1];
+    assert.ok(nowSeconds);
+    const expectedFormats = [
+        ['t', '時間 (不含秒數)'], ['T', '時間 (包含秒數)'], ['d', '短日期'], ['D', '長日期'],
+        ['f', '長日期與時間'], ['F', '長日期、星期與時間'],
+        ['s', '短日期與時間 (不含秒數)'], ['S', '短日期與時間 (包含秒數)'], ['R', '相對時間']
+    ];
+    for (const [label, card, seconds] of [['現在時間', nowCard, nowSeconds], ['指定時間', specifiedCard, expectedSeconds]]) {
+        const [title, ...body] = card;
+        assert.equal(title.type, ComponentType.TextDisplay);
+        assert.ok(title.content.endsWith(`時間戳 - ${label}`));
+        assert.equal(body.length, 17);
+        for (const [index, [style, name]] of expectedFormats.entries()) {
+            const format = body[index * 2];
+            if (index > 0) assert.equal(body[index * 2 - 1].type, ComponentType.Separator);
+            assert.equal(format.type, ComponentType.TextDisplay);
+            const formatted = `<t:${seconds}:${style}>`;
+            assert.deepEqual(format.content.split('\n'), [`**${name}** ${formatted}`, '```', formatted, '```']);
+        }
+    }
 
     for (const invalid of [
         { dateInput: '14/07/2026', timeInput: '12:34:56', timezoneInput: '+8' },
@@ -290,7 +389,30 @@ test('管理查詢、公告與近期訊息刪除皆完成 Discord 生命週期',
     const selectedUser = { id: '222222222222222222' };
     const userInfo = createInteraction({ '用戶': selectedUser, '用戶Member': { displayName: 'Guild Name' } });
     await require('../src/commands/admin/userInfo').createCommand(config).execute(userInfo, {});
-    assert.equal(userInfo.replies.at(-1)[0], 'editReply');
+    const card = getV2Card(userInfo);
+    assert.equal(card.length, 8);
+    const [header, separator, id, bot, created, avatar, banner, gallery] = card;
+    assert.equal(header.components.length, 3);
+    const [title, nickname, name] = header.components;
+    assert.match(title.content, /Guild Name/);
+    assert.equal(nickname.content, '**暱稱**：Guild Name');
+    assert.equal(name.content, '**名稱**：`target_user`');
+    assert.equal(id.content, '**用戶 ID**：||222222222222222222||');
+    assert.equal(header.accessory.media.url, 'https://example.test/avatar.png');
+    assert.equal(separator.type, ComponentType.Separator);
+    assert.equal(bot.content, '**是機器人**：否');
+    assert.equal(created.content, '**建立時間**：<t:1600000000:S> (<t:1600000000:R>)');
+    assert.equal(avatar.content, '**大頭貼**：[開啟原圖](https://example.test/avatar.png)');
+    assert.equal(banner.content, '**背景圖**：[開啟原圖](https://example.test/banner.png)');
+    assert.equal(gallery.items[0].media.url, 'https://example.test/banner.png');
+
+    const noBanner = createInteraction({ '用戶': selectedUser });
+    const fetchUser = noBanner.client.users.fetch;
+    noBanner.client.users.fetch = async id => ({ ...await fetchUser(id), bannerURL: () => null });
+    await require('../src/commands/admin/userInfo').createCommand(config).execute(noBanner, {});
+    const noBannerCard = getV2Card(noBanner);
+    assert.equal(noBannerCard.length, 7);
+    assert.equal(noBannerCard.at(-1).content, '**背景圖**：未設定');
 
     const target = createInteraction().channel;
     const announcement = createInteraction({

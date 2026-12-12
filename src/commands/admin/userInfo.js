@@ -1,4 +1,7 @@
-const { SlashCommandBuilder, EmbedBuilder, escapeMarkdown } = require('discord.js');
+const {
+    SlashCommandBuilder, ContainerBuilder, MediaGalleryBuilder, MediaGalleryItemBuilder, MessageFlags,
+    SectionBuilder, SeparatorBuilder, TextDisplayBuilder, ThumbnailBuilder, escapeMarkdown, inlineCode
+} = require('discord.js');
 const { createCommandPolicy } = require('../../../core/commandPolicy');
 const { createLogTools } = require('../../../core/sendLog');
 const { createReplyTools } = require('../../../core/Reply');
@@ -40,24 +43,36 @@ const command = {
             const displayName = member?.displayName || user.globalName || user.username;
             const createdTimestamp = Math.floor(user.createdTimestamp / 1000);
 
-            const embed = new EmbedBuilder()
-                .setColor(EMBED_COLOR)
-                .setTitle(`${EMBED_EMOJI} ┃ ${displayValue(displayName)} 的用戶資料`)
-                .setThumbnail(avatarURL)
-                .addFields(
-                    { name: '名稱', value: displayValue(user.username), inline: true },
-                    { name: '暱稱', value: displayValue(displayName), inline: true },
-                    { name: '機器人', value: user.bot ? '是' : '否', inline: true },
-                    { name: '用戶 ID', value: `||${user.id}||`, inline: false },
-                    { name: '建立時間', value: `<t:${createdTimestamp}:F>（<t:${createdTimestamp}:R>）`, inline: false },
-                    { name: '頭貼', value: `[開啟原圖](${avatarURL})`, inline: true },
-                    { name: '背景圖', value: bannerURL ? `[開啟原圖](${bannerURL})` : '未設定', inline: true }
+            const header = new SectionBuilder()
+                .addTextDisplayComponents(
+                    new TextDisplayBuilder().setContent(`### ${EMBED_EMOJI} ┃ ${displayValue(displayName)} 的用戶資料`),
+                    new TextDisplayBuilder().setContent(`**暱稱**：${displayValue(displayName)}`),
+                    new TextDisplayBuilder().setContent(`**名稱**：${inlineCode(user.username)}`)
                 )
-                .setFooter({ text: `查詢者：${interaction.user.username}` })
-                .setTimestamp();
+                .setThumbnailAccessory(new ThumbnailBuilder().setURL(avatarURL).setDescription(`${displayName} 的頭貼`));
+            const details = [
+                `**用戶 ID**：||${user.id}||`,
+                `**是機器人**：${user.bot ? '是' : '否'}`,
+                `**建立時間**：<t:${createdTimestamp}:S> (<t:${createdTimestamp}:R>)`,
+                `**大頭貼**：[開啟原圖](${avatarURL})`,
+                `**背景圖**：${bannerURL ? `[開啟原圖](${bannerURL})` : '未設定'}`
+            ];
+            const card = new ContainerBuilder()
+                .setAccentColor(EMBED_COLOR)
+                .addSectionComponents(header)
+                .addSeparatorComponents(new SeparatorBuilder())
+                .addTextDisplayComponents(...details.map(detail => new TextDisplayBuilder().setContent(detail)));
 
-            if (bannerURL) embed.setImage(bannerURL);
-            await interaction.editReply({ embeds: [embed] });
+            if (bannerURL) {
+                card.addMediaGalleryComponents(new MediaGalleryBuilder().addItems(
+                    new MediaGalleryItemBuilder().setURL(bannerURL).setDescription(`${displayName} 的背景圖`)
+                ));
+            }
+            await interaction.editReply({
+                flags: MessageFlags.IsComponentsV2,
+                components: [card],
+                allowedMentions: { parse: [] }
+            });
         } catch (error) {
             await errorReply(interaction, error, { context: '取得 Discord 用戶資料' });
         }
