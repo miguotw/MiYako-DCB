@@ -105,6 +105,14 @@ Discord 客戶端已有 `/關於…`、Minecraft 伺服器狀態和擷取用戶�
 
 51 項相關測試、smoke test 與 `git diff --check` 均通過。`npm run check` 有 260 項通過，兩項 Bilibili HTTP 412 測試失敗，整體函式覆蓋率為 75.82%，低於 80% 門檻。這兩項問題均已在批次 2.2 修改前重現。
 
+### 批次 2.3 驗收狀態
+
+使用者已確認測試 Bot 的 Discord 客戶端驗收通過，涵蓋成員加入與離開兩種通知的調整後版面。
+
+成員加入與離開通知已改為 Components V2。卡片沿用預設主題色，標題、成員與伺服器名稱、隨機文案依序使用三個獨立的 `Text Display`，與右側成員頭像同在一個 `Section`。隨機文案以 `-#` 小字顯示。通知仍發到伺服器的系統頻道，沒有系統頻道時略過。所有提及通知均停用。
+
+17 項相關測試、smoke test 與 `git diff --check` 均通過。`npm run check` 有 261 項通過，兩項 Bilibili HTTP 412 測試失敗，整體函式覆蓋率為 75.85%，低於 80% 門檻。修改前可重現相同的測試失敗，函式覆蓋率為 75.82%。
+
 ## 既有訊息
 
 測試 Bot 與正式 Bot 使用不同的 Discord ID。測試版上線時，正式 Bot 發過的 Embed 仍存在，且只能由原作者 Bot 編輯內容與元件。 [Discord 訊息編輯規格](https://docs.discord.com/developers/resources/message#edit-message)
