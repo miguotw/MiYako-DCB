@@ -4,15 +4,21 @@ const {
     ButtonBuilder,
     ButtonStyle,
     ChannelType,
-    EmbedBuilder,
+    ContainerBuilder,
+    MediaGalleryBuilder,
+    MediaGalleryItemBuilder,
     MessageFlags,
     PermissionFlagsBits,
+    SectionBuilder,
     SlashCommandBuilder,
+    TextDisplayBuilder,
+    ThumbnailBuilder,
     escapeMarkdown
 } = require('discord.js');
 const { createLogTools } = require('../../core/sendLog');
 const { createReplyTools } = require('../../core/Reply');
-const { commandInputError, fetchSourceMessage } = require('../../util/discordCommandInput');
+const { commandInputError, fetchSourceMessage, findImageURLs } = require('../../util/discordCommandInput');
+const { MAX_MESSAGE_TEXT_LENGTH, addTextDisplaysWithOverflow } = require('../../util/textDisplay');
 
 const CONFIRMATION_TTL_MS = 10 * 60 * 1000;
 const BROADCAST_CONCURRENCY = 5;
@@ -23,25 +29,6 @@ const REQUIRED_PERMISSIONS = [
     PermissionFlagsBits.EmbedLinks
 ];
 const PERMISSION_ERROR_CODES = new Set([50001, 50013]);
-const IMAGE_EXTENSION = /\.(?:apng|avif|gif|jpe?g|png|webp)(?:$|[?#])/i;
-
-function isImageAttachment(attachment) {
-    if (!attachment?.url) return false;
-    if (String(attachment.contentType || '').toLowerCase().startsWith('image/')) return true;
-    return IMAGE_EXTENSION.test(String(attachment.url));
-}
-
-function findBannerURL(message) {
-    const attachments = message?.attachments;
-    if (!attachments) return null;
-    const values = typeof attachments.values === 'function'
-        ? attachments.values()
-        : Array.isArray(attachments) ? attachments : [];
-    for (const attachment of values) {
-        if (isImageAttachment(attachment)) return attachment.url;
-    }
-    return null;
-}
 
 function createInstallRow(clientId) {
     return new ActionRowBuilder().addComponents(
@@ -65,18 +52,32 @@ function createConfirmationRow(token) {
     );
 }
 
-function createAnnouncementPayload(config, botUser, content, bannerURL = null) {
-    const embed = new EmbedBuilder()
-        .setColor(config.embed.color.default)
-        .setTitle(`${config.commands.globalAnnouncement.emoji} ┃ ${botUser.username} 最新消息`)
-        .setThumbnail(botUser.displayAvatarURL({ extension: 'png', size: 1024, forceStatic: false }))
-        .setDescription(content)
-        .setFooter({ text: `這是一則自動消息，旨在傳達 ${botUser.username} 的最新消息或服務狀態。` });
-    if (bannerURL) embed.setImage(bannerURL);
+function createAnnouncementPayload(config, botUser, content, imageURLs = []) {
+    const title = `### ${config.commands.globalAnnouncement.emoji} ┃ ${escapeMarkdown(botUser.username)} 最新消息`;
+    const footer = `-# 這是一則自動消息，旨在傳達 ${escapeMarkdown(botUser.username)} 的最新消息或服務狀態。`;
+    const avatar = botUser.displayAvatarURL({ extension: 'png', size: 1024, forceStatic: false });
+    const reservedLength = title.length + footer.length;
+    const fitsInline = reservedLength + content.length <= MAX_MESSAGE_TEXT_LENGTH;
+    const header = new SectionBuilder()
+        .addTextDisplayComponents(new TextDisplayBuilder().setContent(title))
+        .setThumbnailAccessory(new ThumbnailBuilder().setURL(avatar));
+    if (fitsInline) header.addTextDisplayComponents(new TextDisplayBuilder().setContent(content));
+
+    const card = new ContainerBuilder()
+        .setAccentColor(config.embed.color.default)
+        .addSectionComponents(header);
+    const files = fitsInline ? [] : addTextDisplaysWithOverflow(card, [content], reservedLength, 'announcement.txt');
+    if (imageURLs.length) {
+        card.addMediaGalleryComponents(new MediaGalleryBuilder().addItems(
+            imageURLs.map(url => new MediaGalleryItemBuilder().setURL(url))
+        ));
+    }
+    card.addTextDisplayComponents(new TextDisplayBuilder().setContent(footer));
 
     return {
-        embeds: [embed.toJSON()],
-        components: [createInstallRow(config.startup.clientId).toJSON()],
+        flags: MessageFlags.IsComponentsV2,
+        components: [card.toJSON(), createInstallRow(config.startup.clientId).toJSON()],
+        files,
         allowedMentions: { parse: [] }
     };
 }
@@ -156,22 +157,23 @@ function summarizeResults(results) {
     for (const result of results) {
         counts[result.status] += 1;
         if (result.status === 'noTarget' || result.status === 'failed') {
-            problems.push(`- ${safeGuildName(result.guild)}（${result.guild?.id || '未知 ID'}）：${result.status === 'noTarget' ? '沒有安全的可發送頻道' : '發送失敗'}`);
+            problems.push(`- ${safeGuildName(result.guild)} ‘${result.guild?.id || '未知 ID'}’：${result.status === 'noTarget' ? '沒有安全的可發送頻道' : '發送失敗'}`);
         }
     }
     const success = counts.system + counts.fallback;
-    const lines = [
-        `共檢查 **${counts.total}** 個伺服器。`,
-        `系統頻道成功：**${counts.system}**`,
-        `備援頻道成功：**${counts.fallback}**`,
-        `無可用頻道：**${counts.noTarget}**`,
-        `發送失敗：**${counts.failed}**`
+    const statistics = [
+        `**系統頻道成功：**${counts.system}`,
+        `**備援頻道成功：**${counts.fallback}`,
+        `**無可用頻道：**${counts.noTarget}`,
+        `**發送失敗：**${counts.failed}`
     ];
+    const sections = [`**共檢查${counts.total} 個伺服器。**`, statistics];
     if (problems.length) {
-        lines.push('', '問題伺服器：', ...problems.slice(0, MAX_PROBLEM_GUILDS));
+        const lines = ['**問題伺服器**', ...problems.slice(0, MAX_PROBLEM_GUILDS)];
         if (problems.length > MAX_PROBLEM_GUILDS) lines.push(`- 其餘 ${problems.length - MAX_PROBLEM_GUILDS} 個伺服器`);
+        sections.push(lines.join('\n'));
     }
-    return { counts, success, message: lines.join('\n') };
+    return { counts, success, sections };
 }
 
 function createCommand(config, dependencies = {}) {
@@ -225,7 +227,7 @@ function createCommand(config, dependencies = {}) {
                 await sendLog(interaction.client, `📢 全域消息發布完成，成功發送至 ${summary.success} 個伺服器。`);
             }
             const reply = summary.success > 0 ? infoReply : validationReply;
-            return reply(interaction, summary.message, { method: 'editReply' });
+            return reply(interaction, summary.sections, { method: 'editReply' });
         } catch (error) {
             return errorReply(interaction, error, { context: '發布全域消息', components: [] });
         } finally {
@@ -258,14 +260,14 @@ function createCommand(config, dependencies = {}) {
                 const content = String(sourceMessage.content || '').trim();
                 if (!content) throw commandInputError('來源訊息必須包含主要文字內容。');
                 const token = randomUUID();
-                const payload = createAnnouncementPayload(config, interaction.client.user, content, findBannerURL(sourceMessage));
+                const payload = createAnnouncementPayload(config, interaction.client.user, content, findImageURLs(sourceMessage));
                 sessions.set(String(interaction.user.id), {
                     token,
                     expiresAt: now() + CONFIRMATION_TTL_MS,
                     sourceMessageId: String(sourceMessage.id),
                     payload
                 });
-                return interaction.editReply({
+                return await interaction.editReply({
                     ...payload,
                     components: [...payload.components, createConfirmationRow(token).toJSON()]
                 });
@@ -282,7 +284,6 @@ function createCommand(config, dependencies = {}) {
     command._test = {
         broadcastToGuilds,
         createAnnouncementPayload,
-        findBannerURL,
         findFallbackChannel,
         get broadcasting() { return broadcasting; },
         isPermissionError,

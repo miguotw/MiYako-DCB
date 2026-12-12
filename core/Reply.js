@@ -1,7 +1,7 @@
 const crypto = require('crypto');
-const { ContainerBuilder, MessageFlags, TextDisplayBuilder } = require('discord.js');
+const { ContainerBuilder, MessageFlags, SeparatorBuilder, TextDisplayBuilder } = require('discord.js');
 const { createLogTools } = require('./sendLog');
-const { addTextDisplaysWithOverflow } = require('../util/textDisplay');
+const { MAX_MESSAGE_TEXT_LENGTH, addTextDisplaysWithOverflow } = require('../util/textDisplay');
 
 function createReplyTools(config) {
 const { sanitizeLogText, sendLog } = createLogTools(config);
@@ -23,29 +23,44 @@ const STATUS_STYLE = {
 const REPLY_METHODS = new Set(['auto', 'reply', 'editReply', 'update', 'followUp']);
 
 /**
- * 建立統一的互動狀態卡片。系統錯誤只接收已遮罩、截斷的第一行；事件 ID
+ * 建立統一的互動狀態卡片。成功與驗證回覆可傳入多個群組，以分隔線區隔，
+ * 每組可包含多個獨立文字元件。
+ * 系統錯誤只接收已遮罩、截斷的第一行；事件 ID
  * 是使用者回報與伺服器日誌的關聯鍵，stack 與 debug details 永不進入回覆。
  */
 function createStatusPayload({ status, message, eventId }, { components = [] }) {
     const style = STATUS_STYLE[status];
     if (!style) throw new TypeError(`不支援的回覆狀態：${status}`);
 
-    let description;
+    let sections;
     if (status === 'error') {
         if (!eventId) throw new TypeError('系統錯誤回覆必須包含事件 ID。');
         const safeMessage = String(message || '未知錯誤').trim();
-        description = `**${safeMessage}**\n請稍後再試；若問題持續發生，請提供以下事件 ID。\n\`\`\`\n${eventId}\n\`\`\``;
+        sections = [[`**${safeMessage}**\n請稍後再試；若問題持續發生，請提供以下事件 ID。\n\`\`\`\n${eventId}\n\`\`\``]];
     } else {
-        const safeMessage = String(message || '').trim();
-        if (!safeMessage) throw new TypeError('狀態回覆訊息不可為空。');
-        description = safeMessage;
+        sections = (Array.isArray(message) ? message : [message])
+            .map(section => (Array.isArray(section) ? section : [section])
+                .map(text => String(text || '').trim())
+                .filter(Boolean))
+            .filter(section => section.length);
+        if (!sections.length) throw new TypeError('狀態回覆訊息不可為空。');
     }
 
     const title = `### ${style.title}`;
     const card = new ContainerBuilder()
         .addTextDisplayComponents(new TextDisplayBuilder().setContent(title));
     if (config.embed.showStatusAccentColor) card.setAccentColor(style.color);
-    const files = addTextDisplaysWithOverflow(card, [description], title.length, 'status.txt');
+    const texts = sections.flat();
+    const textLength = texts.reduce((length, text) => length + text.length, title.length);
+    let files = [];
+    if (sections.length > 1 && textLength <= MAX_MESSAGE_TEXT_LENGTH) {
+        sections.forEach((section, index) => {
+            if (index) card.addSeparatorComponents(new SeparatorBuilder().setDivider(true));
+            card.addTextDisplayComponents(...section.map(text => new TextDisplayBuilder().setContent(text)));
+        });
+    } else {
+        files = addTextDisplaysWithOverflow(card, texts, title.length, 'status.txt');
+    }
     const payload = {
         flags: MessageFlags.IsComponentsV2,
         components: [card, ...components],

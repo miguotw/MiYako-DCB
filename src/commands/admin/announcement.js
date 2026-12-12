@@ -1,8 +1,12 @@
-const { ChannelType, SlashCommandBuilder, EmbedBuilder } = require('discord.js');
+const {
+    ChannelType, ContainerBuilder, MediaGalleryBuilder, MediaGalleryItemBuilder,
+    MessageFlags, SlashCommandBuilder, TextDisplayBuilder
+} = require('discord.js');
 const { createCommandPolicy } = require('../../../core/commandPolicy');
 const { createLogTools } = require('../../../core/sendLog');
 const { createReplyTools } = require('../../../core/Reply');
-const { fetchSourceMessage } = require('../../../util/discordCommandInput');
+const { fetchSourceMessage, findImageURLs } = require('../../../util/discordCommandInput');
+const { addTextDisplaysWithOverflow } = require('../../../util/textDisplay');
 
 function createCommand(config) {
 const { getAdminCommandPath } = createCommandPolicy(config);
@@ -56,27 +60,27 @@ const command = {
             try {
                 // ID 會從目前頻道讀取；連結則可指向目前伺服器中 Bot 有權讀取的其他頻道。
                 const message = await fetchSourceMessage(interaction, messageInput);
-                const messageContent = message.content; // 獲取訊息的內容
-                const imageUrl = message.attachments.first()?.url || null; // 如果有圖片則取第一張
-                // const guildIcon = interaction.guild.iconURL(); // 取得伺服器圖標
-
-                // 創建嵌入內容
-                const embed = new EmbedBuilder()
-                    .setColor(EMBED_COLOR)
-                    .setTitle(`${EMBED_EMOJI} ┃ 公告`)
-                    .setDescription(messageContent)
-
-                if (imageUrl) embed.setImage(imageUrl); // 設置圖片
-                // if (guildIcon) embed.setThumbnail(guildIcon); // 設置伺服器圖標
-
-                // 根據是否有提供身分組來設置 content
-                const content = role ? `${role}` : null;
-
-                // 發送公告到指定頻道
+                const imageURLs = findImageURLs(message);
+                const title = `### ${EMBED_EMOJI} ┃ 公告`;
+                const roleMention = role ? String(role) : '';
+                const components = [];
+                if (roleMention) components.push(new TextDisplayBuilder().setContent(roleMention));
+                const card = new ContainerBuilder()
+                    .setAccentColor(EMBED_COLOR)
+                    .addTextDisplayComponents(new TextDisplayBuilder().setContent(title));
+                const files = message.content.trim()
+                    ? addTextDisplaysWithOverflow(card, [message.content], title.length + roleMention.length, 'announcement.txt')
+                    : [];
+                if (imageURLs.length) {
+                    card.addMediaGalleryComponents(new MediaGalleryBuilder().addItems(
+                        imageURLs.map(url => new MediaGalleryItemBuilder().setURL(url))
+                    ));
+                }
                 await channel.send({
-                    content: content, // 如果有身分組則提及，否則為 null
-                    embeds: [embed],
-                    allowedMentions: { roles: role ? [role.id] : [] } // 確保可以提及指定身分組
+                    flags: MessageFlags.IsComponentsV2,
+                    components: [...components, card],
+                    files,
+                    allowedMentions: { parse: [], roles: role && role.id !== interaction.guildId ? [role.id] : [] }
                 });
 
                 // 提示已發送公告

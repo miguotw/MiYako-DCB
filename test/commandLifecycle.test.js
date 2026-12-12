@@ -385,7 +385,7 @@ test('時間戳指令涵蓋立即回覆、Modal 與輸入驗證', async () => {
     }
 });
 
-test('管理查詢、公告與近期訊息刪除皆完成 Discord 生命週期', async () => {
+test('管理查詢與近期訊息刪除皆完成 Discord 生命週期', async () => {
     const selectedUser = { id: '222222222222222222' };
     const userInfo = createInteraction({ '用戶': selectedUser, '用戶Member': { displayName: 'Guild Name' } });
     await require('../src/commands/admin/userInfo').createCommand(config).execute(userInfo, {});
@@ -414,13 +414,6 @@ test('管理查詢、公告與近期訊息刪除皆完成 Discord 生命週期',
     assert.equal(noBannerCard.length, 7);
     assert.equal(noBannerCard.at(-1).content, '**背景圖**：未設定');
 
-    const target = createInteraction().channel;
-    const announcement = createInteraction({
-        '訊息id或連結': '34567890123456789', '選擇頻道': target, '選擇身分組': { id: '333333333333333333', toString: () => '<@&333333333333333333>' }
-    });
-    await require('../src/commands/admin/announcement').createCommand(config).execute(announcement, {});
-    assert.equal(announcement.replies.at(-1)[0], 'editReply');
-
     const messages = new Collection([
         ['a', { id: 'a', createdTimestamp: Date.now(), delete: async () => {} }],
         ['b', { id: 'b', createdTimestamp: Date.now(), delete: async () => {} }]
@@ -433,6 +426,65 @@ test('管理查詢、公告與近期訊息刪除皆完成 Discord 生命週期',
     const deletion = createInteraction({ '數量': 2, currentChannel });
     await require('../src/commands/admin/messageDelete').createCommand(config).execute(deletion, {});
     assert.equal(deletion.replies.at(-1)[0], 'editReply');
+});
+
+test('管理公告依序發送來源圖片，僅允許通知選定的非預設身分組', async () => {
+    const command = require('../src/commands/admin/announcement').createCommand(config);
+    const roleId = '333333333333333333';
+    const guildId = '111111111111111111';
+    const selectedRole = { id: roleId, toString: () => `<@&${roleId}>` };
+    const everyoneRole = { id: guildId, toString: () => '@everyone' };
+    const body = `來源內容 @everyone @here <@222222222222222222> <@&444444444444444444> <@&${guildId}>`;
+    const images = ['https://example.test/image.png', 'https://example.test/image.webp'];
+    const pdf = ['pdf', { url: 'https://example.test/notice.pdf', contentType: 'application/pdf' }];
+    const target = createInteraction().channel;
+    const sent = [];
+    target.send = async payload => sent.push(payload);
+
+    for (const role of [selectedRole, null, everyoneRole]) {
+        const interaction = createInteraction({
+            '訊息id或連結': '34567890123456789', '選擇頻道': target, '選擇身分組': role
+        });
+        const attachments = new Collection([pdf]);
+        if (role !== everyoneRole) {
+            for (const url of images) attachments.set(url, { url });
+        }
+        interaction.channel.messages.fetch = async () => ({ content: body, attachments });
+        interaction.deferReply = async options => {
+            assert.deepEqual(options, { ephemeral: true });
+            interaction.deferred = true;
+        };
+        await command.execute(interaction, {});
+        const payload = sent.at(-1);
+        assert.equal(payload.flags, MessageFlags.IsComponentsV2);
+        assert.equal(payload.content, undefined);
+        assert.equal(payload.embeds, undefined);
+        assert.deepEqual(payload.allowedMentions, { parse: [], roles: role === selectedRole ? [roleId] : [] });
+        const components = payload.components.map(component => component.toJSON());
+        assert.deepEqual(components.slice(0, -1).map(component => component.content), role ? [String(role)] : []);
+        const card = components.at(-1);
+        assert.equal(card.type, ComponentType.Container);
+        assert.equal(card.accent_color, config.embed.color.default);
+        assert.equal(card.components[0].content, `### ${config.commands.announcement.emoji} ┃ 公告`);
+        assert.equal(card.components[1].content, body);
+        const gallery = card.components[2];
+        if (role === everyoneRole) {
+            assert.equal(gallery, undefined);
+        } else {
+            assert.equal(gallery.type, ComponentType.MediaGallery);
+            assert.deepEqual(gallery.items.map(item => item.media.url), images);
+        }
+        const [method, status] = interaction.replies.at(-1);
+        assert.equal(method, 'editReply');
+        assert.match(status.components[0].toJSON().components[1].content, /公告已發送/);
+    }
+
+    const invalidTarget = createInteraction({
+        '選擇頻道': { ...target, type: ChannelType.GuildVoice }
+    });
+    await command.execute(invalidTarget, {});
+    assert.match(invalidTarget.replies.at(-1)[1].components[0].toJSON().components[1].content, /一般文字頻道/);
+    assert.equal(sent.length, 3);
 });
 
 test('臨時語音移除使用已設定頻道下拉選單，並拒絕過期選項', async t => {
