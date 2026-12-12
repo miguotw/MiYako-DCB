@@ -1,4 +1,4 @@
-const { SlashCommandBuilder, EmbedBuilder } = require('discord.js');
+const { SlashCommandBuilder, ContainerBuilder, MessageFlags, TextDisplayBuilder, escapeMarkdown } = require('discord.js');
 const { createLogTools } = require('../../core/sendLog');
 const { createReplyTools } = require('../../core/Reply');
 const { getHitokoto } = require('../../util/getHitokoto');
@@ -19,27 +19,28 @@ const command = {
     async execute(interaction, context) {
 
         //啟用延遲回覆
-        await interaction.deferReply({ ephemeral: false });
+        await interaction.deferReply();
         try {
             // 發送執行指令的摘要到 sendLog
             sendLog(interaction.client, `💾 ${interaction.user.tag} 執行了指令：/一言`, "INFO");
 
             // 獲取短句
             const { hitokotoText, hitokotoFrom } = await getHitokoto({ http: context.http, signal: context.signal });
+            const quote = escapeMarkdown(hitokotoText);
+            const source = escapeMarkdown(hitokotoFrom || '未知');
 
-            // 創建嵌入訊息
-            const embed = new EmbedBuilder()
-                .setColor(EMBED_COLOR) // 設置顏色
-                .setTitle(`${EMBED_EMOJI} ┃ 一言`)  // 標題
-                .addFields({
-                    name: hitokotoText, // 顯示短句
-                    value: hitokotoFrom || '未知', // 顯示來源，如果沒有來源則顯示 '未知'
-                })
-                .setFooter({text: '使用 Hitokoto 語句 API' }); // 頁腳文字
-                
-            // 發送嵌入訊息
+            const card = new ContainerBuilder()
+                .setAccentColor(EMBED_COLOR)
+                .addTextDisplayComponents(
+                    new TextDisplayBuilder().setContent(`### ${EMBED_EMOJI} ┃ 一言`),
+                    new TextDisplayBuilder().setContent(quote),
+                    new TextDisplayBuilder().setContent(`-# ${source} | 使用 Hitokoto 語句 API`)
+                );
+
             await interaction.editReply({
-                embeds: [embed],
+                flags: MessageFlags.IsComponentsV2,
+                components: [card],
+                allowedMentions: { parse: [] }
             });
             
         } catch (error) {

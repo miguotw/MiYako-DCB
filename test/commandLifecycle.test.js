@@ -106,18 +106,11 @@ test.after(() => {
 test('一般查詢指令完整執行成功與驗證路徑', async () => {
     const context = {
         router: { commandNames: ['延遲', '一言'] },
-        signal: new AbortController().signal,
-        http: { get: async () => ({ data: { hitokoto: '测试句子', from: '测试出处' } }) }
+        signal: new AbortController().signal
     };
 
     await require('../src/commands/about').createCommand(config)
         .execute(createInteraction({ '顯示伺服器唯一編號': true }), context);
-    await require('../src/commands/ping').createCommand(config)
-        .execute(createInteraction(), context);
-    const hitokoto = createInteraction();
-    await require('../src/commands/hitokoto').createCommand(config).execute(hitokoto, context);
-    assert.equal(hitokoto.replies.at(-1)[0], 'editReply');
-
     const invalidIP = createInteraction({ '位址': 'example.com', userID: 'ip-invalid' });
     await require('../src/commands/ipQuery').createCommand(config).execute(invalidIP, context);
     assert.equal(invalidIP.replies.at(-1)[0], 'reply');
@@ -128,6 +121,72 @@ test('一般查詢指令完整執行成功與驗證路徑', async () => {
     const validIP = createInteraction({ '位址': '203.0.113.10', userID: 'ip-valid' });
     await require('../src/commands/ipQuery').createCommand(config).execute(validIP, context);
     assert.equal(validIP.replies.at(-1)[0], 'editReply');
+});
+
+function getTextCard(interaction) {
+    assert.equal(interaction.replies.length, 1);
+    const [method, payload] = interaction.replies[0];
+    assert.equal(method, 'editReply');
+    assert.equal(payload.flags, MessageFlags.IsComponentsV2);
+    assert.equal(payload.embeds, undefined);
+    assert.equal(payload.content, undefined);
+    assert.deepEqual(payload.allowedMentions, { parse: [] });
+    assert.equal(payload.components.length, 1);
+    const card = payload.components[0].toJSON();
+    assert.equal(card.type, ComponentType.Container);
+    assert.equal(card.accent_color, config.embed.color.default);
+    return card.components.map(component => {
+        assert.equal(component.type, ComponentType.TextDisplay);
+        return component.content;
+    });
+}
+
+test('延遲以私密 Components V2 回覆顯示延遲與時間戳', async t => {
+    const interaction = createInteraction();
+    const deferReply = t.mock.method(interaction, 'deferReply');
+    await require('../src/commands/ping').createCommand(config).execute(interaction, {});
+
+    assert.deepEqual(deferReply.mock.calls.map(call => call.arguments), [[{ flags: MessageFlags.Ephemeral }]]);
+    const [title, latency, timestamp] = getTextCard(interaction);
+    assert.equal(title, `### ${config.commands.ping.emoji} ┃ 乓！`);
+    assert.match(latency, /^機器人延遲：\d+ ms$/);
+    assert.match(timestamp, /^-# <t:\d+:S>$/);
+});
+
+test('一言以公開 Components V2 回覆顯示繁體短句、來源與 API 說明', async t => {
+    const command = require('../src/commands/hitokoto').createCommand(config);
+    const signal = new AbortController().signal;
+
+    for (const [from, expectedSource] of [['测试出处', '測試出處'], ['', '未知']]) {
+        const interaction = createInteraction();
+        const deferReply = t.mock.method(interaction, 'deferReply');
+        await command.execute(interaction, {
+            signal,
+            http: { get: async (_url, options) => {
+                assert.equal(options.signal, signal);
+                return { data: { hitokoto: '**测试句子** @everyone', from } };
+            } }
+        });
+
+        assert.deepEqual(deferReply.mock.calls.map(call => call.arguments), [[]]);
+        assert.deepEqual(getTextCard(interaction), [
+            `### ${config.commands.hitokoto.emoji} ┃ 一言`,
+            '\\*\\*測試句子\\*\\* @everyone',
+            `-# ${expectedSource} | 使用 Hitokoto 語句 API`
+        ]);
+    }
+});
+
+test('一言 API 失敗時使用共用錯誤回覆', async () => {
+    const interaction = createInteraction();
+    await require('../src/commands/hitokoto').createCommand(config).execute(interaction, {
+        http: { get: async () => { throw new Error('一言 API 無法連線'); } }
+    });
+
+    assert.equal(interaction.replies.length, 1);
+    const [method, payload] = interaction.replies[0];
+    assert.equal(method, 'editReply');
+    assert.match(payload.embeds[0].toJSON().description, /一言 API 無法連線.*\n.*\n事件 ID：/);
 });
 
 test('Minecraft 玩家外觀以 Components V2 顯示頭像、全身圖、來源和下載按鈕', async () => {
