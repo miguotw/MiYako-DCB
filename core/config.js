@@ -223,7 +223,7 @@ const commandsConfigSchema = strictObject({
         panelUpdateSeconds: integerRange('music.panelUpdateSeconds', 5, 3600),
         inactivityTimeoutMinutes: integerRange('music.inactivityTimeoutMinutes', 1, 1440),
         volumePercent: integerRange('music.volumePercent', 0, 100),
-        queueTitleMaxLength: integerRange('music.queueTitleMaxLength', 1, 97),
+        queueTitleMaxLength: integerRange('music.queueTitleMaxLength', 1, 97).default(20),
         maxDurationMinutes: nonnegativeInteger('music.maxDurationMinutes').max(1440, 'music.maxDurationMinutes 不得大於 1440'),
         minDurationMinutes: nonnegativeInteger('music.minDurationMinutes').max(1440, 'music.minDurationMinutes 不得大於 1440'),
         allowPlaylists: z.boolean(),

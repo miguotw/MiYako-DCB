@@ -137,6 +137,7 @@ test('17 個指令開關缺省為啟用，並接受顯式停用', () => {
     for (const section of COMMAND_CONFIG_SECTIONS) delete defaults['configCommands.yml'][section].enable;
     delete defaults['configCommands.yml'].globalAnnouncement;
     delete defaults['configCommands.yml'].music.maxConcurrentYtDlpProcesses;
+    delete defaults['configCommands.yml'].music.queueTitleMaxLength;
     delete defaults['configCommands.yml'].gameCheckIn.resultEmojis;
     delete defaults['configCommands.yml'].gameCheckIn.toggleEmojis;
     delete defaults['configCommands.yml'].gameCheckIn.userDelayMinMs;
@@ -150,6 +151,7 @@ test('17 個指令開關缺省為啟用，並接受顯式停用', () => {
         for (const section of COMMAND_CONFIG_SECTIONS) assert.equal(config.commands[section].enable, true, section);
         assert.equal(config.commands.globalAnnouncement.emoji, '📢');
         assert.equal(config.commands.music.maxConcurrentYtDlpProcesses, 3);
+        assert.equal(config.commands.music.queueTitleMaxLength, 20);
         assert.deepEqual(config.commands.gameCheckIn.resultEmojis, {
             success: '🟢', already: '🟡', skipped: '🟠', error: '🔴'
         });
@@ -338,6 +340,7 @@ test('固定數值範圍與 Discord 欄位限制會被驗證', () => {
         ['configCommands.yml', document => { document.stream.checkInterval = 0; }],
         ['configCommands.yml', document => { document.stream.editInterval = 1441; }],
         ['configCommands.yml', document => { document.music.panelUpdateSeconds = 4; }],
+        ['configCommands.yml', document => { document.music.queueTitleMaxLength = 98; }],
         ['configCommands.yml', document => { document.music.inactivityTimeoutMinutes = 1441; }],
         ['configModules.yml', document => { document.temporaryVoice.deleteAfterMinutes = 0; }],
         ['configModules.yml', document => { document.keywords.cooldown = 600001; }],

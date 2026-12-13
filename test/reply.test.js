@@ -86,7 +86,7 @@ test('系統錯誤顯示遮罩後第一行與事件 ID，不洩漏後續內容',
         assert.match(description, /路徑已遮罩/);
         assert.doesNotMatch(description, /\/home\/bot/);
         assert.doesNotMatch(description, /後續秘密|Discord Bot Token/);
-        assert.match(description, /\n```\n[0-9a-f-]{36}\n```$/);
+        assert.match(description, /\n> 請稍後再試；若問題持續發生，請提供以下事件 ID。\n> ```\n> [0-9a-f-]{36}\n> ```$/);
     } finally {
         console.log = originalConsoleLog;
     }

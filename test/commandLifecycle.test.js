@@ -225,7 +225,7 @@ test('一言 API 失敗時使用共用錯誤回覆', async () => {
     assert.equal(interaction.replies.length, 1);
     const [method, payload] = interaction.replies[0];
     assert.equal(method, 'editReply');
-    assert.match(payload.components[0].toJSON().components[1].content, /一言 API 無法連線.*\n.*\n```\n[0-9a-f-]{36}\n```$/);
+    assert.match(payload.components[0].toJSON().components[1].content, /一言 API 無法連線.*\n> .*\n> ```\n> [0-9a-f-]{36}\n> ```$/);
 });
 
 test('Minecraft 玩家外觀以 Components V2 顯示頭像、全身圖、來源和下載按鈕', async () => {

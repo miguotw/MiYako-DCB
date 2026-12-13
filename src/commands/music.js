@@ -7,7 +7,8 @@
  */
 const {
     SlashCommandBuilder, EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle,
-    ModalBuilder, TextInputBuilder, TextInputStyle, MessageFlags, StringSelectMenuBuilder
+    ModalBuilder, TextInputBuilder, TextInputStyle, MessageFlags, StringSelectMenuBuilder,
+    ComponentType, ContainerBuilder, TextDisplayBuilder, MediaGalleryBuilder, MediaGalleryItemBuilder, SeparatorBuilder
 } = require('discord.js');
 const { createReplyTools } = require('../../core/Reply');
 const { createLogTools } = require('../../core/sendLog');
@@ -16,6 +17,7 @@ const {
 } = require('../../util/ytDlpManager');
 const { getGuildState, enqueue, summonToVoiceChannel, togglePause, skipCurrent, isCurrentPanel, elapsedSeconds, restoreGuildState, removeQueuedTracks, clearQueue, beginTrackPreparation, endTrackPreparation } = require('../../util/musicPlayer');
 const { createMusicRepository } = require('../../util/musicRepository');
+const { addTextDisplaysWithOverflow } = require('../../util/textDisplay');
 const {
     formatDuration, getUploadYear, createProgressBar, paginateQueue,
     isMusicValidationError, musicValidationError
@@ -46,13 +48,11 @@ const OPTIONS = {
     maxCacheSizeBytes: (Number(MUSIC_CONFIG.maxCacheSizeMiB) || 2048) * 1024 ** 2
 };
 const COLOR = config.embed.color.default;
-const SUCCESS_COLOR = config.embed.color.success;
-const ERROR_COLOR = config.embed.color.error;
 const SUCCESS_EMOJI = config.emoji.success;
 const ERROR_EMOJI = config.emoji.error;
 const LOADING_EMOJI = config.emoji.loading;
 const EMOJI = MUSIC_CONFIG.emoji || '🎵';
-const QUEUE_TITLE_MAX_LENGTH = Math.min(Math.max(Number(MUSIC_CONFIG.queueTitleMaxLength) || 25, 1), 97);
+const QUEUE_TITLE_MAX_LENGTH = Math.min(Math.max(Number(MUSIC_CONFIG.queueTitleMaxLength) || 20, 1), 97);
 const repositories = new WeakMap();
 const snapshotWriters = new WeakMap();
 const hooksByContext = new WeakMap();
@@ -160,26 +160,121 @@ function createButtons(state, disabled = false) {
     ];
 }
 
-function createPanelEmbed(state) {
-    const embed = new EmbedBuilder().setColor(COLOR).setTitle(`${EMOJI} ┃ 音樂 - 管理面板`);
-    if (!state.current) return embed.setDescription('目前沒有播放中的音樂，使用下方按鈕加入歌曲。\n> 支援 [YouTube](https://www.youtube.com/) 影片、撥放清單、直播連結及標題搜尋。\n> 支援 [Bilibili](https://www.bilibili.com/) 影片連結。');
+function isV2(message) {
+    return message.flags?.has(MessageFlags.IsComponentsV2) === true;
+}
+
+function createMusicPayload(title, texts, color, reservedTextLength = 0) {
+    const heading = `### ${title}`;
+    const card = new ContainerBuilder()
+        .addTextDisplayComponents(new TextDisplayBuilder().setContent(heading));
+    if (color !== undefined) card.setAccentColor(color);
+    const files = addTextDisplaysWithOverflow(card, texts, heading.length + reservedTextLength, 'music.txt');
+    const payload = {
+        flags: MessageFlags.IsComponentsV2,
+        components: [card],
+        allowedMentions: { parse: [] }
+    };
+    if (files.length) payload.files = files;
+    return payload;
+}
+
+function panelContent(state, legacy) {
+    if (!state.current) {
+        const idleText = '目前沒有播放中的音樂，使用下方按鈕加入歌曲。';
+        return {
+            description: `${legacy ? idleText : `**${idleText}**`}\n> 支援 [YouTube](https://www.youtube.com/) 影片、播放清單、直播連結及標題搜尋。\n> 支援 [Bilibili](https://www.bilibili.com/) 影片連結。`,
+            fields: [],
+            upcoming: ''
+        };
+    }
     const track = state.current;
-    const upcoming = state.queue.slice(0, 5).map((item, index) => `${String(index + 1).padStart(2, '0')}. [${truncateTitle(item.title)}](${item.url}) ${formatTrackLength(item)} · ${item.requestedBy ? `<@${item.requestedBy}>` : '未知點播者'}`).join('\n');
-    embed.setDescription(`**[${track.title}](${track.url})** · ${track.requestedBy ? `<@${track.requestedBy}>` : '未知點播者'}`)
-        .addFields(track.playbackType === 'live'
-            ? [
-                { name: '直播狀態', value: liveStatusLabel(state), inline: false },
-                { name: '頻道', value: track.channel, inline: true },
-                { name: '來源', value: 'YouTube', inline: true }
-            ]
-            : [
-                { name: state.paused ? '已暫停' : '播放進度', value: `\`${formatElapsedTime(Math.min(elapsedSeconds(state), track.duration))} ${createProgressBar(elapsedSeconds(state), track.duration, 27)} ${formatDuration(track.duration)}\`` },
-                { name: '藝人', value: track.channel, inline: true },
-                { name: '年份', value: getUploadYear(track.uploadDate), inline: true }
-            ]);
-    if (upcoming) embed.addFields({ name: '接下來', value: upcoming });
-    if (track.thumbnail) embed.setImage(track.thumbnail);
-    return embed;
+    const songLayout = !legacy && track.playbackType !== 'live';
+    const upcoming = state.queue.slice(0, 5).map((item, index) => formatQueuedTrack(item, index + 1, legacy));
+    const remaining = state.queue.length - upcoming.length;
+    const progressWidth = songLayout ? 26 : 27;
+    const elapsed = elapsedSeconds(state);
+    const fields = track.playbackType === 'live'
+        ? [
+            { name: '直播狀態', value: liveStatusLabel(state) },
+            { name: '頻道', value: track.channel, inline: true },
+            { name: '來源', value: 'YouTube', inline: true }
+        ]
+        : [
+            { name: state.paused ? '已暫停' : '播放進度', value: `\`${formatElapsedTime(Math.min(elapsed, track.duration))} ${createProgressBar(elapsed, track.duration, progressWidth)} ${formatDuration(track.duration)}\`` },
+            { name: '藝人', value: track.channel, inline: true },
+            { name: '年份', value: getUploadYear(track.uploadDate), inline: true }
+        ];
+    const songLink = `**[${track.title}](${track.url})**`;
+    const requester = track.requestedBy ? `<@${track.requestedBy}>` : '未知點播者';
+    return {
+        description: `${songLink} · ${requester}`,
+        songLink,
+        requester,
+        songLayout,
+        fields,
+        upcoming: upcoming.join('\n'),
+        remaining,
+        thumbnail: track.thumbnail
+    };
+}
+
+function createPanelPayload(state, message) {
+    const title = `${EMOJI} ┃ 音樂 - 管理面板`;
+    const legacy = message && !isV2(message);
+    const { description, songLink, requester, songLayout, fields, upcoming, remaining, thumbnail } = panelContent(state, legacy);
+    if (legacy) {
+        const embed = new EmbedBuilder().setColor(COLOR).setTitle(title).setDescription(description).addFields(fields);
+        if (upcoming) embed.addFields({ name: '接下來', value: upcoming });
+        if (thumbnail) embed.setImage(thumbnail);
+        return { embeds: [embed], components: createButtons(state), allowedMentions: { parse: [] } };
+    }
+
+    let texts;
+    if (songLayout) {
+        const [progress, artist] = fields;
+        texts = [
+            state.paused ? `**${progress.name}** | ${songLink}` : songLink,
+            `\`${artist.value || '未知藝人'}\` | ${formatTrackLength(state.current)} | ${requester}`,
+            progress.value
+        ];
+    } else if (state.current) {
+        const [status, , source] = fields;
+        const paused = state.paused || state.liveStatus === 'paused';
+        texts = [
+            paused ? `**已暫停** | ${songLink}` : songLink,
+            `\`${source.value}\` | ${status.value} | ${requester}`
+        ];
+    } else {
+        texts = [description];
+    }
+    const upcomingTitle = upcoming ? '**接下來**' : '';
+    const remainingText = remaining > 0 ? `-# 還有 ${remaining} 首位於序列` : '';
+    const reservedTextLength = upcomingTitle.length + remainingText.length;
+    const payload = createMusicPayload(title, texts, COLOR, reservedTextLength);
+    const [card] = payload.components;
+    if (thumbnail) card.addMediaGalleryComponents(
+        new MediaGalleryBuilder().addItems(new MediaGalleryItemBuilder().setURL(thumbnail))
+    );
+    if (upcoming) {
+        card.addSeparatorComponents(new SeparatorBuilder().setDivider(true));
+        card.addTextDisplayComponents(new TextDisplayBuilder().setContent(upcomingTitle));
+        const headingLength = `### ${title}`.length;
+        const textLength = payload.files ? headingLength : texts.reduce((length, text) => length + text.length, headingLength);
+        const files = addTextDisplaysWithOverflow(card, [upcoming], textLength + reservedTextLength, 'music-upcoming.txt');
+        if (files.length) payload.files = [...(payload.files || []), ...files];
+        if (remainingText) card.addTextDisplayComponents(new TextDisplayBuilder().setContent(remainingText));
+    }
+    payload.components.push(...createButtons(state));
+    if (message) payload.attachments = [];
+    return payload;
+}
+
+function disablePanel(state, message) {
+    const layout = isV2(message)
+        ? message.components.filter(component => component.type !== ComponentType.ActionRow)
+        : [];
+    return message.edit({ components: [...layout, ...createButtons(state, true)], allowedMentions: { parse: [] } }).catch(() => {});
 }
 
 /** 建立 player 反向更新 UI 的 hooks，避免底層播放器直接依賴指令模組。 */
@@ -207,36 +302,34 @@ function createHooks(client, context) {
     const hooks = {
         async replacePanel(state) {
             return editSingleFlight(state, async () => {
-                if (state.panelMessage) await state.panelMessage.edit({ components: createButtons(state, true) }).catch(() => {});
+                if (state.panelMessage) await disablePanel(state, state.panelMessage);
                 if (!state.panelChannel?.send) return;
-                state.panelMessage = await state.panelChannel.send({ embeds: [createPanelEmbed(state)], components: createButtons(state) });
+                state.panelMessage = await state.panelChannel.send(createPanelPayload(state));
                 await repository(context).savePanel(state.guildID, state.panelMessage);
             });
         },
         async updatePanel(state) {
             return editSingleFlight(state, async () => {
                 if (!state.panelMessage) return;
-                await state.panelMessage.edit({ embeds: [createPanelEmbed(state)], components: createButtons(state) }).catch(() => {});
+                await state.panelMessage.edit(createPanelPayload(state, state.panelMessage)).catch(() => {});
             });
         },
         async notifyError(state, track, error) {
             const isLive = track.playbackType === 'live';
             sendLog(state.panelMessage?.client, `${ERROR_EMOJI} ${isLive ? '直播已結束或無法恢復' : '播放歌曲失敗'}：${track.title}`, isLive ? 'WARN' : 'ERROR', error);
-            await state.panelChannel?.send?.({ embeds: [createActionEmbed(
+            await state.panelChannel?.send?.(createMusicPayload(
                 `${ERROR_EMOJI} ┃ ${isLive ? '直播已結束' : '播放歌曲失敗'}`,
-                `${isLive ? '直播已結束或無法恢復' : '無法播放'} **${track.title}**，已嘗試播放下一首。`,
-                ERROR_COLOR
-            )] }).catch(() => {});
+                [`**${isLive ? '直播已結束或無法恢復' : '無法播放'} [${track.title}](${track.url})，已嘗試播放下一首。**`]
+            )).catch(() => {});
         },
         async notifyPlaybackStatus(state, type, message) {
             if (!state.panelChannel?.send) return;
-            const colors = { success: SUCCESS_COLOR, warning: ERROR_COLOR, disconnect: SUCCESS_COLOR };
             const titles = {
                 success: `${SUCCESS_EMOJI} ┃ 語音連線已恢復`,
                 warning: `${ERROR_EMOJI} ┃ 音樂播放狀態`,
                 disconnect: '🚧 ┃ 已退出語音頻道'
             };
-            await state.panelChannel.send({ embeds: [new EmbedBuilder().setColor(colors[type] || COLOR).setTitle(titles[type] || `${EMOJI} ┃ 音樂狀態`).setDescription(message)] }).catch(() => {});
+            await state.panelChannel.send(createMusicPayload(titles[type] || `${EMOJI} ┃ 音樂狀態`, [`**${message}**`])).catch(() => {});
         },
         async getVoiceChannel(state) {
             return client?.channels.fetch(state.voiceChannelID).catch(() => null);
@@ -288,7 +381,7 @@ async function restorePersistedPlayback(client, context) {
             if (!message) continue;
             state.panelChannel = channel;
             state.panelMessage = message;
-            await message.edit({ embeds: [createPanelEmbed(state)], components: createButtons(state) });
+            await message.edit(createPanelPayload(state, message));
         } catch (error) {
             sendLog(client, `${ERROR_EMOJI} 無法同步伺服器 ${panel.guildID} 的最新音樂面板。`, 'WARN', error);
         }
@@ -310,14 +403,16 @@ function requireCurrentPanel(interaction, state) {
 }
 
 /** 建立指定頁面的序列、翻頁按鈕與多選移除選單。 */
-function createQueuePayload(state, requestedPage) {
+function createQueuePayload(state, requestedPage, { message, feedback } = {}) {
     const tracks = [...state.queue];
     const { items, page, totalPages } = paginateQueue(tracks, requestedPage);
     const offset = page * 10;
+    const legacy = message && !isV2(message);
     const description = items.length
-        ? items.map((track, index) => `${String(offset + index + 1).padStart(2, '0')}. [${truncateTitle(track.title)}](${track.url}) ${formatTrackLength(track)} · ${track.requestedBy ? `<@${track.requestedBy}>` : '未知點播者'}`).join('\n')
-        : '目前序列為空。';
-    const embed = new EmbedBuilder().setColor(COLOR).setTitle(`${EMOJI} ┃ 音樂 - 完整播放序列`).setDescription(description).setFooter({ text: `第 ${page + 1} / ${totalPages} 頁` });
+        ? items.map((track, index) => formatQueuedTrack(track, offset + index + 1, legacy)).join('\n')
+        : legacy ? '目前序列為空。' : '**目前序列為空。**';
+    const title = `${EMOJI} ┃ 音樂 - 完整播放序列`;
+    const pageLabel = `第 ${page + 1} / ${totalPages} 頁`;
     const components = totalPages > 1 ? [new ActionRowBuilder().addComponents(
         new ButtonBuilder().setCustomId(`music_queue_page:${page - 1}`).setLabel('上一頁').setStyle(ButtonStyle.Secondary).setDisabled(page === 0),
         new ButtonBuilder().setCustomId(`music_queue_page:${page + 1}`).setLabel('下一頁').setStyle(ButtonStyle.Secondary).setDisabled(page === totalPages - 1)
@@ -331,11 +426,32 @@ function createQueuePayload(state, requestedPage) {
     if (state.queue.length) components.push(new ActionRowBuilder().addComponents(
         new ButtonBuilder().setCustomId('music_queue_clear').setLabel('移除所有序列').setStyle(ButtonStyle.Danger)
     ));
-    return { embeds: [embed], components };
+    if (legacy) {
+        const embed = new EmbedBuilder().setColor(COLOR).setTitle(title).setDescription(description).setFooter({ text: pageLabel });
+        const payload = { embeds: [embed], components, allowedMentions: { parse: [] } };
+        if (feedback) payload.content = `${feedback.emoji} ${feedback.text}`;
+        return payload;
+    }
+    const status = feedback ? `${feedback.emoji} **${feedback.text}**` : '';
+    const pageText = `-# ${pageLabel}`;
+    const payload = createMusicPayload(title, status ? [status] : [], COLOR, pageText.length);
+    const [card] = payload.components;
+    const reservedTextLength = `### ${title}`.length + status.length + pageText.length;
+    const files = addTextDisplaysWithOverflow(card, [description], reservedTextLength, 'music.txt');
+    if (files.length) payload.files = files;
+    card.addTextDisplayComponents(new TextDisplayBuilder().setContent(pageText));
+    payload.components.push(...components);
+    if (message) payload.attachments = [];
+    return payload;
 }
 
-function createActionEmbed(title, description, color = COLOR) {
-    return new EmbedBuilder().setColor(color).setTitle(title).setDescription(description);
+function formatQueuedTrack(track, index, legacy) {
+    const number = String(index).padStart(2, '0');
+    const title = `${number}. [${truncateTitle(track.title)}](${track.url})`;
+    const duration = formatTrackLength(track);
+    const requester = track.requestedBy ? `<@${track.requestedBy}>` : '未知點播者';
+    if (legacy) return `${title} ${duration} · ${requester}`;
+    return `${title} | \`${track.channel || '未知藝人'}\` | ${duration} | ${requester}`;
 }
 
 function truncateTitle(title, maxLength = QUEUE_TITLE_MAX_LENGTH) {
@@ -363,22 +479,17 @@ function liveStatusLabel(state) {
     return labels[state.liveStatus] || '`🟡 正在準備直播`';
 }
 
-function createDownloadEmbed(track, index, total, percent = 0) {
+function createDownloadPayload(track, index, total, percent = 0) {
     if (track?.playbackType === 'live') {
-        return new EmbedBuilder().setColor(SUCCESS_COLOR).setTitle(`${LOADING_EMOJI} ┃ 正在準備直播`)
-            .setDescription(`**${track.title}**`)
-            .addFields(
-                { name: '來源', value: 'YouTube', inline: true },
-                { name: '狀態', value: percent >= 100 ? '已加入播放序列' : '確認公開直播中', inline: true }
-            );
+        return createMusicPayload(`${LOADING_EMOJI} ┃ 正在準備直播`, [
+            `**[${track.title}](${track.url})**`,
+            `\`來源 YouTube\` | \`${percent >= 100 ? '已加入播放序列' : '確認公開直播中'}\``
+        ]);
     }
     const safePercent = Math.min(Math.max(Number(percent) || 0, 0), 100);
-    return new EmbedBuilder().setColor(SUCCESS_COLOR).setTitle(`${LOADING_EMOJI} ┃ 正在下載音樂`)
-        .setDescription(`**${track?.title || '正在解析內容…'}**`)
-        .addFields(
-            { name: '下載項目', value: `${index} / ${total}`, inline: true },
-            { name: '進度', value: `${safePercent.toFixed(1)}%`, inline: true }
-        );
+    const subject = track ? `**[${track.title}](${track.url})**` : '**正在解析內容…**';
+    const progress = `\`下載項目 ${index} / ${total}\` | \`進度 ${safePercent.toFixed(1)}%\``;
+    return createMusicPayload(`${LOADING_EMOJI} ┃ 正在下載音樂`, [subject, progress]);
 }
 
 function createClearQueueModal(channelID, messageID) {
@@ -426,7 +537,7 @@ async function handleQueuePage(interaction, context) {
         const state = getState(interaction.guildId, interaction.client, context);
         requireGuildVoice(interaction, state);
         const page = Number(interaction.customId.split(':')[1] || 0);
-        return interaction.update(createQueuePayload(state, page));
+        return await interaction.update(createQueuePayload(state, page, { message: interaction.message }));
     } catch (error) { return replyError(interaction, error); }
 }
 
@@ -440,9 +551,9 @@ const command = {
             requireGuildVoice(interaction);
             const state = getState(interaction.guildId, interaction.client, context);
             state.panelChannel = interaction.channel;
-            await interaction.reply({ embeds: [createPanelEmbed(state)], components: createButtons(state) });
+            await interaction.reply(createPanelPayload(state));
             const message = await interaction.fetchReply();
-            if (state.panelMessage && state.panelMessage.id !== message.id) await state.panelMessage.edit({ components: createButtons(state, true) }).catch(() => {});
+            if (state.panelMessage && state.panelMessage.id !== message.id) await disablePanel(state, state.panelMessage);
             state.panelMessage = message;
             await repository(context).savePanel(interaction.guildId, message);
         } catch (error) { return replyError(interaction, error); }
@@ -471,7 +582,9 @@ const command = {
                 requireCurrentPanel(interaction, state);
                 const paused = await togglePause(state);
                 if (paused === null) throw musicValidationError('目前沒有播放中的音樂。');
-                await interaction.reply({ embeds: [createActionEmbed(paused ? '⏸️ ┃ 已暫停播放' : `${SUCCESS_EMOJI} ┃ 已繼續播放`, `<@${interaction.user.id}> ${paused ? '暫停了目前的音樂。' : '繼續播放目前的音樂。'}`, SUCCESS_COLOR)] });
+                await interaction.reply(createMusicPayload(paused ? '⏸️ ┃ 已暫停播放' : `${SUCCESS_EMOJI} ┃ 已繼續播放`, [
+                    `**<@${interaction.user.id}> ${paused ? '暫停了目前的音樂。' : '繼續播放目前的音樂。'}**`
+                ]));
                 sendLog(interaction.client, `🎵 ${interaction.user.tag} ${paused ? '暫停了' : '繼續播放'}目前的音樂。`);
             } catch (error) { return replyError(interaction, error); }
         },
@@ -480,10 +593,12 @@ const command = {
                 const state = getState(interaction.guildId, interaction.client, context);
                 requireGuildVoice(interaction, state);
                 requireCurrentPanel(interaction, state);
-                const skippedTitle = state.current?.title;
+                const skipped = state.current;
                 if (!skipCurrent(state)) throw musicValidationError('目前沒有播放中的音樂。');
-                await interaction.reply({ embeds: [createActionEmbed('⏭️ ┃ 已跳過歌曲', `<@${interaction.user.id}> 跳過了 **${skippedTitle}**。`, SUCCESS_COLOR)] });
-                sendLog(interaction.client, `🎵 ${interaction.user.tag} 跳過了歌曲：${skippedTitle}`);
+                await interaction.reply(createMusicPayload('⏭️ ┃ 已跳過歌曲', [
+                    `**<@${interaction.user.id}> 跳過了 [${skipped.title}](${skipped.url})。**`
+                ]));
+                sendLog(interaction.client, `🎵 ${interaction.user.tag} 跳過了歌曲：${skipped.title}`);
             } catch (error) { return replyError(interaction, error); }
         },
         music_summon: async (interaction, context) => {
@@ -493,9 +608,9 @@ const command = {
                 requireCurrentPanel(interaction, state);
                 const result = await withGuildLock(interaction.guildId, () => summonToVoiceChannel(state, voiceChannel));
                 const action = result === 'moved' ? '已移動至' : result === 'alreadyConnected' ? '已在' : '已加入';
-                await interaction.reply({
-                    embeds: [createActionEmbed(`${SUCCESS_EMOJI} ┃ 召喚成功`, `<@${interaction.user.id}>，<@${config.startup.clientId}> ${action} <#${voiceChannel.id}>。`, SUCCESS_COLOR)]
-                });
+                await interaction.reply(createMusicPayload(`${SUCCESS_EMOJI} ┃ 召喚成功`, [
+                    `**<@${interaction.user.id}>，<@${config.startup.clientId}> ${action} <#${voiceChannel.id}>。**`
+                ]));
             } catch (error) { return replyError(interaction, error); }
         },
         music_queue_open: handleQueueOpen,
@@ -516,9 +631,10 @@ const command = {
                 requireGuildVoice(interaction, state);
                 const removed = removeQueuedTracks(state, interaction.values);
                 const page = Number(interaction.customId.split(':')[1] || 0);
-                const payload = createQueuePayload(state, page);
-                payload.content = removed.length ? `${SUCCESS_EMOJI} 已從序列移除 ${removed.length} 首歌曲。` : `${ERROR_EMOJI} 選擇的歌曲已不在序列中。`;
-                await interaction.update(payload);
+                const feedback = removed.length
+                    ? { emoji: SUCCESS_EMOJI, text: `已從序列移除 ${removed.length} 首歌曲。` }
+                    : { emoji: ERROR_EMOJI, text: '選擇的歌曲已不在序列中。' };
+                await interaction.update(createQueuePayload(state, page, { message: interaction.message, feedback }));
                 if (removed.length) {
                     sendLog(interaction.client, `🎵 ${interaction.user.tag} 從播放序列移除了 ${removed.length} 首歌曲。`);
                 }
@@ -535,8 +651,10 @@ const command = {
                 const [, channelID, messageID] = interaction.customId.split(':');
                 const channel = await interaction.client.channels.fetch(channelID).catch(() => null);
                 const message = await channel?.messages?.fetch(messageID).catch(() => null);
-                await message?.edit(createQueuePayload(state, 0)).catch(() => {});
-                await interaction.reply({ embeds: [createActionEmbed('🗑️ ┃ 已清空序列', `<@${interaction.user.id}> 已移除全部 **${removed.length}** 首待播歌曲。`, SUCCESS_COLOR)] });
+                await message?.edit(createQueuePayload(state, 0, { message })).catch(() => {});
+                await interaction.reply(createMusicPayload('🗑️ ┃ 已清空序列', [
+                    `**<@${interaction.user.id}> 已移除全部 ${removed.length} 首待播歌曲。**`
+                ]));
                 sendLog(interaction.client, `🎵 ${interaction.user.tag} 清空了播放序列，共移除 ${removed.length} 首歌曲。`);
             } catch (error) { return replyError(interaction, error); }
         },
@@ -560,7 +678,7 @@ const command = {
                 preparationStarted = true;
                 const insertNext = interaction.customId.endsWith(':next');
                 const query = interaction.fields.getTextInputValue('query');
-                await interaction.editReply({ embeds: [createDownloadEmbed(null, 0, 1, 0)] });
+                await interaction.editReply(createDownloadPayload(null, 0, 1, 0));
                 const requestOptions = { ...OPTIONS, signal: context.signal, http: context.http };
                 const metadataTracks = await extractTracks(query, interaction.user.id, requestOptions);
                 if (state.queue.length + metadataTracks.length > OPTIONS.maxQueueTracks) {
@@ -570,18 +688,21 @@ const command = {
                 let progressEdits = Promise.resolve();
                 for (let index = 0; index < metadataTracks.length; index++) {
                     const metadata = metadataTracks[index];
-                    await interaction.editReply({ embeds: [createDownloadEmbed(metadata, index + 1, metadataTracks.length, 0)] });
+                    await interaction.editReply({ ...createDownloadPayload(metadata, index + 1, metadataTracks.length, 0), attachments: [] });
                     const downloaded = metadata.playbackType === 'live'
                         ? prepareLiveTrack(metadata)
                         : await downloadTrack(metadata, requestOptions, percent => {
                             const now = Date.now();
                             if (percent < 100 && now - lastProgressUpdate < 1000) return;
                             lastProgressUpdate = now;
-                            progressEdits = progressEdits.then(() => interaction.editReply({ embeds: [createDownloadEmbed(metadata, index + 1, metadataTracks.length, percent)] })).catch(() => {});
+                            progressEdits = progressEdits.then(() => interaction.editReply({
+                                ...createDownloadPayload(metadata, index + 1, metadataTracks.length, percent),
+                                attachments: []
+                            })).catch(() => {});
                         });
                     downloadedTracks.push(downloaded);
                     await progressEdits;
-                    await interaction.editReply({ embeds: [createDownloadEmbed(metadata, index + 1, metadataTracks.length, 100)] });
+                    await interaction.editReply({ ...createDownloadPayload(metadata, index + 1, metadataTracks.length, 100), attachments: [] });
                 }
                 const refreshedMember = await interaction.guild.members.fetch(interaction.user.id).catch(() => null);
                 if (refreshedMember?.voice?.channelId !== voiceChannel.id) {
@@ -607,10 +728,15 @@ const command = {
                 });
                 const first = downloadedTracks[0];
                 sendLog(interaction.client, `🎵 ${interaction.user.tag} ${insertNext ? '插播' : '點播'}：${first.title}${downloadedTracks.length > 1 ? ` 等 ${downloadedTracks.length} 首` : ''}`, 'INFO');
-                const description = downloadedTracks.length === 1
-                    ? `**[${first.title}](${first.url})** · <@${interaction.user.id}>\n-# 目前位於序列第 ${insertAhead ? 2 : firstPosition} 首`
-                    : `**${insertNext ? '插播' : '加入'}了 ${downloadedTracks.length} 首歌曲** · <@${interaction.user.id}>\n-# 第一首目前位於序列第 ${insertAhead ? 2 : firstPosition} 首`;
-                await interaction.editReply({ embeds: [createActionEmbed(`${SUCCESS_EMOJI} ┃ ${insertNext ? '插播' : '點播'}成功`, description, SUCCESS_COLOR)] });
+                const singleTrack = downloadedTracks.length === 1;
+                const subject = singleTrack
+                    ? `**[${first.title}](${first.url})**`
+                    : `**${insertNext ? '插播' : '加入'}了 ${downloadedTracks.length} 首歌曲**`;
+                const position = `${singleTrack ? '' : '第一首'}目前位於序列第 ${insertAhead ? 2 : firstPosition} 首`;
+                await interaction.editReply({
+                    ...createMusicPayload(`${SUCCESS_EMOJI} ┃ ${insertNext ? '插播' : '點播'}成功`, [subject, `\`${position}\``]),
+                    attachments: []
+                });
             } catch (error) {
                 for (const track of downloadedTracks) if (!enqueuedTracks.has(track)) deleteTrackFile(track);
                 await replyError(interaction, error);
@@ -622,7 +748,7 @@ const command = {
     },
     restorePersistedPlayback
 };
-command._test = { createButtons, createPanelEmbed, createQueuePayload, snapshotWriter };
+command._test = { createButtons, createPanelPayload, snapshotWriter };
 return command;
 }
 

@@ -36,7 +36,7 @@ function createStatusPayload({ status, message, eventId }, { components = [] }) 
     if (status === 'error') {
         if (!eventId) throw new TypeError('系統錯誤回覆必須包含事件 ID。');
         const safeMessage = String(message || '未知錯誤').trim();
-        sections = [[`**${safeMessage}**\n請稍後再試；若問題持續發生，請提供以下事件 ID。\n\`\`\`\n${eventId}\n\`\`\``]];
+        sections = [[`**${safeMessage}**\n> 請稍後再試；若問題持續發生，請提供以下事件 ID。\n> \`\`\`\n> ${eventId}\n> \`\`\``]];
     } else {
         sections = (Array.isArray(message) ? message : [message])
             .map(section => (Array.isArray(section) ? section : [section])
