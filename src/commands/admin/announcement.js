@@ -5,7 +5,7 @@ const {
 const { createCommandPolicy } = require('../../../core/commandPolicy');
 const { createLogTools } = require('../../../core/sendLog');
 const { createReplyTools } = require('../../../core/Reply');
-const { fetchSourceMessage, findImageURLs } = require('../../../util/discordCommandInput');
+const { fetchSourceMessage, findImageURLs, prepareRoleMention } = require('../../../util/discordCommandInput');
 const { addTextDisplaysWithOverflow } = require('../../../util/textDisplay');
 
 function createCommand(config) {
@@ -62,14 +62,14 @@ const command = {
                 const message = await fetchSourceMessage(interaction, messageInput);
                 const imageURLs = findImageURLs(message);
                 const title = `### ${EMBED_EMOJI} ┃ 公告`;
-                const roleMention = role ? String(role) : '';
+                const { mention, content, allowedMentions } = prepareRoleMention(role?.id, interaction.guildId, message.content);
                 const components = [];
-                if (roleMention) components.push(new TextDisplayBuilder().setContent(roleMention));
+                if (mention) components.push(new TextDisplayBuilder().setContent(mention));
                 const card = new ContainerBuilder()
                     .setAccentColor(EMBED_COLOR)
                     .addTextDisplayComponents(new TextDisplayBuilder().setContent(title));
-                const files = message.content.trim()
-                    ? addTextDisplaysWithOverflow(card, [message.content], title.length + roleMention.length, 'announcement.txt')
+                const files = content.trim()
+                    ? addTextDisplaysWithOverflow(card, [content], title.length + mention.length, 'announcement.txt')
                     : [];
                 if (imageURLs.length) {
                     card.addMediaGalleryComponents(new MediaGalleryBuilder().addItems(
@@ -80,7 +80,7 @@ const command = {
                     flags: MessageFlags.IsComponentsV2,
                     components: [...components, card],
                     files,
-                    allowedMentions: { parse: [], roles: role && role.id !== interaction.guildId ? [role.id] : [] }
+                    allowedMentions
                 });
 
                 // 提示已發送公告

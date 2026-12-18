@@ -154,7 +154,20 @@ async function resolveMentionedUsers(interaction, targets, fieldName) {
     return [...userIDs];
 }
 
+function prepareRoleMention(roleId, guildId, content) {
+    if (!roleId) return { mention: '', content, allowedMentions: { parse: [] } };
+    if (roleId === guildId) {
+        // everyone 解析也涵蓋 @here，只讓面板外的提及觸發通知。
+        return {
+            mention: '@everyone',
+            content: content.replace(/@(everyone|here)\b/g, '@\u200b$1'),
+            allowedMentions: { parse: ['everyone'] }
+        };
+    }
+    return { mention: `<@&${roleId}>`, content, allowedMentions: { parse: [], roles: [roleId] } };
+}
+
 module.exports = {
     commandInputError, fetchSourceMessage, findImageURLs, parseDeadline, parseMentionTargets,
-    parseMessageLink, resolveMentionedUsers, withTimeout
+    parseMessageLink, prepareRoleMention, resolveMentionedUsers, withTimeout
 };

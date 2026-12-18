@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
-const { Collection, PermissionFlagsBits } = require('discord.js');
+const { Collection, MessageFlags, MessageFlagsBitField, PermissionFlagsBits } = require('discord.js');
 const { loadConfig } = require('../core/config');
 const { createStoreRegistry } = require('../core/storeRegistry');
 const { createDataCollectionRepository } = require('../util/dataCollectionRepository');
@@ -149,9 +149,13 @@ test('抽選建立後參與按鈕可加入及取消，結果更新同一則 Disc
     t.after(() => fs.rmSync(root, { recursive: true, force: true }));
     const store = createStoreRegistry({ dataRoot: root });
     const context = { store };
+    const images = Array.from({ length: 11 }, (_, index) => `https://example.org/${index}.png`);
     const sourceMessage = {
         id: '34567890123456789', channelId: 'admin-channel', content: '抽選介紹',
-        attachments: new Collection()
+        attachments: new Collection([
+            ['text', { contentType: 'text/plain', url: 'https://example.org/file.txt' }],
+            ...images.map(url => [url, { contentType: 'image/png', url }])
+        ])
     };
     const adminChannel = createChannel('admin-channel', sourceMessage);
     const publicChannel = createChannel('raffle-channel', sourceMessage);
@@ -159,6 +163,7 @@ test('抽選建立後參與按鈕可加入及取消，結果更新同一則 Disc
         '訊息id或連結': sourceMessage.id,
         '截止時間': '2099-12-31 23:59',
         '抽選數量': 2,
+        '提及身分組': { id: '23456789012345678' },
         '自動抽選': true,
         '白名單': '',
         '黑名單': ''
@@ -171,14 +176,39 @@ test('抽選建立後參與按鈕可加入及取消，結果更新同一則 Disc
 
     const repository = createRaffleRepository(store.raffle);
     const raffle = (await repository.list())[0];
+    const panel = await publicChannel.messages.fetch(raffle.messageID);
+    function assertGallery() {
+        const [mention, card] = panel.payload.components;
+        assert.equal(mention.toJSON().content, `<@&${raffle.roleID}>`);
+        assert.ok(!JSON.stringify(card).includes(raffle.roleID));
+        const gallery = card.toJSON().components.find(item => item.items);
+        assert.deepEqual(gallery.items.map(item => item.media.url), images.slice(0, 10));
+    }
+    assertGallery();
+    assert.equal(panel.payload.flags, MessageFlags.IsComponentsV2);
+    assert.deepEqual(panel.payload.allowedMentions, { parse: [], roles: [raffle.roleID] });
+    assert.equal(panel.payload.embeds, undefined);
+    panel.flags = new MessageFlagsBitField(panel.payload.flags);
     const join = createInteraction({ values, channel: adminChannel, publicChannel, sourceMessage });
+    join.message = panel;
     join.customId = `raffle_join:${raffle.id}`;
     await command.publicButtonHandlers.raffle_join(join, context);
+    assertGallery();
     assert.deepEqual((await repository.get(create.guildId, raffle.id)).participants, [join.user.id]);
+    assert.deepEqual(panel.payload.allowedMentions, { parse: [], roles: [raffle.roleID] });
+    const items = panel.payload.components[1].toJSON().components;
+    assert.match(items.at(-4).content, /^\*\*抽選人數\*\*：/);
+    assert.match(items.at(-3).content, /^\*\*截止倒數\*\*：/);
+    assert.equal(items.at(-2).content, `**已登記**：<@${join.user.id}>`);
+    assert.ok(JSON.stringify(panel.payload.components).includes(`<@${join.user.id}>`));
 
     const cancel = createInteraction({ values, channel: adminChannel, publicChannel, sourceMessage });
     cancel.customId = `raffle_join:${raffle.id}`;
+    cancel.message = panel;
     await command.publicButtonHandlers.raffle_join(cancel, context);
+    assert.deepEqual(panel.payload.allowedMentions, { parse: [], roles: [raffle.roleID] });
+    assertGallery();
     assert.deepEqual((await repository.get(create.guildId, raffle.id)).participants, []);
-    assert.equal(cancel.calls.some(([name]) => name === 'message.edit'), true);
+    assert.equal(panel.payload.components.at(-1).toJSON().components[0].custom_id, join.customId);
+    assert.ok(!JSON.stringify(panel.payload.components).includes(`<@${join.user.id}>`));
 });

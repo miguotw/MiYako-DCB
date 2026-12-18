@@ -1,10 +1,69 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const { ComponentType, MessageFlags, MessageFlagsBitField } = require('discord.js');
 const { loadConfig } = require('../core/config');
 const config = loadConfig();
 const command = require('../src/commands/admin/raffle').createCommand(config);
 const { _test } = command;
-const { createRaffleEmbed, participationRow } = require('../util/raffleViews').createRaffleViews(config);
+const { createRaffleEmbed, participationRow, createRafflePayload } = require('../util/raffleViews').createRaffleViews(config);
+
+test('明確選擇所有人時面板外顯示單一 @everyone，編輯時保留提及白名單', () => {
+    const raffle = {
+        id: 'id', guildID: '123', roleID: '123', status: 'open', description: '介紹 @here @everyone',
+        winnerCount: 1, entryDeadline: 1785587400, participants: []
+    };
+    const initial = createRafflePayload(raffle);
+    assert.equal(initial.components[0].toJSON().content, '@everyone');
+    assert.deepEqual(initial.allowedMentions, { parse: ['everyone'] });
+    assert.doesNotMatch(JSON.stringify(initial.components[1]), /@here|@everyone/);
+    const edit = createRafflePayload(raffle, { flags: new MessageFlagsBitField(MessageFlags.IsComponentsV2) });
+    assert.equal(edit.components[0].toJSON().content, '@everyone');
+    assert.deepEqual(edit.allowedMentions, initial.allowedMentions);
+    assert.doesNotMatch(JSON.stringify(edit.components[1]), /@here|@everyone/);
+    const silent = createRafflePayload({ ...raffle, roleID: null });
+    assert.equal(silent.components[0].toJSON().type, ComponentType.Container);
+    assert.deepEqual(silent.allowedMentions, { parse: [] });
+});
+
+test('手動截止保留圖片並停用按鈕，舊面板沿用 Embed', () => {
+    const raffle = {
+        id: 'id', description: '介紹', imageURL: 'https://example.org/image.png',
+        status: 'closedPendingSync', autoDraw: false, winnerCount: 1,
+        entryDeadline: 1785587400, participants: []
+    };
+    const payload = createRafflePayload(raffle);
+    const card = JSON.stringify(payload.components[0]);
+    assert.ok(card.includes(raffle.imageURL));
+    assert.match(card, /已截止/);
+    assert.doesNotMatch(card, /恭喜中選|已啟用自動抽選/);
+    assert.equal(payload.components[0].toJSON().components.at(-2).content, '**已登記**：無');
+    assert.equal(payload.components[1].toJSON().components[0].disabled, true);
+    const legacy = createRafflePayload(raffle, {});
+    assert.equal(legacy.embeds[0].toJSON().description, '介紹');
+    assert.equal(legacy.components[0].toJSON().components[0].disabled, true);
+    assert.equal(legacy.flags, undefined);
+});
+
+test('長介紹和大量登記者保留完整附件及所有中選者', () => {
+    const participants = Array.from({ length: 300 }, (_, index) => `1234567890123456${100 + index}`);
+    const payload = createRafflePayload({
+        id: 'id', description: '文'.repeat(4096), participants, winnerCount: 100,
+        status: 'drawnPendingSync', winners: participants.slice(0, 100), entryDeadline: 1785587400
+    });
+    assert.equal(payload.files[0].attachment.toString(), '文'.repeat(4096));
+    assert.equal(payload.files[1].attachment.toString(), participants.join('\n'));
+    const items = payload.components[0].toJSON().components;
+    const winnerIndex = items.findIndex(item => item.content?.includes('恭喜中選'));
+    assert.match(items[winnerIndex - 4].content, /^\*\*已截止\*\*：/);
+    assert.match(items[winnerIndex - 3].content, /^\*\*已登記\*\*：300 位/);
+    assert.equal(items[winnerIndex - 2].type, ComponentType.File);
+    assert.equal(items[winnerIndex - 1].type, ComponentType.Separator);
+    assert.equal(items[winnerIndex - 1].divider, true);
+    assert.match(items[winnerIndex].content, /^\*\*恭喜中選\*\*：<@/);
+    const text = items.map(item => item.content).join('');
+    assert.ok(text.length <= 4000);
+    assert.ok(text.includes(participants[99]));
+});
 
 test('抽選系統本身沒有建立抽選子指令', () => {
     const json = command.data.toJSON();
@@ -52,7 +111,7 @@ test('公開公告以 footer 顯示唯一 ID 與時間，並顯示登記名單',
     assert.equal(json.fields.some(field => field.name === '自動抽選'), false);
     assert.equal(json.fields.find(field => field.name === '抽選人數').value, '2 位 `已啟用自動抽選`');
     assert.equal(json.fields.find(field => field.name === '截止倒數').value, '<t:1785587400:R>');
-    assert.match(json.fields.find(field => field.name === '已登記抽選').value, /12345678901234567/);
+    assert.match(json.fields.find(field => field.name === '已登記').value, /12345678901234567/);
     assert.equal(json.fields.some(field => field.name === '已具資格'), false);
     assert.equal(participationRow(raffle)[0].components[0].data.label, '參加/取消抽選');
 });

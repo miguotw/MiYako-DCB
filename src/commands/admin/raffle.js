@@ -5,14 +5,14 @@ const { createLogTools } = require('../../../core/sendLog');
 const { createRaffleRepository } = require('../../../util/raffleRepository');
 const { createRaffleViews } = require('../../../util/raffleViews');
 const {
-    fetchSourceMessage, parseDeadline: parseDeadlineInput, parseMentionTargets, resolveMentionedUsers
+    fetchSourceMessage, findImageURLs, parseDeadline: parseDeadlineInput, parseMentionTargets, resolveMentionedUsers
 } = require('../../../util/discordCommandInput');
 
 function createCommand(config, { scheduleRaffle = () => {} } = {}) {
 const { getAdminCommandPath } = createCommandPolicy(config);
 const { errorReply, infoReply, validationReply } = createReplyTools(config);
 const { sendLog } = createLogTools(config);
-const { createRaffleEmbed, participationRow } = createRaffleViews(config);
+const { createRafflePayload } = createRaffleViews(config);
 const repositories = new WeakMap();
 
 function repository(context) {
@@ -51,7 +51,7 @@ const command = {
         try {
             const source = await fetchSourceMessage(interaction, interaction.options.getString('訊息id或連結', true));
             if (!source.content.trim()) return validationReply(interaction, '來源訊息沒有可作為介紹的文字內容。');
-            if (source.content.length > 4096) return validationReply(interaction, '來源訊息超過 Embed 介紹內文的 4096 字元上限。');
+            if (source.content.length > 4096) return validationReply(interaction, '來源訊息超過抽選介紹內文的 4096 字元上限。');
             const channel = interaction.options.getChannel('選擇頻道', true);
             if (!channel.isTextBased() || typeof channel.send !== 'function') return validationReply(interaction, '請選擇可發送訊息的文字頻道。');
 
@@ -67,7 +67,7 @@ const command = {
             if (conflicts.length) return validationReply(interaction, `白名單與黑名單包含相同用戶：${conflicts.map(id => `<@${id}>`).join('、')}`);
             const winnerCount = interaction.options.getInteger('抽選數量', true);
 
-            const image = source.attachments.find(attachment => attachment.contentType?.startsWith('image/'));
+            const imageURLs = findImageURLs(source);
             const role = interaction.options.getRole('提及身分組');
             const raffle = await repository(context).create(interaction.guildId, {
                 creatorID: interaction.user.id,
@@ -77,7 +77,8 @@ const command = {
                 messageID: null,
                 roleID: role?.id || null,
                 description: source.content,
-                imageURL: image?.url || null,
+                imageURL: imageURLs[0] || null,
+                imageURLs,
                 winnerCount,
                 entryDeadline,
                 autoDraw: interaction.options.getBoolean('自動抽選', true),
@@ -85,19 +86,14 @@ const command = {
                 blacklistUserIDs
             });
             try {
-                const message = await channel.send({
-                    content: role ? `${role}` : null,
-                    embeds: [createRaffleEmbed(raffle)],
-                    components: participationRow(raffle),
-                    allowedMentions: { roles: role ? [role.id] : [] }
-                });
+                const message = await channel.send(createRafflePayload(raffle));
                 await repository(context).update(interaction.guildId, raffle.id, current => { current.messageID = message.id; });
                 scheduleRaffle({ ...raffle, messageID: message.id });
             } catch (error) {
                 await repository(context).remove(interaction.guildId, raffle.id);
                 throw error;
             }
-            return infoReply(interaction, `已在 ${channel} 建立抽選。\n抽選 ID：\`${raffle.id}\``);
+            return infoReply(interaction, `已在 ${channel} 建立抽選。\n> 抽選 ID：\`${raffle.id}\``);
         } catch (error) {
             return errorReply(interaction, error, { context: '建立抽選' });
         }
@@ -130,7 +126,7 @@ const command = {
             if (!joined && !cancelled) return validationReply(interaction, '這筆抽選剛剛截止。', { ephemeral: true });
             const updated = await repository(context).get(interaction.guildId, raffleID);
             try {
-                await interaction.message.edit({ embeds: [createRaffleEmbed(updated)], components: participationRow(updated) });
+                if (updated?.status === 'open') await interaction.message.edit(createRafflePayload(updated, interaction.message));
             } catch (error) {
                 sendLog(interaction.client, `❌ 更新抽選 ${raffleID} 登記名單時發生錯誤：`, 'ERROR', error);
             }

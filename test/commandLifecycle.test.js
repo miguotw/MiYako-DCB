@@ -428,7 +428,7 @@ test('管理查詢與近期訊息刪除皆完成 Discord 生命週期', async ()
     assert.equal(deletion.replies.at(-1)[0], 'editReply');
 });
 
-test('管理公告依序發送來源圖片，僅允許通知選定的非預設身分組', async () => {
+test('管理公告依序發送來源圖片，僅明確選擇所有人時允許群體通知', async () => {
     const command = require('../src/commands/admin/announcement').createCommand(config);
     const roleId = '333333333333333333';
     const guildId = '111111111111111111';
@@ -441,7 +441,11 @@ test('管理公告依序發送來源圖片，僅允許通知選定的非預設�
     const sent = [];
     target.send = async payload => sent.push(payload);
 
-    for (const role of [selectedRole, null, everyoneRole]) {
+    for (const [role, expectedMentions] of [
+        [selectedRole, { parse: [], roles: [roleId] }],
+        [null, { parse: [] }],
+        [everyoneRole, { parse: ['everyone'] }]
+    ]) {
         const interaction = createInteraction({
             '訊息id或連結': '34567890123456789', '選擇頻道': target, '選擇身分組': role
         });
@@ -459,14 +463,15 @@ test('管理公告依序發送來源圖片，僅允許通知選定的非預設�
         assert.equal(payload.flags, MessageFlags.IsComponentsV2);
         assert.equal(payload.content, undefined);
         assert.equal(payload.embeds, undefined);
-        assert.deepEqual(payload.allowedMentions, { parse: [], roles: role === selectedRole ? [roleId] : [] });
+        assert.deepEqual(payload.allowedMentions, expectedMentions);
         const components = payload.components.map(component => component.toJSON());
         assert.deepEqual(components.slice(0, -1).map(component => component.content), role ? [String(role)] : []);
         const card = components.at(-1);
         assert.equal(card.type, ComponentType.Container);
         assert.equal(card.accent_color, config.embed.color.default);
         assert.equal(card.components[0].content, `### ${config.commands.announcement.emoji} ┃ 公告`);
-        assert.equal(card.components[1].content, body);
+        const expectedBody = role === everyoneRole ? body.replace('@everyone @here', '@\u200beveryone @\u200bhere') : body;
+        assert.equal(card.components[1].content, expectedBody);
         const gallery = card.components[2];
         if (role === everyoneRole) {
             assert.equal(gallery, undefined);
