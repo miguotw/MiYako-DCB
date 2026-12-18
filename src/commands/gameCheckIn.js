@@ -4,7 +4,6 @@ const {
     ActionRowBuilder,
     ButtonBuilder,
     ButtonStyle,
-    EmbedBuilder,
     MessageFlags,
     ModalBuilder,
     SlashCommandBuilder,
@@ -24,8 +23,10 @@ const { createGameCheckInCredentialCodec } = require('../../util/gameCheckInCred
 const { createGameCheckInRepository } = require('../../util/gameCheckInRepository');
 const { dateKeyAt, nextCheckInEpoch } = require('../../util/gameCheckInSchedule');
 const {
-    createGameCheckInPanelBanner,
-    createGameCheckInPanelEmbed,
+    createCheckInPayload,
+    createPanelPayload,
+    disabledPanelPayload,
+    isV2Panel,
     createGameCheckInPanelRow
 } = require('../../util/gameCheckInViews');
 
@@ -83,7 +84,7 @@ function createCommand(config, {
         for (const panel of panels) {
             try {
                 const message = await fetchPanelMessage(client, panel);
-                if (message) await message.edit({ components: [createGameCheckInPanelRow(true)] });
+                if (message) await message.edit(disabledPanelPayload(message));
             } catch (error) {
                 sendLog(client, '⚠️ 停用被取代的遊戲自動簽到面板失敗。', 'WARN', error);
             }
@@ -100,47 +101,56 @@ function createCommand(config, {
         return false;
     }
 
-    function createPanelEmbed() {
+    function createPanel() {
         const nextTriggerAt = nextCheckInEpoch(
             now(),
             config.commands.gameCheckIn.checkInTime,
             config.log.timezone
         );
-        return createGameCheckInPanelEmbed(config, nextTriggerAt);
+        return createPanelPayload(config, nextTriggerAt);
     }
 
     function createCredentialGuide(record) {
         const status = platform => record.credentials[platform] ? '已設定' : '未設定（不自動簽到）';
-        return new EmbedBuilder()
-            .setColor(color)
-            .setTitle(`${emoji} ┃ 遊戲自動簽到 - 輸入/更新憑證`)
-            .setDescription([
-                '## 目前設定狀態',
-                `- HoYoLAB：${status('hoyolab')}`,
-                `- SKPORT：${status('skport')}`,
-                '## 憑證取得方式',
-                '> -# 1. 請先閱讀下方教學，再選擇對應平台輸入。',
-                '> -# 2. 若曾經填寫過憑證，輸入時會覆蓋對應平台舊有憑證，留空時會清除舊有憑證，既有憑證不會重新顯示。',
-                '### HoYoLAB Cookie 取得方式',
-                '1. 使用瀏覽器登入 [HoYoLAB](https://www.hoyolab.com/) ，按 F12 開啟開發者工具。',
-                '2. 到 Application／儲存空間 → Cookies → `https://www.hoyolab.com`。',
-                '3. 分別找到 `ltoken_v2` 與 `ltuid_v2`，將瀏覽器複製出的完整內容貼到對應欄位。請勿刪除名稱、冒號或雙引號，格式如下：',
-                '`ltoken_v2`：',
-                '```',
-                'ltoken_v2:"v2_xxxxxxxxxx"',
-                '```',
-                '`ltuid_v2`：',
-                '```',
-                'ltuid_v2:"123456789"',
-                '```',
-                '### SKPORT 帳號 Token 取得方式',
-                '1. 使用瀏覽器登入 [Gryphline](https://user.gryphline.com/) 。',
-                '2. 使用瀏覽器開啟 https://web-api.gryphline.com/cookie_store/account_token 。',
-                '3. 全選並複製頁面顯示的所有內容，直接貼到 SKPORT 憑證欄位，不需要自行分離任何欄位。',
-                '```json',
-                '{"code":0,"data":{"content":"YourAccountTokenHere"},"msg":""}',
-                '```'
-            ].join('\n'));
+        return {
+            color,
+            title: `${emoji} ┃ 遊戲自動簽到 - 輸入/更新憑證`,
+            sections: [
+                [
+                    '### 目前設定狀態',
+                    `- HoYoLAB：${status('hoyolab')}`,
+                    `- SKPORT：${status('skport')}`,
+                ].join('\n'),
+                [
+                    '### 憑證取得方式',
+                    '> 1. 請先閱讀下方教學，再選擇對應平台輸入。',
+                    '> 2. 若曾經填寫過憑證，輸入時會覆蓋對應平台舊有憑證，留空時會清除舊有憑證，既有憑證不會重新顯示。',
+                ].join('\n'),
+                [
+                    '### HoYoLAB Cookie 取得方式',
+                    '1. 使用瀏覽器登入 [HoYoLAB](https://www.hoyolab.com/) ，按 F12 開啟開發者工具。',
+                    '2. 到 Application／儲存空間 → Cookies → `https://www.hoyolab.com`。',
+                    '3. 分別找到 `ltoken_v2` 與 `ltuid_v2`，將瀏覽器複製出的完整內容貼到對應欄位。請勿刪除名稱、冒號或雙引號，格式如下：',
+                    '`ltoken_v2`：',
+                    '```',
+                    'ltoken_v2:"v2_xxxxxxxxxx"',
+                    '```',
+                    '`ltuid_v2`：',
+                    '```',
+                    'ltuid_v2:"123456789"',
+                    '```',
+                ].join('\n'),
+                [
+                    '### SKPORT 帳號 Token 取得方式',
+                    '1. 使用瀏覽器登入 [Gryphline](https://user.gryphline.com/) 。',
+                    '2. 使用瀏覽器開啟 https://web-api.gryphline.com/cookie_store/account_token 。',
+                    '3. 全選並複製頁面顯示的所有內容，直接貼到 SKPORT 憑證欄位，不需要自行分離任何欄位。',
+                    '```json',
+                    '{"code":0,"data":{"content":"YourAccountTokenHere"},"msg":""}',
+                    '```'
+                ].join('\n')
+            ]
+        };
     }
 
     function createCredentialPlatformRow() {
@@ -156,15 +166,16 @@ function createCommand(config, {
         );
     }
 
-    function createGameSettingsEmbed() {
-        return new EmbedBuilder()
-            .setColor(color)
-            .setTitle(`${emoji} ┃ 遊戲自動簽到 - 啟用/停用簽到`)
-            .setDescription([
-                '點選下方按鈕可分別啟用或停用自動簽到。',
-                '> 已開始或等待重試的遊戲將沿用當日設定，其餘變更可立即生效。',
-                `> \`${toggleEmojis.enabled} 啟用\` \`${toggleEmojis.disabled} 停用\``
-            ].join('\n'));
+    function createGameSettingsView() {
+        return {
+            color,
+            title: `${emoji} ┃ 遊戲自動簽到 - 啟用/停用簽到`,
+            description: [
+                    '點選下方按鈕可分別啟用或停用自動簽到。',
+                    '> 已開始或等待重試的遊戲將沿用當日設定，其餘變更可立即生效。',
+                    `> \`${toggleEmojis.enabled} 啟用\` \`${toggleEmojis.disabled} 停用\``
+            ].join('\n')
+        };
     }
 
     function createGameSettingsRows(record) {
@@ -218,20 +229,19 @@ function createCommand(config, {
         ));
     }
 
-    function createResultEmbed(title, description, success = true) {
-        return new EmbedBuilder()
-            .setColor(success ? config.embed.color.success : config.embed.color.error)
-            .setTitle(`${success ? config.emoji.success : config.emoji.error} ┃ ${title}`)
-            .setDescription(description);
+    function createSuccessPayload(title, description) {
+        return createCheckInPayload({
+            color: config.embed.showStatusAccentColor ? config.embed.color.success : undefined,
+            title: `${config.emoji.success} ┃ ${title}`,
+            description
+        });
     }
 
     async function showCredentialGuide(interaction, context) {
         const record = await repository(context).readUser(interaction.user.id);
-        await interaction.reply({
-            embeds: [createCredentialGuide(record)],
-            components: [createCredentialPlatformRow()],
-            flags: MessageFlags.Ephemeral
-        });
+        await interaction.reply(createCheckInPayload(
+            createCredentialGuide(record), [createCredentialPlatformRow()], { ephemeral: true }
+        ));
     }
 
     async function showCredentialModal(interaction, platform) {
@@ -240,11 +250,9 @@ function createCommand(config, {
 
     async function showGameSettings(interaction, context) {
         const record = await repository(context).readUser(interaction.user.id);
-        await interaction.reply({
-            embeds: [createGameSettingsEmbed()],
-            components: createGameSettingsRows(record),
-            flags: MessageFlags.Ephemeral
-        });
+        await interaction.reply(createCheckInPayload(
+            createGameSettingsView(), createGameSettingsRows(record), { ephemeral: true }
+        ));
     }
 
     async function toggleGame(interaction, context) {
@@ -258,10 +266,9 @@ function createCommand(config, {
             const updated = await repository(context).toggleGame(interaction.user.id, gameID, {
                 date: dateKeyAt(now(), config.log.timezone)
             });
-            await interaction.update({
-                embeds: [createGameSettingsEmbed()],
-                components: createGameSettingsRows(updated.record)
-            });
+            await interaction.update(createCheckInPayload(
+                createGameSettingsView(), createGameSettingsRows(updated.record), { legacy: !isV2Panel(interaction.message) }
+            ));
             try {
                 await wakeCoordinator();
             } catch (error) {
@@ -288,9 +295,7 @@ function createCommand(config, {
             if (value) await adapters.validate[platform](value, { http: context.http, signal: context.signal });
             const changed = await repository(context).setCredential(interaction.user.id, platform, value);
             const action = value ? (changed.changed ? '已驗證並保存' : '未變更') : '已清除並停用';
-            await interaction.editReply({
-                embeds: [createResultEmbed('憑證設定完成', `${PLATFORM_NAMES[platform]} 憑證${action}。`)]
-            });
+            await interaction.editReply(createSuccessPayload('憑證設定完成', `${PLATFORM_NAMES[platform]} 憑證${action}。`));
             const username = interaction.user?.username || interaction.user?.tag
                 || String(interaction.user?.id || '未知使用者');
             sendLog(
@@ -309,9 +314,7 @@ function createCommand(config, {
         await interaction.deferReply({ flags: MessageFlags.Ephemeral });
         try {
             const updated = await repository(context).cycleNotification(interaction.user.id);
-            await interaction.editReply({
-                embeds: [createResultEmbed('通知設定完成', `通知模式已切換為：${MODE_NAMES[updated.mode]}。`)]
-            });
+            await interaction.editReply(createSuccessPayload('通知設定完成', `通知模式已切換為：${MODE_NAMES[updated.mode]}。`));
         } catch (error) {
             return errorReply(interaction, error, { context: '切換遊戲簽到通知模式' });
         }
@@ -323,11 +326,7 @@ function createCommand(config, {
             .setDescription('開啟遊戲自動簽到設定面板'),
 
         async execute(interaction, context) {
-            await interaction.reply({
-                embeds: [createPanelEmbed()],
-                components: [createGameCheckInPanelRow()],
-                files: [createGameCheckInPanelBanner()]
-            });
+            await interaction.reply(createPanel());
             const message = await interaction.fetchReply();
             const saved = await repository(context).savePanel(panelScope(interaction, message.channelId), message);
             await disableReplacedPanels(interaction.client, saved.replaced);
@@ -357,9 +356,9 @@ function createCommand(config, {
         createCredentialGuide,
         createCredentialModal,
         createCredentialPlatformRow,
-        createGameSettingsEmbed,
+        createGameSettingsView,
         createGameSettingsRows,
-        createPanelEmbed,
+        createPanel,
         createPanelRow: createGameCheckInPanelRow,
         panelScope,
         requireCurrentPanel

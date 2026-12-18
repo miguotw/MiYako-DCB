@@ -156,6 +156,14 @@ Discord 客戶端已有 `/關於…`、Minecraft 伺服器狀態和擷取用戶�
 
 34 項物流、路由與共用回覆測試通過，smoke test 和 ESLint 也已通過。`npm run check` 的完整測試為 262 項通過，2 項既有的 Bilibili HTTP 412 提示測試失敗。
 
+### 批次 3.3 驗收狀態
+
+`/遊戲簽到` 的新面板、私密憑證教學、遊戲開關、設定成功回覆與簽到結果私訊已改用 Components V2。新面板以圖庫顯示橫幅，三個操作按鈕放在卡片下方。排程同步和遊戲開關依原訊息格式更新，替換面板時保留原內容並停用按鈕。
+
+45 項簽到測試、smoke test、ESLint 和 `git diff --check` 通過。`npm run check` 有 262 項通過，2 項既有的 Bilibili HTTP 412 提示測試失敗。
+
+使用者確認測試 Bot 的 Discord 客戶端實測全數通過，涵蓋公開面板與底部橫幅（3.3-A）、分段顯示的私密憑證教學與表單（3.3-B）、七個遊戲開關（3.3-C）、通知模式與私密回覆（3.3-D）、簽到結果私訊（3.3-E），以及新舊面板替換、排程更新和重啟後的相容性（3.3-F）。
+
 ## 既有訊息
 
 測試 Bot 與正式 Bot 使用不同的 Discord ID。測試版上線時，正式 Bot 發過的 Embed 仍存在，且只能由原作者 Bot 編輯內容與元件。 [Discord 訊息編輯規格](https://docs.discord.com/developers/resources/message#edit-message)
