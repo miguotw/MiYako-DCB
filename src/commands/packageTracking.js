@@ -201,7 +201,7 @@ function createNoteModal(record) {
 function createCarrierChoiceView(carrierIDs) {
     const shownCount = Math.min(carrierIDs.length, MAX_CARRIER_SELECT_OPTIONS);
     const description = [
-        '**偵測到多個可能的物流商，請從下方選單選擇。**',
+        '偵測到多個可能的物流商，請從下方選單選擇。',
         carrierIDs.length > MAX_CARRIER_SELECT_OPTIONS
             ? `\n僅顯示前 ${shownCount} 個候選項目，若沒有正確物流商，請重新檢查單號後再試。`
             : carrierIDs.length > MAX_SELECT_OPTIONS
@@ -330,7 +330,7 @@ async function resolveCarrier(trackingNumber) {
     const carrierIDs = await detectCarrier([trackingNumber]);
 
     if (!carrierIDs.length) {
-        const error = new Error('**無法自動識別物流商，請重新檢查物流單號或稍後再次嘗試。**');
+        const error = new Error('無法自動識別物流商，請重新檢查物流單號或稍後再次嘗試。');
         error.isCarrierDetectionError = true;
         throw error;
     }
@@ -350,7 +350,7 @@ async function importAndStorePackage(interaction, pending, extraFields, context)
     const repository = getRepository(context);
     const duplicate = await repository.findDuplicate(interaction.user.id, pending.carrier.id, pending.trackingNumber);
     if (duplicate) {
-        return replyPackageValidation(interaction, `**這筆物流單已存在。**\n狀態：${duplicate.status === 'active' ? '追蹤中' : '已封存'}`);
+        return replyPackageValidation(interaction, `這筆物流單已存在。\n狀態：${duplicate.status === 'active' ? '追蹤中' : '已封存'}`);
     }
 
     const reservation = await repository.reserveImport(interaction.user.id, {
@@ -398,7 +398,7 @@ async function continuePackageImport(interaction, pending, context, sessionID = 
     pending.requirements = requirements;
 
     if (requirements.length > 5) {
-        return replyPackageValidation(interaction, '**此物流商需要超過 5 個額外欄位，目前無法透過 Discord 表單新增。**');
+        return replyPackageValidation(interaction, '此物流商需要超過 5 個額外欄位，目前無法透過 Discord 表單新增。');
     }
 
     if (requirements.length > 0) {
@@ -469,7 +469,7 @@ async function handleAddModalSubmit(interaction, context) {
 
         await continuePackageImport(interaction, pending, context);
     } catch (error) {
-        if (error.isCarrierDetectionError || error.isValidationError) return replyPackageValidation(interaction, `**${error.message}**`);
+        if (error.isCarrierDetectionError || error.isValidationError) return replyPackageValidation(interaction, error.message);
         return replyPackageError(interaction, error, '新增物流追蹤');
     }
 }
@@ -479,7 +479,7 @@ async function handleManagePackages(interaction, context) {
 
     const records = await getUserRecords(context, interaction.user.id, 'active');
     if (!records.length) {
-        return replyPackageValidation(interaction, '**目前沒有追蹤中的包裹。**');
+        return replyPackageValidation(interaction, '目前沒有追蹤中的包裹。');
     }
 
     await editPackageReply(interaction, {
@@ -495,7 +495,7 @@ async function handleArchivedPackages(interaction, context) {
 
     const records = await getUserRecords(context, interaction.user.id, 'archived');
     if (!records.length) {
-        return replyPackageValidation(interaction, '**目前沒有已封存的包裹。**');
+        return replyPackageValidation(interaction, '目前沒有已封存的包裹。');
     }
 
     await editPackageReply(interaction, {
@@ -508,14 +508,14 @@ async function handleArchivedPackages(interaction, context) {
 
 async function handleArchivedDeleteMenu(interaction, context) {
     const records = await getUserRecords(context, interaction.user.id, 'archived');
-    if (!records.length) return replyPackageValidation(interaction, '**目前沒有可刪除的已封存包裹。**');
+    if (!records.length) return replyPackageValidation(interaction, '目前沒有可刪除的已封存包裹。');
     const payload = createArchivedDeletePayload(records);
     await interaction.reply({ ...payload, flags: payload.flags | MessageFlags.Ephemeral });
 }
 
 async function handleArchivedDeletePage(interaction, context) {
     const records = await getUserRecords(context, interaction.user.id, 'archived');
-    if (!records.length) return replyPackageValidation(interaction, '**目前沒有可刪除的已封存包裹。**');
+    if (!records.length) return replyPackageValidation(interaction, '目前沒有可刪除的已封存包裹。');
     const page = Number(interaction.customId.split(':')[1] || 0);
     await interaction.update(createArchivedDeletePayload(records, page, { legacy: isLegacyPackageMessage(interaction) }));
 }
@@ -528,7 +528,7 @@ async function showDeleteConfirmation(interaction, context, customId = null) {
         ? await getUserRecordByID(context, interaction.user.id, userPackageID)
         : null;
     if (!record || String(record.userID) !== interaction.user.id || record.status !== 'archived') {
-        return replyPackageValidation(interaction, '**這個包裹操作已過期，或你不是包裹擁有者。**');
+        return replyPackageValidation(interaction, '這個包裹操作已過期，或你不是包裹擁有者。');
     }
     await interaction.showModal(createDeleteConfirmationModal(record));
 }
@@ -556,7 +556,7 @@ async function handleActivePackageSelected(interaction, context) {
 
     const record = await getUserRecordByID(context, interaction.user.id, interaction.values[0]);
     if (!record || record.status !== 'active') {
-        return replyPackageValidation(interaction, '**找不到可管理的追蹤中包裹。**');
+        return replyPackageValidation(interaction, '找不到可管理的追蹤中包裹。');
     }
 
     try {
@@ -577,7 +577,7 @@ async function handleArchivedPackageSelected(interaction, context) {
 
     const record = await getUserRecordByID(context, interaction.user.id, interaction.values[0]);
     if (!record || record.status !== 'archived') {
-        return replyPackageValidation(interaction, '**找不到可查看的已封存包裹。**');
+        return replyPackageValidation(interaction, '找不到可查看的已封存包裹。');
     }
 
     await editPackageDetails(interaction, record, createArchivedActionsRows(record));
@@ -602,7 +602,7 @@ async function getTargetRecord(interaction, context, customId, allowedStatuses, 
 
 async function handleRefreshSelected(interaction, context) {
     const record = await getTargetRecord(interaction, context, 'package_panel_refresh', ['active']);
-    if (!record) return replyPackageValidation(interaction, '**這個包裹操作已過期，或你不是包裹擁有者。**');
+    if (!record) return replyPackageValidation(interaction, '這個包裹操作已過期，或你不是包裹擁有者。');
     await deferMessageUpdate(interaction);
 
     try {
@@ -620,7 +620,7 @@ async function handleRefreshSelected(interaction, context) {
 
 async function handleArchiveSelected(interaction, context) {
     const record = await getTargetRecord(interaction, context, 'package_panel_archive', ['active']);
-    if (!record) return replyPackageValidation(interaction, '**這個包裹操作已過期，或你不是包裹擁有者。**');
+    if (!record) return replyPackageValidation(interaction, '這個包裹操作已過期，或你不是包裹擁有者。');
     await deferMessageUpdate(interaction);
 
     try {
@@ -637,9 +637,9 @@ async function handleArchiveSelected(interaction, context) {
 
 async function handleDeleteSelected(interaction, context) {
     const record = await getTargetRecord(interaction, context, 'package_panel_delete_confirm', ['archived']);
-    if (!record) return replyPackageValidation(interaction, '**這個包裹操作已過期，或你不是包裹擁有者。**');
+    if (!record) return replyPackageValidation(interaction, '這個包裹操作已過期，或你不是包裹擁有者。');
     if (interaction.fields.getTextInputValue('confirmation').trim() !== 'y') {
-        return replyPackageValidation(interaction, '**確認文字不正確，未刪除包裹。**');
+        return replyPackageValidation(interaction, '確認文字不正確，未刪除包裹。');
     }
     await deferPrivatePackageReply(interaction);
 
@@ -658,7 +658,7 @@ async function handleDeleteSelected(interaction, context) {
 
 async function handleWakeSelected(interaction, context) {
     const record = await getTargetRecord(interaction, context, 'package_panel_wake', ['archived']);
-    if (!record) return replyPackageValidation(interaction, '**這個包裹操作已過期，或你不是包裹擁有者。**');
+    if (!record) return replyPackageValidation(interaction, '這個包裹操作已過期，或你不是包裹擁有者。');
     await deferMessageUpdate(interaction);
 
     let reservation;
@@ -678,14 +678,14 @@ async function handleWakeSelected(interaction, context) {
             await getRepository(context).releaseReservation(record.userID, reservation.id).catch(() => {});
             if (remoteWoke) await changePackageState(record.userPackageID, 'archive').catch(() => {});
         }
-        if (error.isValidationError) return replyPackageValidation(interaction, `**${error.message}**`);
+        if (error.isValidationError) return replyPackageValidation(interaction, error.message);
         return replyPackageError(interaction, error, '喚醒物流包裹');
     }
 }
 
 async function handleNoteModalSubmit(interaction, context) {
     const record = await getTargetRecord(interaction, context, 'package_panel_note_modal', ['active']);
-    if (!record) return replyPackageValidation(interaction, '**這個包裹操作已過期，或你不是包裹擁有者。**');
+    if (!record) return replyPackageValidation(interaction, '這個包裹操作已過期，或你不是包裹擁有者。');
     await deferMessageUpdate(interaction);
 
     const note = interaction.fields.getTextInputValue('note')?.trim() || '';
@@ -702,19 +702,19 @@ async function handleCarrierSelected(interaction, context) {
     const sessionID = interaction.customId.split(':')[1];
     const session = sessions.get(sessionID, sessionBinding(interaction));
     if (!session || session.data.stage !== 'carrier') {
-        return replyPackageValidation(interaction, '**找不到待選擇的物流商資料，請重新執行新增流程。**');
+        return replyPackageValidation(interaction, '找不到待選擇的物流商資料，請重新執行新增流程。');
     }
     const pendingChoice = session.data;
 
     const carrierIndex = Number(interaction.values[0]);
     const carrierID = pendingChoice.carrierIDs.slice(0, MAX_CARRIER_SELECT_OPTIONS)[carrierIndex];
     if (!carrierID) {
-        return replyPackageValidation(interaction, '**選擇的物流商不在候選清單中，請重新執行新增流程。**');
+        return replyPackageValidation(interaction, '選擇的物流商不在候選清單中，請重新執行新增流程。');
     }
 
     const carrier = findCarrier(pendingChoice.carriers, carrierID);
     if (!carrier) {
-        return replyPackageValidation(interaction, '**無法取得物流商資料，請稍後再次嘗試。**');
+        return replyPackageValidation(interaction, '無法取得物流商資料，請稍後再次嘗試。');
     }
 
     try {
@@ -726,7 +726,7 @@ async function handleCarrierSelected(interaction, context) {
             carrier
         }, context, sessionID);
     } catch (error) {
-        if (error.isValidationError) return replyPackageValidation(interaction, `**${error.message}**`);
+        if (error.isValidationError) return replyPackageValidation(interaction, error.message);
         return replyPackageError(interaction, error, '選擇物流商並新增物流追蹤');
     }
 }
@@ -758,7 +758,7 @@ const command = {
             const sessionID = interaction.customId.split(':')[1];
             const session = sessions.get(sessionID, sessionBinding(interaction));
             if (!session || session.data.stage !== 'extra') {
-                return replyPackageValidation(interaction, '**找不到待補填的包裹資料，請重新執行新增流程。**');
+                return replyPackageValidation(interaction, '找不到待補填的包裹資料，請重新執行新增流程。');
             }
             const pending = session.data.pending;
 
@@ -785,7 +785,7 @@ const command = {
         package_panel_note: async (interaction, context) => {
             const record = await getTargetRecord(interaction, context, 'package_panel_note', ['active']);
             if (!record) {
-                return replyPackageValidation(interaction, '**這個包裹操作已過期，或你不是包裹擁有者。**');
+                return replyPackageValidation(interaction, '這個包裹操作已過期，或你不是包裹擁有者。');
             }
             await interaction.showModal(createNoteModal(record));
         },
@@ -818,7 +818,7 @@ const command = {
             const sessionID = interaction.customId.split(':')[1];
             const session = sessions.get(sessionID, sessionBinding(interaction));
             if (!session || session.data.stage !== 'extra') {
-                return replyPackageValidation(interaction, '**找不到待補填的包裹資料，請重新執行新增流程。**');
+                return replyPackageValidation(interaction, '找不到待補填的包裹資料，請重新執行新增流程。');
             }
             const pending = session.data.pending;
 
@@ -826,7 +826,7 @@ const command = {
             for (const requirement of pending.requirements) {
                 const value = interaction.fields.getTextInputValue(requirement.key);
                 if (requirement.regex && !new RegExp(requirement.regex).test(value)) {
-                    return replyPackageValidation(interaction, `**${requirement.desc || requirement.key} 格式不正確。**`);
+                    return replyPackageValidation(interaction, `${requirement.desc || requirement.key} 格式不正確。`);
                 }
                 extraFields[requirement.key] = value;
             }
@@ -843,7 +843,7 @@ const command = {
                     { sensitiveValues: [pending.trackingNumber] }
                 );
             } catch (error) {
-                if (error.isValidationError) return replyPackageValidation(interaction, `**${error.message}**`);
+                if (error.isValidationError) return replyPackageValidation(interaction, error.message);
                 return replyPackageError(interaction, error, '補填資料並新增物流追蹤');
             }
         },

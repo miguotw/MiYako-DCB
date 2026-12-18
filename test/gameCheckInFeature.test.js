@@ -441,7 +441,7 @@ test('通知依 all → failures → off → all 循環，切換時只顯示設�
     assert.equal(toAll.calls.some(call => call[0] === 'dm'), false);
     assert.equal(toAll.calls.some(call => call[0] === 'followUp'), false);
     const settingResult = toAll.calls.find(call => call[0] === 'editReply')[1];
-    assert.equal(settingResult.embeds[0].data.description, '**通知模式已切換為：啟用所有通知。**');
+    assert.equal(settingResult.embeds[0].data.description, '通知模式已切換為：啟用所有通知。');
 
     const toFailures = createInteraction();
     await setup.command.buttonHandlers.game_checkin_notifications(toFailures, setup.context);
@@ -449,7 +449,7 @@ test('通知依 all → failures → off → all 循環，切換時只顯示設�
     assert.equal(toFailures.calls.some(call => call[0] === 'dm'), false);
     assert.equal(toFailures.calls.some(call => call[0] === 'followUp'), false);
     const failureResult = toFailures.calls.find(call => call[0] === 'editReply')[1];
-    assert.equal(failureResult.embeds[0].data.description, '**通知模式已切換為：僅失敗時通知。**');
+    assert.equal(failureResult.embeds[0].data.description, '通知模式已切換為：僅失敗時通知。');
 });
 
 test('時區工具以主機本機時間套用人工校正，能跨月與換日', () => {

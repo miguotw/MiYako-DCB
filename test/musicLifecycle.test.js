@@ -183,7 +183,7 @@ test('音樂面板、序列、暫停、移除、清空與 preparation 狀態皆�
     assert.equal(newPanel.flags, MessageFlags.IsComponentsV2);
     assert.equal(newPanel.components[0].toJSON().accent_color, localConfig.embed.color.default);
     assert.deepEqual(newPanel.allowedMentions, { parse: [] });
-    assert.match(cardText(newPanel), /\*\*目前沒有播放中的音樂，使用下方按鈕加入歌曲。\*\*/);
+    assert.equal(newPanel.components[0].toJSON().components[1].content.split('\n')[0], '目前沒有播放中的音樂，使用下方按鈕加入歌曲。');
     const state = guildStates.get('music-guild');
     assert.ok(state);
     assert.equal(isCurrentPanel(state, panelMessage.id), true);
@@ -200,7 +200,7 @@ test('音樂面板、序列、暫停、移除、清空與 preparation 狀態皆�
     assert.match(cardText(calls.at(-1)[1]), /召喚成功/);
     assert.equal(calls.at(-1)[1].components[0].toJSON().accent_color, undefined);
     assert.equal(calls.at(-1)[1].components[0].toJSON().components[1].content,
-        `**<@music-user>，<@${localConfig.startup.clientId}> 已在 <#${voiceChannel.id}>。**`);
+        `<@music-user>，<@${localConfig.startup.clientId}> 已在 <#${voiceChannel.id}>。`);
 
     interaction.replied = false;
     interaction.message = { ...panelMessage, id: 'stale-panel' };
@@ -230,9 +230,9 @@ test('音樂面板、序列、暫停、移除、清空與 preparation 狀態皆�
     assert.equal(await togglePause(state), true);
     assert.equal(await togglePause(state), false);
     await command.buttonHandlers.music_pause(interaction, context);
-    assert.ok(cardText(calls.findLast(([name]) => name === 'reply')[1]).endsWith('**<@music-user> 暫停了目前的音樂。**'));
+    assert.ok(cardText(calls.findLast(([name]) => name === 'reply')[1]).endsWith('<@music-user> 暫停了目前的音樂。'));
     await command.buttonHandlers.music_pause(interaction, context);
-    assert.ok(cardText(calls.findLast(([name]) => name === 'reply')[1]).endsWith('**<@music-user> 繼續播放目前的音樂。**'));
+    assert.ok(cardText(calls.findLast(([name]) => name === 'reply')[1]).endsWith('<@music-user> 繼續播放目前的音樂。'));
     await state.hooks.updatePanel(state);
     assert.match(cardText(calls.at(-1)[1]), /`\d+:\d+ [━●─]{26} 3:00`/);
     const pausedPanel = command._test.createPanelPayload({ ...state, paused: true });
@@ -303,12 +303,12 @@ test('音樂面板、序列、暫停、移除、清空與 preparation 狀態皆�
     assert.equal(state.queue.length, 10);
     const removedPayload = calls.findLast(([name]) => name === 'update')[1];
     const removedCard = removedPayload.components[0].toJSON();
-    assert.equal(removedCard.components[1].content, `${localConfig.emoji.success} **已從序列移除 2 首歌曲。**`);
+    assert.equal(removedCard.components[1].content, `${localConfig.emoji.success} 已從序列移除 2 首歌曲。`);
     assert.equal(removedCard.components.at(-1).content, '-# 第 1 / 1 頁');
     assert.equal(removedPayload.content, undefined);
     await command.componentHandlers.music_queue_remove(interaction, context);
     const staleSelectionCard = calls.findLast(([name]) => name === 'update')[1].components[0].toJSON();
-    assert.equal(staleSelectionCard.components[1].content, `${localConfig.emoji.error} **選擇的歌曲已不在序列中。**`);
+    assert.equal(staleSelectionCard.components[1].content, `${localConfig.emoji.error} 選擇的歌曲已不在序列中。`);
 
     interaction.customId = 'music_queue_clear';
     await command.buttonHandlers.music_queue_clear(interaction, context);
@@ -319,15 +319,15 @@ test('音樂面板、序列、暫停、移除、清空與 preparation 狀態皆�
     const clearReply = calls.findLast(([name]) => name === 'reply')[1].components[0].toJSON();
     assert.equal(clearReply.accent_color, undefined);
     assert.equal(clearReply.components[0].content, '### 🗑️ ┃ 已清空序列');
-    assert.equal(clearReply.components[1].content, '**<@music-user> 已移除全部 10 首待播歌曲。**');
+    assert.equal(clearReply.components[1].content, '<@music-user> 已移除全部 10 首待播歌曲。');
     const clearedPage = calls.findLast(([name, , id]) => name === 'message.edit' && id === queueMessage.id)[1];
-    assert.equal(clearedPage.components[0].toJSON().components[1].content, '**目前序列為空。**');
+    assert.equal(clearedPage.components[0].toJSON().components[1].content, '目前序列為空。');
     assert.equal(clearedPage.components.length, 1);
 
     interaction.message = panelMessage;
     interaction.customId = 'music_skip';
     await command.buttonHandlers.music_skip(interaction, context);
-    assert.ok(cardText(calls.findLast(([name]) => name === 'reply')[1]).endsWith('**<@music-user> 跳過了 [current](https://youtu.be/current)。**'));
+    assert.ok(cardText(calls.findLast(([name]) => name === 'reply')[1]).endsWith('<@music-user> 跳過了 **[current](https://youtu.be/current)**。'));
     assert.equal(state.current, null);
     await waitForAsync(async () => {
         const savedPanel = await store.musicPanel.read(interaction.guildId);
@@ -518,7 +518,7 @@ test('Bilibili 音樂下載使用 fake process，下載後離開原語音會拒�
     const download = progress.find(payload => cardText(payload).includes('`進度 100.0%`'));
     assert.ok(download);
     for (const [payload, subject, status] of [
-        [progress[0], '**正在解析內容…**', '`下載項目 0 / 1` | `進度 0.0%`'],
+        [progress[0], '正在解析內容…', '`下載項目 0 / 1` | `進度 0.0%`'],
         [download, `**[Test Track](${bilibiliUrl})**`, '`下載項目 1 / 1` | `進度 100.0%`']
     ]) {
         const components = payload.components[0].toJSON().components;
@@ -646,7 +646,7 @@ test('YouTube 直播略過 cache，暫停會終止管線且繼續時重新接回
     assert.ok(state.playbackGeneration > interruptedGeneration);
     const reconnecting = channelMessages.find(payload => cardText(payload).includes('┃ 音樂播放狀態'));
     assert.ok(reconnecting);
-    assert.equal(reconnecting.components[0].toJSON().components[1].content, '**直播來源中斷，正在重新連線。**');
+    assert.equal(reconnecting.components[0].toJSON().components[1].content, '直播來源中斷，正在**重新連線**。');
     state.player.emit('error', Object.assign(new Error('late old resource error'), {
         resource: { metadata: { playbackGeneration: interruptedGeneration } }
     }));
@@ -661,7 +661,7 @@ test('YouTube 直播略過 cache，暫停會終止管線且繼續時重新接回
     const ended = channelMessages.find(payload => cardText(payload).includes('┃ 直播已結束'));
     assert.ok(ended);
     assert.equal(ended.components[0].toJSON().components[1].content,
-        '**直播已結束或無法恢復 [YouTube Live](https://www.youtube.com/live/live-id)，已嘗試播放下一首。**');
+        '直播已結束或無法恢復 **[YouTube Live](https://www.youtube.com/live/live-id)**，已嘗試播放下一首。');
 
     cleanupState(state, true);
     await Promise.allSettled(spawned.map(item => item.handle.completion));

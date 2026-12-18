@@ -67,7 +67,7 @@ const command = {
 
             // 確保刪除的訊息數量在合理範圍內 (1-DELETE_LIMIT)
             if (amount < 1 || amount > DELETE_LIMIT) {
-                return validationReply(interaction, `**請輸入一個介於 1 到 ${DELETE_LIMIT} 之間的數字！**`);
+                return validationReply(interaction, `請輸入一個介於 1 到 ${DELETE_LIMIT} 之間的數字！`);
             }
 
             // 提示開始刪除
@@ -94,7 +94,7 @@ const command = {
 
                 deletedCount = await deleteMessagesIndividually(interaction, botMessages);
 
-                return infoReply(interaction, `**已成功刪除 ${deletedCount} 條由 Bot 發出的訊息！**`);
+                return infoReply(interaction, `已成功刪除 ${deletedCount} 條由 Bot 發出的訊息！`);
             }
 
             // 獲取頻道中的訊息
@@ -122,7 +122,7 @@ const command = {
             deletedCount += await deleteMessagesIndividually(interaction, oldMessages);
 
             // 完成狀態使用全專案一致的成功回覆樣式。
-            return infoReply(interaction, `**已成功刪除 ${deletedCount} 條訊息！**`);
+            return infoReply(interaction, `已成功刪除 ${deletedCount} 條訊息！`);
 
         } catch (error) {
             // 錯誤處理

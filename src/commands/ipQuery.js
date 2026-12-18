@@ -56,13 +56,13 @@ const command = {
     async execute(interaction, _context) {
         const address = interaction.options.getString('位址').trim();
         if (!net.isIP(address)) {
-            return validationReply(interaction, '**請輸入有效的 IPv4 或 IPv6 位址。**', { ephemeral: true });
+            return validationReply(interaction, '請輸入有效的 IPv4 或 IPv6 位址。', { ephemeral: true });
         }
         const reservation = reserveIPRequest(interaction.user.id);
         if (!reservation.allowed) {
             const message = reservation.reason === 'pending'
-                ? '**你已有一筆 IP 查詢正在處理，請等待完成後再試。**'
-                : '**IP 查詢過於頻繁，請在一分鐘後再試。**';
+                ? '你已有一筆 IP 查詢正在處理，請等待完成後再試。'
+                : 'IP 查詢過於頻繁，請在一分鐘後再試。';
             return validationReply(interaction, message, { ephemeral: true });
         }
 

@@ -66,8 +66,8 @@ const command = {
             const provider = `**服務提供者**\n<@${PROVIDER}>`;
             const repository = `**儲存庫**\n[前往 GitHub 儲存庫](${REPOSITORY})`;
             const lists = [
-                `**共有 ${commandCount} 條指令**\n${commands || '無'}`,
-                `**在 ${guilds.size} 個伺服器服務 ${totalMembers} 位成員**\n${guildList || '無'}`
+                `共有 ${commandCount} 條指令\n${commands || '無'}`,
+                `在 ${guilds.size} 個伺服器服務 ${totalMembers} 位成員\n${guildList || '無'}`
             ];
             const reservedLength = title.length + provider.length + repository.length;
             const fitsInline = reservedLength + INTRODUCE.length + lists.join('').length <= MAX_MESSAGE_TEXT_LENGTH;

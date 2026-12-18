@@ -128,21 +128,21 @@ command.modalSubmitHandlers = {
             
             // 驗證日期格式 YYYY-MM-DD
             if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
-                return validationReply(interaction, '**日期格式錯誤，請使用 YYYY-MM-DD，例如：2020-03-24**');
+                return validationReply(interaction, '日期格式錯誤，請使用 YYYY-MM-DD，例如：2020-03-24');
             }
             // 驗證時間格式 HH:MM:SS
             if (!/^\d{2}:\d{2}:\d{2}$/.test(time)) {
-                return validationReply(interaction, '**時間格式錯誤，請使用 HH:MM:SS，例如：23:59:59**');
+                return validationReply(interaction, '時間格式錯誤，請使用 HH:MM:SS，例如：23:59:59');
             }
             // 驗證時區格式（允許 +8、-5、8、-08、+08）
             if (timezoneInput && !/^([+-]?\d{1,2})$/.test(timezoneInput)) {
-                return validationReply(interaction, '**時區格式錯誤，請輸入類似 +8、-5**');
+                return validationReply(interaction, '時區格式錯誤，請輸入類似 +8、-5');
             }
 
             // 檢查時區範圍（-12 ~ +14）
             const timezoneNum = parseInt(timezoneInput, 10);
             if (timezoneNum < -12 || timezoneNum > 14) {
-                return validationReply(interaction, '**時區超出範圍，請輸入 -12 ~ +14 之間的數字**');
+                return validationReply(interaction, '時區超出範圍，請輸入 -12 ~ +14 之間的數字');
             }
             
             // 組合日期和時間

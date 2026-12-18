@@ -183,7 +183,7 @@ function panelContent(state, legacy) {
     if (!state.current) {
         const idleText = '目前沒有播放中的音樂，使用下方按鈕加入歌曲。';
         return {
-            description: `${legacy ? idleText : `**${idleText}**`}\n> 支援 [YouTube](https://www.youtube.com/) 影片、播放清單、直播連結及標題搜尋。\n> 支援 [Bilibili](https://www.bilibili.com/) 影片連結。`,
+            description: `${idleText}\n> 支援 [YouTube](https://www.youtube.com/) 影片、播放清單、直播連結及標題搜尋。\n> 支援 [Bilibili](https://www.bilibili.com/) 影片連結。`,
             fields: [],
             upcoming: ''
         };
@@ -319,7 +319,7 @@ function createHooks(client, context) {
             sendLog(state.panelMessage?.client, `${ERROR_EMOJI} ${isLive ? '直播已結束或無法恢復' : '播放歌曲失敗'}：${track.title}`, isLive ? 'WARN' : 'ERROR', error);
             await state.panelChannel?.send?.(createMusicPayload(
                 `${ERROR_EMOJI} ┃ ${isLive ? '直播已結束' : '播放歌曲失敗'}`,
-                [`**${isLive ? '直播已結束或無法恢復' : '無法播放'} [${track.title}](${track.url})，已嘗試播放下一首。**`]
+                [`${isLive ? '直播已結束或無法恢復' : '無法播放'} **[${track.title}](${track.url})**，已嘗試播放下一首。`]
             )).catch(() => {});
         },
         async notifyPlaybackStatus(state, type, message) {
@@ -329,7 +329,7 @@ function createHooks(client, context) {
                 warning: `${ERROR_EMOJI} ┃ 音樂播放狀態`,
                 disconnect: '🚧 ┃ 已退出語音頻道'
             };
-            await state.panelChannel.send(createMusicPayload(titles[type] || `${EMOJI} ┃ 音樂狀態`, [`**${message}**`])).catch(() => {});
+            await state.panelChannel.send(createMusicPayload(titles[type] || `${EMOJI} ┃ 音樂狀態`, [message.replace('正在重新連線', '正在**重新連線**')])).catch(() => {});
         },
         async getVoiceChannel(state) {
             return client?.channels.fetch(state.voiceChannelID).catch(() => null);
@@ -410,7 +410,7 @@ function createQueuePayload(state, requestedPage, { message, feedback } = {}) {
     const legacy = message && !isV2(message);
     const description = items.length
         ? items.map((track, index) => formatQueuedTrack(track, offset + index + 1, legacy)).join('\n')
-        : legacy ? '目前序列為空。' : '**目前序列為空。**';
+        : '目前序列為空。';
     const title = `${EMOJI} ┃ 音樂 - 完整播放序列`;
     const pageLabel = `第 ${page + 1} / ${totalPages} 頁`;
     const components = totalPages > 1 ? [new ActionRowBuilder().addComponents(
@@ -432,7 +432,7 @@ function createQueuePayload(state, requestedPage, { message, feedback } = {}) {
         if (feedback) payload.content = `${feedback.emoji} ${feedback.text}`;
         return payload;
     }
-    const status = feedback ? `${feedback.emoji} **${feedback.text}**` : '';
+    const status = feedback ? `${feedback.emoji} ${feedback.text}` : '';
     const pageText = `-# ${pageLabel}`;
     const payload = createMusicPayload(title, status ? [status] : [], COLOR, pageText.length);
     const [card] = payload.components;
@@ -487,7 +487,7 @@ function createDownloadPayload(track, index, total, percent = 0) {
         ]);
     }
     const safePercent = Math.min(Math.max(Number(percent) || 0, 0), 100);
-    const subject = track ? `**[${track.title}](${track.url})**` : '**正在解析內容…**';
+    const subject = track ? `**[${track.title}](${track.url})**` : '正在解析內容…';
     const progress = `\`下載項目 ${index} / ${total}\` | \`進度 ${safePercent.toFixed(1)}%\``;
     return createMusicPayload(`${LOADING_EMOJI} ┃ 正在下載音樂`, [subject, progress]);
 }
@@ -514,7 +514,7 @@ async function replyError(interaction, error) {
             ? { method: 'followUp', ephemeral: true }
             : { method: 'reply', ephemeral: true };
     if (isMusicValidationError(error)) {
-        return validationReply(interaction, `**${error.message}**`, options);
+        return validationReply(interaction, error.message, options);
     }
     return errorReply(interaction, error, { ...options, context: '執行音樂功能' });
 }
@@ -583,7 +583,7 @@ const command = {
                 const paused = await togglePause(state);
                 if (paused === null) throw musicValidationError('目前沒有播放中的音樂。');
                 await interaction.reply(createMusicPayload(paused ? '⏸️ ┃ 已暫停播放' : `${SUCCESS_EMOJI} ┃ 已繼續播放`, [
-                    `**<@${interaction.user.id}> ${paused ? '暫停了目前的音樂。' : '繼續播放目前的音樂。'}**`
+                    `<@${interaction.user.id}> ${paused ? '暫停了目前的音樂。' : '繼續播放目前的音樂。'}`
                 ]));
                 sendLog(interaction.client, `🎵 ${interaction.user.tag} ${paused ? '暫停了' : '繼續播放'}目前的音樂。`);
             } catch (error) { return replyError(interaction, error); }
@@ -596,7 +596,7 @@ const command = {
                 const skipped = state.current;
                 if (!skipCurrent(state)) throw musicValidationError('目前沒有播放中的音樂。');
                 await interaction.reply(createMusicPayload('⏭️ ┃ 已跳過歌曲', [
-                    `**<@${interaction.user.id}> 跳過了 [${skipped.title}](${skipped.url})。**`
+                    `<@${interaction.user.id}> 跳過了 **[${skipped.title}](${skipped.url})**。`
                 ]));
                 sendLog(interaction.client, `🎵 ${interaction.user.tag} 跳過了歌曲：${skipped.title}`);
             } catch (error) { return replyError(interaction, error); }
@@ -609,7 +609,7 @@ const command = {
                 const result = await withGuildLock(interaction.guildId, () => summonToVoiceChannel(state, voiceChannel));
                 const action = result === 'moved' ? '已移動至' : result === 'alreadyConnected' ? '已在' : '已加入';
                 await interaction.reply(createMusicPayload(`${SUCCESS_EMOJI} ┃ 召喚成功`, [
-                    `**<@${interaction.user.id}>，<@${config.startup.clientId}> ${action} <#${voiceChannel.id}>。**`
+                    `<@${interaction.user.id}>，<@${config.startup.clientId}> ${action} <#${voiceChannel.id}>。`
                 ]));
             } catch (error) { return replyError(interaction, error); }
         },
@@ -653,7 +653,7 @@ const command = {
                 const message = await channel?.messages?.fetch(messageID).catch(() => null);
                 await message?.edit(createQueuePayload(state, 0, { message })).catch(() => {});
                 await interaction.reply(createMusicPayload('🗑️ ┃ 已清空序列', [
-                    `**<@${interaction.user.id}> 已移除全部 ${removed.length} 首待播歌曲。**`
+                    `<@${interaction.user.id}> 已移除全部 ${removed.length} 首待播歌曲。`
                 ]));
                 sendLog(interaction.client, `🎵 ${interaction.user.tag} 清空了播放序列，共移除 ${removed.length} 首歌曲。`);
             } catch (error) { return replyError(interaction, error); }
@@ -731,7 +731,7 @@ const command = {
                 const singleTrack = downloadedTracks.length === 1;
                 const subject = singleTrack
                     ? `**[${first.title}](${first.url})**`
-                    : `**${insertNext ? '插播' : '加入'}了 ${downloadedTracks.length} 首歌曲**`;
+                    : `${insertNext ? '插播' : '加入'}了 ${downloadedTracks.length} 首歌曲`;
                 const position = `${singleTrack ? '' : '第一首'}目前位於序列第 ${insertAhead ? 2 : firstPosition} 首`;
                 await interaction.editReply({
                     ...createMusicPayload(`${SUCCESS_EMOJI} ┃ ${insertNext ? '插播' : '點播'}成功`, [subject, `\`${position}\``]),

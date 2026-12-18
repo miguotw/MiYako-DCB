@@ -82,7 +82,7 @@ test('系統錯誤顯示遮罩後第一行與事件 ID，不洩漏後續內容',
         const target = createInteraction();
         await errorReply(target.interaction, new Error(`可辨識的第一行 /home/bot/private/config.yml\n後續秘密 ${loadConfig().startup.token}`), { context: '測試' });
         const description = target.calls[0].payload.components[0].toJSON().components[1].content;
-        assert.match(description, /可辨識的第一行/);
+        assert.match(description, /^可辨識的第一行/);
         assert.match(description, /路徑已遮罩/);
         assert.doesNotMatch(description, /\/home\/bot/);
         assert.doesNotMatch(description, /後續秘密|Discord Bot Token/);

@@ -50,7 +50,7 @@ const command = {
 
             // 保留執行時檢查，避免舊版已註冊指令或偽造 Interaction 傳入其他頻道類型。
             if (channel?.type !== ChannelType.GuildText) {
-                return validationReply(interaction, '**請選擇伺服器的一般文字頻道！**');
+                return validationReply(interaction, '請選擇伺服器的一般文字頻道！');
             }
 
             // 發送執行指令的摘要到 sendLog
@@ -84,9 +84,9 @@ const command = {
                 });
 
                 // 提示已發送公告
-                return infoReply(interaction, `**公告已發送到 ${channel}${role ? ` 並提及 ${role}` : ''}！**`);
+                return infoReply(interaction, `公告已發送到 ${channel}${role ? ` 並提及 ${role}` : ''}！`);
             } catch (error) {
-                if (error.isValidationError) return validationReply(interaction, `**${error.message}**`);
+                if (error.isValidationError) return validationReply(interaction, error.message);
                 return errorReply(interaction, error, { context: '發送公告' });
             }
         } catch (error) {

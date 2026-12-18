@@ -350,7 +350,7 @@ test('確認發布只執行一次，並彙總系統、備援、無頻道與失�
     const statistics = status.slice(3, 7);
     const [secondSeparator, problems] = status.slice(7);
     assert.equal(title.content, `### ${config.emoji.success} ┃ 操作成功`);
-    assert.equal(total.content, '**共檢查4 個伺服器。**');
+    assert.equal(total.content, '共檢查 4 個伺服器。');
     assert.equal(firstSeparator.type, ComponentType.Separator);
     assert.equal(firstSeparator.divider, true);
     assert.ok(statistics.every(component => component.type === ComponentType.TextDisplay));

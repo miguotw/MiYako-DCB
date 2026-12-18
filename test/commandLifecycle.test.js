@@ -121,9 +121,9 @@ test('一般查詢指令完整執行成功與驗證路徑', async () => {
         assert.equal(separator.type, ComponentType.Separator);
         assert.equal(provider.content, `**服務提供者**\n<@${config.commands.about.provider}>`);
         assert.equal(repository.content, `**儲存庫**\n[前往 GitHub 儲存庫](${config.commands.about.repository})`);
-        assert.equal(commands.content, '**共有 2 條指令**\n`延遲` | `一言`');
+        assert.equal(commands.content, '共有 2 條指令\n`延遲` | `一言`');
         const guildLine = showID ? '- 測試站 `111111111111111111`' : '- 測試站';
-        assert.equal(guildList.content, `**在 1 個伺服器服務 12 位成員**\n${guildLine}`);
+        assert.equal(guildList.content, `在 1 個伺服器服務 12 位成員\n${guildLine}`);
     }
     const longAbout = createInteraction({ '顯示伺服器唯一編號': true });
     const intro = `${'介'.repeat(3999)}🌟${'紹'.repeat(95)}`;

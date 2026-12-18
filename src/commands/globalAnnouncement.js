@@ -167,7 +167,7 @@ function summarizeResults(results) {
         `**無可用頻道：**${counts.noTarget}`,
         `**發送失敗：**${counts.failed}`
     ];
-    const sections = [`**共檢查${counts.total} 個伺服器。**`, statistics];
+    const sections = [`共檢查 ${counts.total} 個伺服器。`, statistics];
     if (problems.length) {
         const lines = ['**問題伺服器**', ...problems.slice(0, MAX_PROBLEM_GUILDS)];
         if (problems.length > MAX_PROBLEM_GUILDS) lines.push(`- 其餘 ${problems.length - MAX_PROBLEM_GUILDS} 個伺服器`);
@@ -195,7 +195,7 @@ function createCommand(config, dependencies = {}) {
     }
 
     async function rejectComponent(interaction, message) {
-        return validationReply(interaction, `**${message}**`, { method: 'update', components: [] });
+        return validationReply(interaction, message, { method: 'update', components: [] });
     }
 
     async function confirm(interaction, context) {
@@ -239,7 +239,7 @@ function createCommand(config, dependencies = {}) {
         const session = getSession(interaction);
         if (!session) return rejectComponent(interaction, '這份全域消息預覽已失效，請重新執行指令。');
         sessions.delete(String(interaction.user.id));
-        return infoReply(interaction, '**已取消發布全域消息。**', { method: 'update', components: [] });
+        return infoReply(interaction, '已取消發布全域消息。', { method: 'update', components: [] });
     }
 
     const command = {
@@ -272,7 +272,7 @@ function createCommand(config, dependencies = {}) {
                     components: [...payload.components, createConfirmationRow(token).toJSON()]
                 });
             } catch (error) {
-                if (error.isValidationError) return validationReply(interaction, `**${error.message}**`, { components: [] });
+                if (error.isValidationError) return validationReply(interaction, error.message, { components: [] });
                 return errorReply(interaction, error, { context: '建立全域消息預覽', components: [] });
             }
         },

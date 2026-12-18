@@ -112,7 +112,7 @@ const command = {
         
                 // 沒有填入必要參數時的回應
                 if (!serverIP) {
-                    return validationReply(interaction, '**請選擇預設伺服器或手動輸入伺服器 IP 位址！**');
+                    return validationReply(interaction, '請選擇預設伺服器或手動輸入伺服器 IP 位址！');
                 }
         
                 // 發送執行指令的摘要到 sendLog
@@ -176,7 +176,7 @@ const command = {
                 });
             } catch (error) {
                 // 如果伺服器不是 Minecraft 伺服器或無法連接
-                if (error.publicMessage) return validationReply(interaction, `**${error.publicMessage}**`);
+                if (error.publicMessage) return validationReply(interaction, error.publicMessage);
                 return errorReply(interaction, error, { context: '查詢 Minecraft 伺服器狀態' });
             } finally {
                 // 如果是臨時文件（ServerStatusIcon），則刪除

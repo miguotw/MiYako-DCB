@@ -94,7 +94,7 @@ function createCommand(config, {
         const messageID = String(interaction.message?.id || '');
         const current = messageID && await repository(context).isCurrentPanel(panelScope(interaction), messageID);
         if (current) return true;
-        await validationReply(interaction, '**此遊戲簽到面板已被取代，請使用最新面板。**', {
+        await validationReply(interaction, '此遊戲簽到面板已被取代，請使用最新面板。', {
             method: 'reply', ephemeral: true
         });
         return false;
@@ -250,7 +250,7 @@ function createCommand(config, {
     async function toggleGame(interaction, context) {
         const gameID = interaction.customId.slice('game_checkin_game_toggle:'.length);
         if (!getGameByID(gameID)) {
-            return validationReply(interaction, '**遊戲設定按鈕已失效，請重新開啟設定。**', {
+            return validationReply(interaction, '遊戲設定按鈕已失效，請重新開啟設定。', {
                 method: 'reply', ephemeral: true
             });
         }
@@ -275,7 +275,7 @@ function createCommand(config, {
     async function submitCredential(interaction, context) {
         const platform = interaction.customId.split(':')[1];
         if (!PLATFORM_NAMES[platform]) {
-            return validationReply(interaction, '**憑證表單已失效，請重新開啟設定。**', { method: 'reply', ephemeral: true });
+            return validationReply(interaction, '憑證表單已失效，請重新開啟設定。', { method: 'reply', ephemeral: true });
         }
         await interaction.deferReply({ flags: MessageFlags.Ephemeral });
         try {
@@ -299,7 +299,7 @@ function createCommand(config, {
             );
         } catch (error) {
             if (error instanceof GameCheckInAdapterError) {
-                return validationReply(interaction, `**${error.message}**`, { method: 'editReply' });
+                return validationReply(interaction, error.message, { method: 'editReply' });
             }
             return errorReply(interaction, error, { context: `更新 ${PLATFORM_NAMES[platform]} 遊戲簽到憑證` });
         }
@@ -310,7 +310,7 @@ function createCommand(config, {
         try {
             const updated = await repository(context).cycleNotification(interaction.user.id);
             await interaction.editReply({
-                embeds: [createResultEmbed('通知設定完成', `**通知模式已切換為：${MODE_NAMES[updated.mode]}。**`)]
+                embeds: [createResultEmbed('通知設定完成', `通知模式已切換為：${MODE_NAMES[updated.mode]}。`)]
             });
         } catch (error) {
             return errorReply(interaction, error, { context: '切換遊戲簽到通知模式' });
