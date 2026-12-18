@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
+const { ComponentType, MessageFlags, MessageFlagsBitField } = require('discord.js');
 const { loadConfig } = require('../core/config');
 const { createHttpClient, setDefaultHttpClient } = require('../core/http');
 const { createStoreRegistry } = require('../core/storeRegistry');
@@ -12,14 +13,14 @@ const { createPackageTrackingRepository } = require('../util/packageTrackingRepo
 const { createPackageTrackingTools } = require('../util/getPackageTracking');
 const { createCommand } = require('../src/commands/packageTracking');
 
-function createInteraction() {
+function createInteraction(flags = MessageFlags.IsComponentsV2) {
     const calls = [];
     const fields = { trackingNumber: 'TRACK123', note: '測試備註' };
     return {
         client: { isReady: () => false },
         user: { id: 'package-owner', tag: 'owner#0001' },
         guildId: 'package-guild', channelId: 'package-channel',
-        message: { id: 'package-panel' },
+        message: { id: 'package-panel', flags: new MessageFlagsBitField(flags) },
         customId: '', values: [], deferred: false, replied: false, calls,
         fields: { getTextInputValue: id => fields[id] ?? '' },
         setFields(values) { Object.assign(fields, values); },
@@ -31,6 +32,20 @@ function createInteraction() {
         async update(payload) { calls.push(['update', payload]); return payload; },
         async showModal(payload) { calls.push(['showModal', payload]); return payload; }
     };
+}
+
+function readPackageCard(payload, flags = MessageFlags.IsComponentsV2) {
+    assert.equal(payload.flags, flags);
+    assert.equal(payload.content, undefined);
+    assert.equal(payload.embeds, undefined);
+    assert.deepEqual(payload.allowedMentions, { parse: [] });
+    const [card, ...rows] = payload.components.map(component => component.toJSON());
+    assert.equal(card.type, ComponentType.Container);
+    assert.ok(rows.every(row => row.type === ComponentType.ActionRow));
+    const text = card.components.filter(component => component.type === ComponentType.TextDisplay)
+        .map(component => component.content);
+    assert.ok(text.join('').length <= 4000);
+    return { text, rows };
 }
 
 function packageData(status = '運送中') {
@@ -83,7 +98,9 @@ test('物流多步互動從新增到刪除皆以 owner ID 與 package ID 直接�
     const interaction = createInteraction();
     await command.execute(interaction, context);
     assert.equal(interaction.calls.at(-1)[0], 'reply');
-    const panelButtons = interaction.calls.at(-1)[1].components[0].components.map(button => button.data);
+    const panel = readPackageCard(interaction.calls.at(-1)[1]);
+    assert.match(panel.text[0], /包裹管理面板/);
+    const panelButtons = panel.rows[0].components;
     assert.deepEqual(panelButtons.slice(1).map(button => button.label), ['追蹤中包裹', '已封存包裹', '刪除包裹']);
     assert.equal(panelButtons.at(-1).style, 4, '刪除包裹按鈕使用紅色 Danger');
 
@@ -92,6 +109,8 @@ test('物流多步互動從新增到刪除皆以 owner ID 與 package ID 直接�
     interaction.customId = 'package_panel_add_modal';
     interaction.deferred = false;
     await command.modalSubmitHandlers.package_panel_add_modal(interaction, context);
+    const imported = readPackageCard(interaction.calls.at(-1)[1]);
+    assert.match(imported.text.join('\n'), /\|\|`TRACK123`\|\|/);
 
     const repository = createPackageTrackingRepository(store.packageTracking, { maxActivePackages: 20 });
     let record = await repository.getPackage(interaction.user.id, 'package-1');
@@ -112,10 +131,13 @@ test('物流多步互動從新增到刪除皆以 owner ID 與 package ID 直接�
 
     interaction.customId = 'package_panel_active';
     await command.buttonHandlers.package_panel_active(interaction, context);
+    assert.equal(readPackageCard(interaction.calls.at(-1)[1]).rows[0].components[0].custom_id,
+        'package_panel_select_active_package');
     interaction.customId = 'package_panel_select_active_package';
     interaction.values = ['package-1'];
     latestStatus = '抵達配送站';
     await command.componentHandlers.package_panel_select_active_package(interaction, context);
+    assert.match(readPackageCard(interaction.calls.at(-1)[1]).text.join('\n'), /抵達配送站/);
 
     interaction.customId = 'package_panel_note:package-1';
     await command.buttonHandlers.package_panel_note(interaction, context);
@@ -124,8 +146,17 @@ test('物流多步互動從新增到刪除皆以 owner ID 與 package ID 直接�
     await command.modalSubmitHandlers.package_panel_note_modal(interaction, context);
     assert.equal((await repository.getPackage(interaction.user.id, 'package-1')).note, '更新後備註');
     const notedPayload = interaction.calls.filter(([name]) => name === 'editReply').at(-1)[1];
-    assert.equal(notedPayload.embeds[0].data.title,
-        `${localConfig.commands.packageTracking.emoji} ┃ 物流追蹤 - 更新後備註`);
+    assert.equal(readPackageCard(notedPayload).text[0],
+        `### ${localConfig.commands.packageTracking.emoji} ┃ 物流追蹤 - 更新後備註`);
+
+    const legacyNotification = createInteraction(0);
+    legacyNotification.customId = 'package_panel_refresh:package-1';
+    await command.buttonHandlers.package_panel_refresh(legacyNotification, context);
+    assert.deepEqual(legacyNotification.calls.map(([method]) => method), ['deferUpdate', 'editReply']);
+    const legacyPayload = legacyNotification.calls.at(-1)[1];
+    assert.equal(legacyPayload.flags, undefined);
+    assert.match(legacyPayload.embeds[0].toJSON().title, /更新後備註/);
+    assert.equal(legacyPayload.components[0].toJSON().components[0].custom_id, 'package_panel_refresh:package-1');
 
     interaction.customId = 'package_panel_refresh:package-1';
     await command.buttonHandlers.package_panel_refresh(interaction, context);
@@ -133,21 +164,26 @@ test('物流多步互動從新增到刪除皆以 owner ID 與 package ID 直接�
     await command.buttonHandlers.package_panel_archive(interaction, context);
     assert.equal((await repository.getPackage(interaction.user.id, 'package-1')).status, 'archived');
     const archivedPayload = interaction.calls.filter(([name]) => name === 'editReply').at(-1)[1];
-    assert.equal(archivedPayload.embeds[0].data.title,
-        `${localConfig.commands.packageTracking.emoji} ┃ 物流追蹤 - 更新後備註（已封存）`);
+    assert.equal(readPackageCard(archivedPayload).text[0],
+        `### ${localConfig.commands.packageTracking.emoji} ┃ 物流追蹤 - 更新後備註（已封存）`);
     const archivedDeleteButton = command._test.createArchivedActionsRows(record).at(0).components.at(1).data;
     assert.equal(archivedDeleteButton.label, '刪除包裹');
     assert.equal(archivedDeleteButton.style, 4);
 
     interaction.customId = 'package_panel_archived';
     await command.buttonHandlers.package_panel_archived(interaction, context);
+    assert.equal(readPackageCard(interaction.calls.at(-1)[1]).rows[0].components[0].custom_id,
+        'package_panel_select_archived_package');
     interaction.customId = 'package_panel_select_archived_package';
     interaction.values = ['package-1'];
     await command.componentHandlers.package_panel_select_archived_package(interaction, context);
+    assert.match(readPackageCard(interaction.calls.at(-1)[1]).text[0], /已封存/);
 
     interaction.customId = 'package_panel_wake:package-1';
     await command.buttonHandlers.package_panel_wake(interaction, context);
     assert.equal((await repository.getPackage(interaction.user.id, 'package-1')).status, 'active');
+    assert.equal(readPackageCard(interaction.calls.at(-1)[1]).rows[0].components[0].custom_id,
+        'package_panel_refresh:package-1');
 
     interaction.customId = 'package_panel_archive:package-1';
     await command.buttonHandlers.package_panel_archive(interaction, context);
@@ -158,7 +194,8 @@ test('物流多步互動從新增到刪除皆以 owner ID 與 package ID 直接�
     interaction.replied = false;
     await command.buttonHandlers.package_panel_delete_archived(interaction, context);
     const deleteMenu = interaction.calls.at(-1)[1];
-    assert.equal(deleteMenu.components[0].components[0].data.custom_id, 'package_panel_delete_archived_select');
+    assert.equal(readPackageCard(deleteMenu, MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral)
+        .rows[0].components[0].custom_id, 'package_panel_delete_archived_select');
     interaction.customId = 'package_panel_delete_archived_select';
     interaction.values = ['package-1'];
     await command.componentHandlers.package_panel_delete_archived_select(interaction, context);
@@ -168,6 +205,10 @@ test('物流多步互動從新增到刪除皆以 owner ID 與 package ID 直接�
     interaction.deferred = false;
     await command.modalSubmitHandlers.package_panel_delete_confirm(interaction, context);
     assert.equal(await repository.getPackage(interaction.user.id, 'package-1'), null);
+    assert.deepEqual(interaction.calls.at(-2), ['deferReply', { flags: MessageFlags.Ephemeral }]);
+    const deleted = readPackageCard(interaction.calls.at(-1)[1]);
+    assert.match(deleted.text.join('\n'), /已刪除/);
+    assert.deepEqual(deleted.rows, []);
     assert.deepEqual(stateChanges, ['archive', 'inbox', 'archive', 'delete']);
     for (const message of ['物流追蹤有更新', '修改了物流追蹤備註', '封存了物流追蹤', '刪除了物流追蹤']) {
         assert.ok(backendLogs.some(payload => payload.content.includes(message)), `後台應提示：${message}`);
@@ -195,11 +236,23 @@ test('封存包裹刪除選單完整分頁，遠端失敗時保留本機資料',
     }));
     await store.packageTracking.write('package-owner', { packages: records, reservations: [], outbox: [] });
 
-    const lastPage = command._test.createArchivedDeletePayload(records, 2);
-    assert.match(lastPage.embeds[0].data.description, /3 \/ 3/);
-    assert.equal(lastPage.components[0].components[0].options.length, 1);
-    assert.equal(lastPage.components[0].components[0].data.min_values, 1);
-    assert.equal(lastPage.components[0].components[0].data.max_values, 1);
+    const pageInteraction = createInteraction(MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral);
+    pageInteraction.customId = 'package_panel_delete_archived_page:2';
+    await command.buttonHandlers.package_panel_delete_archived_page(pageInteraction, context);
+    assert.equal(pageInteraction.calls.at(-1)[0], 'update');
+    const lastPage = readPackageCard(pageInteraction.calls.at(-1)[1]);
+    assert.match(lastPage.text[1], /3 \/ 3/);
+    const [select] = lastPage.rows[0].components;
+    assert.equal(select.options.length, 1);
+    assert.equal(select.min_values, 1);
+    assert.equal(select.max_values, 1);
+    assert.equal(lastPage.rows[1].components[1].disabled, true);
+
+    pageInteraction.message.flags = new MessageFlagsBitField(MessageFlags.Ephemeral);
+    await command.buttonHandlers.package_panel_delete_archived_page(pageInteraction, context);
+    const legacyPage = pageInteraction.calls.at(-1)[1];
+    assert.equal(legacyPage.flags, undefined);
+    assert.match(legacyPage.embeds[0].toJSON().description, /3 \/ 3/);
 
     setDefaultHttpClient(createHttpClient({ transport: async request => {
         if (request.url.includes('/package/state/')) throw new Error('Track.TW 暫時失敗');
@@ -256,7 +309,7 @@ test('多物流商 session 與額外欄位流程拒絕重放並完成匯入', as
     interaction.customId = 'package_panel_add_modal';
     await command.modalSubmitHandlers.package_panel_add_modal(interaction, context);
     const carrierPayload = interaction.calls.filter(([name]) => name === 'editReply').at(-1)[1];
-    const selectID = carrierPayload.components[0].components[0].data.custom_id;
+    const selectID = readPackageCard(carrierPayload).rows[0].components[0].custom_id;
     interaction.customId = selectID;
     interaction.values = ['0'];
     await command.componentHandlers.package_panel_select_carrier(interaction, context);
@@ -269,16 +322,20 @@ test('多物流商 session 與額外欄位流程拒絕重放並完成匯入', as
     interaction.setFields({ trackingNumber: 'EXTRA123', note: '' });
     interaction.customId = 'package_panel_add_modal:detached';
     interaction.deferred = false;
+    interaction.message.flags = new MessageFlagsBitField(0);
     await command.modalSubmitHandlers.package_panel_add_modal(interaction, context);
     const extraPayload = interaction.calls.filter(([name]) => name === 'editReply').at(-1)[1];
-    const extraButtonID = extraPayload.components[0].components[0].data.custom_id;
+    assert.deepEqual(interaction.calls.at(-2), ['deferReply', { flags: MessageFlags.Ephemeral }]);
+    const extraButtonID = readPackageCard(extraPayload).rows[0].components[0].custom_id;
     interaction.customId = extraButtonID;
     interaction.message.id = 'detached-message';
+    interaction.message.flags = new MessageFlagsBitField(MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral);
     await command.buttonHandlers.package_panel_extra_fields(interaction, context);
     const modal = interaction.calls.filter(([name]) => name === 'showModal').at(-1)[1];
     interaction.customId = modal.data.custom_id;
     interaction.setFields({ identity: '1234' });
     await command.modalSubmitHandlers.package_panel_extra_fields_modal(interaction, context);
+    assert.match(readPackageCard(interaction.calls.at(-1)[1]).text.join('\n'), /已匯入/);
 
     const repository = createPackageTrackingRepository(store.packageTracking);
     assert.equal((await repository.listPackages({ ownerID: interaction.user.id })).length, 2);
@@ -296,16 +353,35 @@ test('Track.TW view helpers 正規化歷史、按鈕與本機 snapshot', () => {
         interaction: createInteraction(), carrier: { id: 'c', name: 'Carrier' },
         trackingNumber: 'TRACK', note: 'note', userPackageID: 'p', packageData: data
     });
-    const embed = tools.createPackageEmbed(record, data).data;
-    assert.equal(embed.fields.length, 5);
-    assert.equal(embed.title, `${localConfig.commands.packageTracking.emoji} ┃ 物流追蹤 - note`);
-    assert.equal(embed.description, undefined);
-    assert.equal(embed.url, undefined);
-    assert.equal(embed.fields.find(field => field.name === '物流單號').value, '||`TRACK123`||');
-    const archived = tools.createStoredPackageEmbed({ ...record, status: 'archived' }).data;
-    assert.equal(archived.title, `${localConfig.commands.packageTracking.emoji} ┃ 物流追蹤 - note（已封存）`);
-    const noSnapshot = tools.createStoredPackageEmbed({ ...record, note: '', lastPackageData: null }).data;
-    assert.equal(noSnapshot.title, `${localConfig.commands.packageTracking.emoji} ┃ 物流追蹤 - 無備註`);
-    assert.equal(noSnapshot.fields.find(field => field.name === '物流單號').value, '||`TRACK`||');
+    const view = readPackageCard(tools.createPackageDetailsPayload(record, []));
+    assert.equal(view.text[0], `### ${localConfig.commands.packageTracking.emoji} ┃ 物流追蹤 - note`);
+    assert.match(view.text[1], /\|\|`TRACK123`\|\|/);
+    assert.match(view.text[2], /最新貨態.*<t:1820000000:F>/s);
+    assert.match(view.text[3], /歷史貨態.*已收件/s);
+    assert.doesNotMatch(view.text.join('\n'), /unsafe\.example/);
+    assert.match(view.text[4], /天沒有更新將自動封存/);
+    const archived = readPackageCard(tools.createPackageDetailsPayload({ ...record, status: 'archived' }, []));
+    assert.match(archived.text[0], /note（已封存）/);
+    const noSnapshot = readPackageCard(tools.createPackageDetailsPayload({ ...record, note: '', lastPackageData: null }, []));
+    assert.match(noSnapshot.text[0], /無備註/);
+    assert.match(noSnapshot.text[1], /尚無本機貨態快照/);
+    assert.match(noSnapshot.text[2], /\|\|`TRACK`\|\|/);
+    const longTools = createPackageTrackingTools({
+        ...localConfig,
+        commands: {
+            ...localConfig.commands,
+            packageTracking: { ...localConfig.commands.packageTracking, historyStatusMaxLength: 1024 }
+        }
+    });
+    const longData = {
+        tracking_number: '|'.repeat(2000),
+        carrier: { name: '物流'.repeat(500) },
+        package_history: [{ status: '*'.repeat(2000), time: 1_820_000_001 }, ...data.package_history]
+    };
+    const longView = readPackageCard(longTools.createPackageDetailsPayload(
+        { ...record, note: '*'.repeat(200) }, [], { packageData: longData }
+    ));
+    assert.match(longView.text[1], /物流單號\*\*：\|\|(?:\\\|)+\|\|\n/);
+    assert.match(longView.text[2], /<t:1820000001:F>$/);
     assert.equal(tools.withAddPackageRow([]).length, 1);
 });

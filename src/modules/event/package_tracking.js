@@ -17,7 +17,7 @@ const {
     trackingPackage,
     changePackageState,
     createHistorySignature,
-    createPackageEmbed,
+    createPackageDetailsPayload,
     createPackageNotificationActionsRows
 } = packageTools;
 
@@ -35,12 +35,7 @@ function createLegacyRepository() {
 
 /** 新通知成功前不得刪除舊訊息；函式只負責傳送並回傳新 locator。 */
 async function sendPackageUpdate(client, record, packageData) {
-    const embed = createPackageEmbed(record, packageData);
-    const payload = {
-        embeds: [embed],
-        components: createPackageNotificationActionsRows(record),
-        allowedMentions: { parse: [] }
-    };
+    const payload = createPackageDetailsPayload(record, createPackageNotificationActionsRows(record), { packageData });
 
     const channel = record.channelID ? await client.channels.fetch(record.channelID).catch(() => null) : null;
     if (channel && typeof channel.send === 'function') {

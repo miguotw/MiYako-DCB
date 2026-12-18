@@ -7,7 +7,6 @@
  */
 const {
     SlashCommandBuilder,
-    EmbedBuilder,
     ActionRowBuilder,
     ButtonBuilder,
     ButtonStyle,
@@ -16,7 +15,8 @@ const {
     StringSelectMenuOptionBuilder,
     TextInputBuilder,
     TextInputStyle,
-    MessageFlags
+    MessageFlags,
+    escapeMarkdown
 } = require('discord.js');
 const { createLogTools } = require('../../core/sendLog');
 const { createReplyTools } = require('../../core/Reply');
@@ -34,19 +34,16 @@ const {
     trackingPackage,
     changePackageState,
     findCarrier,
-    createPackageEmbed,
+    createPackagePayload,
+    createPackageDetailsPayload,
     createAddPackageButton,
     createPackageNotificationActionsRows,
     withAddPackageRow,
     createPackageRecord,
-    createHistorySignature,
-    createStoredPackageEmbed,
-    createPackageTitle,
-    formatTrackingNumber
+    createHistorySignature
 } = createPackageTrackingTools(config);
 
 const configCommands = config.commands;
-const EMBED_COLOR = config.embed.color.default;
 const EMBED_EMOJI = configCommands.packageTracking?.emoji || '📦';
 const MAX_SELECT_OPTIONS = 25;
 const MAX_CARRIER_SELECT_OPTIONS = MAX_SELECT_OPTIONS * 2;
@@ -80,6 +77,30 @@ async function deferMessageUpdate(interaction) {
     interaction[DEFERRED_UPDATE] = true;
 }
 
+async function deferPrivatePackageReply(interaction) {
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    interaction[DEFERRED_UPDATE] = false;
+}
+
+function isLegacyPackageMessage(interaction) {
+    return interaction.message?.flags?.has(MessageFlags.IsComponentsV2) !== true;
+}
+
+function editsLegacyPackageMessage(interaction) {
+    return interaction[DEFERRED_UPDATE] === true && isLegacyPackageMessage(interaction);
+}
+
+function editPackageReply(interaction, view, rows) {
+    return interaction.editReply(createPackagePayload(view, rows, { legacy: editsLegacyPackageMessage(interaction) }));
+}
+
+function editPackageDetails(interaction, record, rows, packageData) {
+    return interaction.editReply(createPackageDetailsPayload(record, rows, {
+        legacy: editsLegacyPackageMessage(interaction),
+        packageData
+    }));
+}
+
 /** deferUpdate 後的驗證錯誤必須另送私密 follow-up，不可覆寫原公開訊息。 */
 function replyPackageValidation(interaction, message) {
     if (interaction[DEFERRED_UPDATE] || interaction.replied) {
@@ -105,16 +126,6 @@ async function getUserRecords(context, userID, status = 'all') {
 
 function getUserRecordByID(context, userID, userPackageID) {
     return getRepository(context).getPackage(userID, userPackageID);
-}
-
-function createPanelEmbed() {
-    const embed = new EmbedBuilder()
-        .setColor(EMBED_COLOR)
-        .setTitle(`${EMBED_EMOJI} ┃ 物流追蹤 - 包裹管理面板`)
-        .setDescription('使用下方按鈕新增包裹，或進入追蹤中、已封存與刪除管理。')
-        .setTimestamp();
-
-    return embed;
 }
 
 function createPanelRows() {
@@ -187,7 +198,7 @@ function createNoteModal(record) {
         );
 }
 
-function createCarrierChoiceEmbed(carrierIDs) {
+function createCarrierChoiceView(carrierIDs) {
     const shownCount = Math.min(carrierIDs.length, MAX_CARRIER_SELECT_OPTIONS);
     const description = [
         '**偵測到多個可能的物流商，請從下方選單選擇。**',
@@ -198,10 +209,7 @@ function createCarrierChoiceEmbed(carrierIDs) {
                 : ''
     ].join('');
 
-    return new EmbedBuilder()
-        .setColor(EMBED_COLOR)
-        .setTitle(`${EMBED_EMOJI} ┃ 物流追蹤 - 選擇物流商`)
-        .setDescription(description);
+    return { title: `${EMBED_EMOJI} ┃ 物流追蹤 - 選擇物流商`, description };
 }
 
 function createCarrierChoiceRows(carrierIDs, carriers, sessionID) {
@@ -250,7 +258,7 @@ function createPackageSelectRow(records, customId, placeholder) {
     return new ActionRowBuilder().addComponents(menu);
 }
 
-function createArchivedDeletePayload(records, requestedPage = 0) {
+function createArchivedDeletePayload(records, requestedPage = 0, options) {
     const totalPages = Math.max(1, Math.ceil(records.length / MAX_SELECT_OPTIONS));
     const page = Math.min(Math.max(Number(requestedPage) || 0, 0), totalPages - 1);
     const pageRecords = records.slice(page * MAX_SELECT_OPTIONS, (page + 1) * MAX_SELECT_OPTIONS);
@@ -273,13 +281,10 @@ function createArchivedDeletePayload(records, requestedPage = 0) {
                 .setDisabled(page === totalPages - 1)
         ));
     }
-    return {
-        embeds: [new EmbedBuilder()
-            .setColor(EMBED_COLOR)
-            .setTitle(`${EMBED_EMOJI} ┃ 物流追蹤 - 刪除已封存包裹`)
-            .setDescription(`請選擇要刪除的包裹。選取後仍需輸入 y 確認。\n頁數：${page + 1} / ${totalPages}`)],
-        components
-    };
+    return createPackagePayload({
+        title: `${EMBED_EMOJI} ┃ 物流追蹤 - 刪除已封存包裹`,
+        description: `請選擇要刪除的包裹。選取後仍需輸入 y 確認。\n頁數：${page + 1} / ${totalPages}`
+    }, components, options);
 }
 
 function createDeleteConfirmationModal(record) {
@@ -297,10 +302,6 @@ function createDeleteConfirmationModal(record) {
         ));
 }
 
-function createPackageActionsRows(record = null) {
-    return createPackageNotificationActionsRows(record);
-}
-
 /** 建立已封存包裹操作列；喚醒與刪除都必須綁定不可省略的 package ID。 */
 function createArchivedActionsRows(record) {
     return withAddPackageRow([
@@ -315,26 +316,6 @@ function createArchivedActionsRows(record) {
                 .setStyle(ButtonStyle.Danger)
         )
     ], 'package_panel_add:detached');
-}
-
-function createManageEmbed(record, packageData = null) {
-    if (packageData) {
-        return createPackageEmbed(record, packageData);
-    }
-
-    return new EmbedBuilder()
-        .setColor(EMBED_COLOR)
-        .setTitle(createPackageTitle(record))
-        .addFields(
-            { name: '物流商', value: record.carrierName || '未知', inline: true },
-            { name: '物流單號', value: formatTrackingNumber(record.trackingNumber), inline: true },
-            {
-                name: '追蹤狀態',
-                value: record.status === 'active' ? '追蹤中' : record.status === 'deleted' ? '已刪除' : '已封存',
-                inline: true
-            }
-        )
-        .setTimestamp();
 }
 
 // Track.TW 新增流程 ---------------------------------------------------------
@@ -394,8 +375,7 @@ async function importAndStorePackage(interaction, pending, extraFields, context)
         });
         await repository.commitImport(interaction.user.id, reservation.id, record);
         committed = true;
-        const embed = createPackageEmbed(record, packageData);
-        await interaction.editReply({ embeds: [embed], components: createPackageActionsRows(record) });
+        await editPackageDetails(interaction, record, createPackageNotificationActionsRows(record), packageData);
         sendLog(
             interaction.client,
             `📦 ${interaction.user.tag} 新增了物流追蹤：${pending.trackingNumber}`,
@@ -430,11 +410,6 @@ async function continuePackageImport(interaction, pending, context, sessionID = 
             id = sessions.create({ ...binding, data: { stage: 'extra', pending } }).id;
         }
 
-        const embed = new EmbedBuilder()
-            .setColor(EMBED_COLOR)
-            .setTitle(`${EMBED_EMOJI} ┃ 需要補填物流資訊`)
-            .setDescription(`物流商 **${pending.carrier.name}** 需要額外資料才能查詢。\n請點擊下方按鈕填寫。`);
-
         const row = new ActionRowBuilder().addComponents(
             new ButtonBuilder()
                 .setCustomId(`package_panel_extra_fields:${id}`)
@@ -442,7 +417,11 @@ async function continuePackageImport(interaction, pending, context, sessionID = 
                 .setStyle(ButtonStyle.Primary)
         );
 
-        await interaction.editReply({ embeds: [embed], components: withAddPackageRow([row]) });
+        const carrierName = escapeMarkdown(pending.carrier.name || '未知物流').slice(0, 250);
+        await editPackageReply(interaction, {
+            title: `${EMBED_EMOJI} ┃ 需要補填物流資訊`,
+            description: `物流商 **${carrierName}** 需要額外資料才能查詢。\n請點擊下方按鈕填寫。`
+        }, withAddPackageRow([row]));
         return;
     }
 
@@ -453,17 +432,18 @@ async function continuePackageImport(interaction, pending, context, sessionID = 
 // 面板導覽與包裹操作 --------------------------------------------------------
 
 async function handlePanel(interaction) {
-    await interaction.reply({
-        embeds: [createPanelEmbed()],
-        components: createPanelRows()
-    });
+    await interaction.reply(createPackagePayload({
+        title: `${EMBED_EMOJI} ┃ 物流追蹤 - 包裹管理面板`,
+        description: '使用下方按鈕新增包裹，或進入追蹤中、已封存與刪除管理。',
+        timestamp: new Date()
+    }, createPanelRows()));
 }
 
 async function handleAddModalSubmit(interaction, context) {
     const detached = isDetachedAddFlow(interaction);
     if (detached) {
         // 從既有物流狀態訊息新增時另建流程訊息；後續選物流商/補填資訊/完成都 edit 這則回覆。
-        await interaction.deferReply({ ephemeral: true });
+        await deferPrivatePackageReply(interaction);
     } else {
         await deferMessageUpdate(interaction);
     }
@@ -482,10 +462,8 @@ async function handleAddModalSubmit(interaction, context) {
                 ...binding,
                 data: { stage: 'carrier', pending: { trackingNumber, note }, carrierIDs, carriers }
             });
-            await interaction.editReply({
-                embeds: [createCarrierChoiceEmbed(carrierIDs)],
-                components: withAddPackageRow(createCarrierChoiceRows(carrierIDs, carriers, session.id))
-            });
+            await editPackageReply(interaction, createCarrierChoiceView(carrierIDs),
+                withAddPackageRow(createCarrierChoiceRows(carrierIDs, carriers, session.id)));
             return;
         }
 
@@ -504,17 +482,12 @@ async function handleManagePackages(interaction, context) {
         return replyPackageValidation(interaction, '**目前沒有追蹤中的包裹。**');
     }
 
-    const embed = new EmbedBuilder()
-        .setColor(EMBED_COLOR)
-        .setTitle(`${EMBED_EMOJI} ┃ 選擇包裹`)
-        .setDescription(records.length > MAX_SELECT_OPTIONS
+    await editPackageReply(interaction, {
+        title: `${EMBED_EMOJI} ┃ 選擇包裹`,
+        description: records.length > MAX_SELECT_OPTIONS
             ? `請選擇要管理的包裹。僅顯示最近 ${MAX_SELECT_OPTIONS} 筆追蹤中包裹。`
-            : '請選擇要管理的包裹。');
-
-    await interaction.editReply({
-        embeds: [embed],
-        components: withAddPackageRow([createPackageSelectRow(records, 'package_panel_select_active_package', '選擇追蹤中的包裹')])
-    });
+            : '請選擇要管理的包裹。'
+    }, withAddPackageRow([createPackageSelectRow(records, 'package_panel_select_active_package', '選擇追蹤中的包裹')]));
 }
 
 async function handleArchivedPackages(interaction, context) {
@@ -525,33 +498,26 @@ async function handleArchivedPackages(interaction, context) {
         return replyPackageValidation(interaction, '**目前沒有已封存的包裹。**');
     }
 
-    const embed = new EmbedBuilder()
-        .setColor(EMBED_COLOR)
-        .setTitle(`${EMBED_EMOJI} ┃ 物流追蹤 - 選擇已封存包裹`)
-        .setDescription(records.length > MAX_SELECT_OPTIONS
+    await editPackageReply(interaction, {
+        title: `${EMBED_EMOJI} ┃ 物流追蹤 - 選擇已封存包裹`,
+        description: records.length > MAX_SELECT_OPTIONS
             ? `請選擇要查看的已封存包裹。僅顯示最近 ${MAX_SELECT_OPTIONS} 筆。`
-            : '請選擇要查看的已封存包裹。');
-
-    await interaction.editReply({
-        embeds: [embed],
-        components: withAddPackageRow([createPackageSelectRow(records, 'package_panel_select_archived_package', '選擇已封存的包裹')])
-    });
+            : '請選擇要查看的已封存包裹。'
+    }, withAddPackageRow([createPackageSelectRow(records, 'package_panel_select_archived_package', '選擇已封存的包裹')]));
 }
 
 async function handleArchivedDeleteMenu(interaction, context) {
     const records = await getUserRecords(context, interaction.user.id, 'archived');
     if (!records.length) return replyPackageValidation(interaction, '**目前沒有可刪除的已封存包裹。**');
-    await interaction.reply({
-        ...createArchivedDeletePayload(records, 0),
-        flags: MessageFlags.Ephemeral
-    });
+    const payload = createArchivedDeletePayload(records);
+    await interaction.reply({ ...payload, flags: payload.flags | MessageFlags.Ephemeral });
 }
 
 async function handleArchivedDeletePage(interaction, context) {
     const records = await getUserRecords(context, interaction.user.id, 'archived');
     if (!records.length) return replyPackageValidation(interaction, '**目前沒有可刪除的已封存包裹。**');
     const page = Number(interaction.customId.split(':')[1] || 0);
-    await interaction.update(createArchivedDeletePayload(records, page));
+    await interaction.update(createArchivedDeletePayload(records, page, { legacy: isLegacyPackageMessage(interaction) }));
 }
 
 async function showDeleteConfirmation(interaction, context, customId = null) {
@@ -595,10 +561,7 @@ async function handleActivePackageSelected(interaction, context) {
 
     try {
         const updated = await updateActiveRecord(context, record);
-        await interaction.editReply({
-            embeds: [createManageEmbed(updated.record, updated.packageData)],
-            components: createPackageActionsRows(updated.record)
-        });
+        await editPackageDetails(interaction, updated.record, createPackageNotificationActionsRows(updated.record), updated.packageData);
         if (updated.hasUpdate) {
             sendLog(interaction.client, `📦 ${interaction.user.tag} 的物流追蹤有更新：${record.trackingNumber}`, 'INFO', null, {
                 sensitiveValues: [record.trackingNumber]
@@ -617,10 +580,7 @@ async function handleArchivedPackageSelected(interaction, context) {
         return replyPackageValidation(interaction, '**找不到可查看的已封存包裹。**');
     }
 
-    await interaction.editReply({
-        embeds: [createStoredPackageEmbed(record)],
-        components: createArchivedActionsRows(record)
-    });
+    await editPackageDetails(interaction, record, createArchivedActionsRows(record));
 }
 
 /** 從 `action:packageID` 取出完整 ID；舊按鈕缺少 ID 時回傳 null。 */
@@ -647,10 +607,7 @@ async function handleRefreshSelected(interaction, context) {
 
     try {
         const updated = await updateActiveRecord(context, record);
-        await interaction.editReply({
-            embeds: [createManageEmbed(updated.record, updated.packageData)],
-            components: createPackageActionsRows(updated.record)
-        });
+        await editPackageDetails(interaction, updated.record, createPackageNotificationActionsRows(updated.record), updated.packageData);
         if (updated.hasUpdate) {
             sendLog(interaction.client, `📦 ${interaction.user.tag} 的物流追蹤有更新：${record.trackingNumber}`, 'INFO', null, {
                 sensitiveValues: [record.trackingNumber]
@@ -669,10 +626,7 @@ async function handleArchiveSelected(interaction, context) {
     try {
         await changePackageState(record.userPackageID, 'archive');
         const updatedRecord = await getRepository(context).updatePackage(record.userID, record.userPackageID, { status: 'archived' }) || record;
-        await interaction.editReply({
-            embeds: [createStoredPackageEmbed(updatedRecord)],
-            components: createArchivedActionsRows(updatedRecord)
-        });
+        await editPackageDetails(interaction, updatedRecord, createArchivedActionsRows(updatedRecord));
         sendLog(interaction.client, `📦 ${interaction.user.tag} 封存了物流追蹤：${record.trackingNumber}`, 'INFO', null, {
             sensitiveValues: [record.trackingNumber]
         });
@@ -687,16 +641,13 @@ async function handleDeleteSelected(interaction, context) {
     if (interaction.fields.getTextInputValue('confirmation').trim() !== 'y') {
         return replyPackageValidation(interaction, '**確認文字不正確，未刪除包裹。**');
     }
-    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    await deferPrivatePackageReply(interaction);
 
     try {
         await changePackageState(record.userPackageID, 'delete');
         await getRepository(context).deletePackage(record.userID, record.userPackageID);
         const updatedRecord = { ...record, status: 'deleted' };
-        await interaction.editReply({
-            embeds: [createManageEmbed(updatedRecord)],
-            components: []
-        });
+        await editPackageDetails(interaction, updatedRecord, [], null);
         sendLog(interaction.client, `📦 ${interaction.user.tag} 刪除了物流追蹤：${record.trackingNumber}`, 'INFO', null, {
             sensitiveValues: [record.trackingNumber]
         });
@@ -721,10 +672,7 @@ async function handleWakeSelected(interaction, context) {
             record.userID, record.userPackageID, reservation.id
         ) || record;
         committed = true;
-        await interaction.editReply({
-            embeds: [createStoredPackageEmbed(updatedRecord)],
-            components: createPackageActionsRows(updatedRecord)
-        });
+        await editPackageDetails(interaction, updatedRecord, createPackageNotificationActionsRows(updatedRecord));
     } catch (error) {
         if (reservation && !committed) {
             await getRepository(context).releaseReservation(record.userID, reservation.id).catch(() => {});
@@ -742,10 +690,7 @@ async function handleNoteModalSubmit(interaction, context) {
 
     const note = interaction.fields.getTextInputValue('note')?.trim() || '';
     const updatedRecord = await getRepository(context).updatePackage(record.userID, record.userPackageID, { note }) || record;
-    await interaction.editReply({
-        embeds: [createStoredPackageEmbed(updatedRecord)],
-        components: createPackageActionsRows(updatedRecord)
-    });
+    await editPackageDetails(interaction, updatedRecord, createPackageNotificationActionsRows(updatedRecord));
     sendLog(interaction.client, `📦 ${interaction.user.tag} 修改了物流追蹤備註：${record.trackingNumber}`, 'INFO', null, {
         sensitiveValues: [record.trackingNumber]
     });
@@ -917,7 +862,7 @@ function getTargetRecordForTest(interaction, customId, allowedStatuses, findReco
     return record;
 }
 
-command._test = { createArchivedActionsRows, createArchivedDeletePayload, createDeleteConfirmationModal, getScopedUserPackageID, getTargetRecord: getTargetRecordForTest };
+command._test = { createArchivedActionsRows, createDeleteConfirmationModal, getScopedUserPackageID, getTargetRecord: getTargetRecordForTest };
 return command;
 }
 
