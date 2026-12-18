@@ -26,6 +26,7 @@ function createChannel(id, sourceMessage) {
         async send(payload) {
             const message = {
                 id: `${id}-message-${++sequence}`, channelId: id, payload,
+                flags: new MessageFlagsBitField(payload.flags ?? 0),
                 edit: async next => { message.payload = next; return message; },
                 delete: async () => { messages.delete(message.id); }
             };
@@ -94,9 +95,13 @@ test('資料收集建立、白名單提交、管理面板同步與人工刪除',
     t.after(() => fs.rmSync(root, { recursive: true, force: true }));
     const store = createStoreRegistry({ dataRoot: root });
     const context = { store };
+    const images = Array.from({ length: 11 }, (_, index) => `https://example.test/form-${index}.png`);
     const sourceMessage = {
-        id: '34567890123456789', channelId: 'admin-channel', content: '請填寫以下資料',
-        attachments: new Collection([['image', { contentType: 'image/png', url: 'https://example.test/form.png' }]])
+        id: '34567890123456789', channelId: 'admin-channel', content: '請填寫以下資料 @everyone',
+        attachments: new Collection([
+            ['text', { contentType: 'text/plain', url: 'https://example.test/form.txt' }],
+            ...images.map(url => [url, { url }])
+        ])
     };
     const adminChannel = createChannel('admin-channel', sourceMessage);
     const publicChannel = createChannel('public-channel', sourceMessage);
@@ -118,9 +123,26 @@ test('資料收集建立、白名單提交、管理面板同步與人工刪除',
     let record = (await repository.list())[0];
     assert.equal(record.status, 'open');
     assert.equal(record.adminSyncPending, false);
+    const panel = await publicChannel.messages.fetch(record.publicMessageID);
+    assert.deepEqual(record.publicMentionMessageIDs, []);
+    assert.equal(panel.payload.flags, MessageFlags.IsComponentsV2);
+    assert.equal(panel.payload.content, undefined);
+    assert.equal(panel.payload.embeds, undefined);
+    assert.deepEqual(panel.payload.allowedMentions, { parse: [], users: [create.user.id], roles: [] });
+    const panelParts = panel.payload.components[0].toJSON().components;
+    assert.ok(panelParts.at(-1).content.startsWith(`-# ${values['白名單']} ・ ${record.id} ・ `));
+    assert.equal(panelParts[1].content, sourceMessage.content);
+    assert.deepEqual(record.imageURLs, images.slice(0, 10));
+    assert.equal(record.imageURL, images[0]);
+    assert.deepEqual(panelParts[2].items.map(item => item.media.url), record.imageURLs);
+    const adminID = record.adminPageMessageIDs[0];
+    const adminPage = await adminChannel.messages.fetch(adminID);
+    assert.equal(adminPage.payload.flags, MessageFlags.IsComponentsV2);
+    assert.match(JSON.stringify(adminPage.payload.components), /尚未收到資料/);
 
     const submit = createInteraction({ values, channel: adminChannel, publicChannel, sourceMessage });
     submit.customId = `data_collection_submit:${record.id}`;
+    assert.equal(panel.payload.components[1].toJSON().components[0].custom_id, submit.customId);
     await command.publicButtonHandlers.data_collection_submit(submit, context);
     assert.equal(submit.calls.at(-1)[0], 'showModal');
 
@@ -130,7 +152,13 @@ test('資料收集建立、白名單提交、管理面板同步與人工刪除',
     await command.publicModalSubmitHandlers.data_collection_modal(modal, context);
     record = await repository.get(create.guildId, record.id);
     assert.deepEqual(record.submissions[create.user.id].values, ['王小明', 'test@example.test']);
-    assert.equal(modal.calls.some(([name]) => name === 'dm'), true);
+    assert.deepEqual(record.adminPageMessageIDs, [adminID]);
+    assert.match(JSON.stringify(adminPage.payload.components), /王小明/);
+    assert.deepEqual(adminPage.payload.allowedMentions, { parse: [] });
+    const [, copy] = modal.calls.find(([name]) => name === 'dm');
+    assert.equal(copy.flags, MessageFlags.IsComponentsV2);
+    assert.deepEqual(copy.allowedMentions, { parse: [] });
+    assert.match(copy.components[0].toJSON().components[1].content, /姓名.*\n王小明/);
 
     const deleteButton = createInteraction({ values, channel: adminChannel, publicChannel, sourceMessage });
     deleteButton.customId = `data_collection_delete:${record.id}`;
@@ -142,6 +170,11 @@ test('資料收集建立、白名單提交、管理面板同步與人工刪除',
     deletion.setFields({ confirmation: 'y' });
     await command.publicModalSubmitHandlers.data_collection_delete_modal(deletion, context);
     assert.equal(await repository.get(create.guildId, record.id), null);
+    assert.equal(await adminChannel.messages.fetch(adminID), null);
+    assert.equal(panel.payload.flags, MessageFlags.IsComponentsV2);
+    assert.deepEqual(panel.payload.components[0].toJSON().components, panelParts);
+    assert.deepEqual(panel.payload.allowedMentions, { parse: [], users: [create.user.id], roles: [] });
+    assert.equal(panel.payload.components[1].toJSON().components[0].disabled, true);
 });
 
 test('抽選建立後參與按鈕可加入及取消，結果更新同一則 Discord 訊息', async t => {

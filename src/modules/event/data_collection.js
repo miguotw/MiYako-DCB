@@ -7,7 +7,7 @@ const { createDataCollectionViews } = require('../../../util/dataCollectionViews
 function createDataCollectionDeadlineCoordinator(config) {
     const { sendLog } = createLogTools(config);
     const {
-        createMentionBatches, createPublicEmbed, deleteAdminPanels, submitRow, syncAdminPanels
+        publicMentionBatches, createPublicPanelPayload, deleteAdminPanels, syncAdminPanels
     } = createDataCollectionViews(config);
     const handles = new Map();
     let context;
@@ -37,33 +37,25 @@ function createDataCollectionDeadlineCoordinator(config) {
     async function restorePublicPanel(record) {
         const channel = await context.client.channels.fetch(record.publicChannelID).catch(() => null);
         if (!channel || typeof channel.send !== 'function') throw new Error('找不到可重建公開資料收集面板的頻道。');
-        const targets = record.whitelistMentionTargets?.length
-            ? record.whitelistMentionTargets
-            : (record.whitelistUserIDs || []).map(id => ({ type: 'user', id }));
-        const batches = createMentionBatches(targets);
         const sent = [];
+        let panel;
         try {
-            for (const batch of batches.slice(0, -1)) {
+            for (const batch of publicMentionBatches(record).slice(0, -1)) {
                 sent.push(await channel.send({
                     content: batch.content,
-                    allowedMentions: { users: batch.userIDs, roles: batch.roleIDs }
+                    allowedMentions: { parse: [], users: batch.userIDs, roles: batch.roleIDs }
                 }));
             }
-            const finalBatch = batches[batches.length - 1];
-            const message = await channel.send({
-                content: finalBatch?.content || null,
-                embeds: [createPublicEmbed(record)],
-                components: submitRow(record),
-                allowedMentions: { users: finalBatch?.userIDs || [], roles: finalBatch?.roleIDs || [] }
-            });
+            panel = await channel.send(createPublicPanelPayload(record));
             await repository.update(record.guildID, record.id, current => {
-                current.publicMessageID = message.id;
+                current.publicMessageID = panel.id;
                 current.publicMentionMessageIDs = [
                     ...(current.publicMentionMessageIDs || []), ...sent.map(item => item.id)
                 ];
             });
-            return message;
+            return panel;
         } catch (error) {
+            await panel?.delete().catch(() => {});
             for (const message of sent) await message.delete().catch(() => {});
             throw error;
         }
@@ -75,7 +67,10 @@ function createDataCollectionDeadlineCoordinator(config) {
 
         let publicMessage = await fetchMessage(record.publicChannelID, record.publicMessageID);
         if (!await adminPanelsExist(record)) {
-            await publicMessage?.edit({ components: submitRow(record, true) }).catch(() => {});
+            if (publicMessage) {
+                await publicMessage.edit(createPublicPanelPayload(record, { message: publicMessage, disabled: true }))
+                    .catch(() => {});
+            }
             await deleteAdminPanels(context.client, record);
             await repository.remove(record.guildID, record.id);
             sendLog(context.client, `⚠️ 資料收集 ${record.id} 的管理面板已不存在，已停用並移除本機資料。`, 'WARN');
@@ -104,7 +99,9 @@ function createDataCollectionDeadlineCoordinator(config) {
         }
         if (latest.status !== 'closing') return;
         publicMessage ||= await fetchMessage(latest.publicChannelID, latest.publicMessageID);
-        if (publicMessage) await publicMessage.edit({ components: submitRow(latest, true) });
+        if (publicMessage) {
+            await publicMessage.edit(createPublicPanelPayload(latest, { message: publicMessage, disabled: true }));
+        }
         await repository.update(latest.guildID, latest.id, current => {
             current.status = 'closed';
             current.closedAt = current.closedAt || new Date().toISOString();

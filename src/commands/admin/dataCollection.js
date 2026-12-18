@@ -1,5 +1,5 @@
 const {
-    ActionRowBuilder, ChannelType, EmbedBuilder, ModalBuilder, PermissionFlagsBits, SlashCommandBuilder,
+    ActionRowBuilder, ChannelType, ModalBuilder, PermissionFlagsBits, SlashCommandBuilder,
     TextInputBuilder, TextInputStyle
 } = require('discord.js');
 const { createCommandPolicy } = require('../../../core/commandPolicy');
@@ -8,7 +8,7 @@ const { createLogTools } = require('../../../core/sendLog');
 const { createDataCollectionRepository } = require('../../../util/dataCollectionRepository');
 const { createDataCollectionViews } = require('../../../util/dataCollectionViews');
 const {
-    fetchSourceMessage, parseDeadline: parseDeadlineInput,
+    fetchSourceMessage, findImageURLs, parseDeadline: parseDeadlineInput,
     parseMentionTargets: parseMentionTargetsInput, resolveMentionedUsers
 } = require('../../../util/discordCommandInput');
 
@@ -17,7 +17,7 @@ const { getAdminCommandPath } = createCommandPolicy(config);
 const { errorReply, infoReply, validationReply } = createReplyTools(config);
 const { sendLog } = createLogTools(config);
 const {
-    createMentionBatches, createPublicEmbed, deleteAdminPanels, submitRow, syncAdminPanels
+    publicMentionBatches, createPublicPanelPayload, createSubmissionCopyPayload, deleteAdminPanels, syncAdminPanels
 } = createDataCollectionViews(config);
 const configCommands = config.commands;
 const repositories = new WeakMap();
@@ -83,7 +83,7 @@ function createSubmitModal(record, userID) {
 async function disablePublicPanel(client, record) {
     const channel = await client.channels.fetch(record.publicChannelID).catch(() => null);
     const message = await channel?.messages?.fetch(record.publicMessageID).catch(() => null);
-    if (message) await message.edit({ components: submitRow(record, true) }).catch(() => {});
+    if (message) await message.edit(createPublicPanelPayload(record, { message, disabled: true })).catch(() => {});
 }
 
 function canManageCollection(interaction, record) {
@@ -119,7 +119,7 @@ const command = {
         try {
             const source = await fetchSourceMessage(interaction, interaction.options.getString('訊息id或連結', true));
             if (!source.content.trim()) return validationReply(interaction, '來源訊息沒有可作為介紹的文字內容。');
-            if (source.content.length > 4096) return validationReply(interaction, '來源訊息超過 Embed 介紹內文的 4096 字元上限。');
+            if (source.content.length > 4096) return validationReply(interaction, '來源訊息的介紹內文最多可使用 4096 字元。');
             const publicChannel = interaction.options.getChannel('選擇頻道', true);
             if (!publicChannel.isTextBased() || typeof publicChannel.send !== 'function') return validationReply(interaction, '請選擇可發送訊息的文字頻道。');
             if (!interaction.channel?.isTextBased() || typeof interaction.channel.send !== 'function') return validationReply(interaction, '目前頻道無法建立管理面板。');
@@ -129,7 +129,7 @@ const command = {
             const whitelistTargets = whitelist.targets;
             const whitelistUserIDs = whitelist.userIDs;
             const fieldLabels = [1, 2, 3, 4, 5].map(index => interaction.options.getString(`資料${index}`)?.trim()).filter(Boolean);
-            const image = source.attachments.find(attachment => attachment.contentType?.startsWith('image/'));
+            const imageURLs = findImageURLs(source);
             const adminPanelTarget = interaction.options.getString('管理面板', true);
             const adminChannel = adminPanelTarget === 'dm'
                 ? await interaction.user.createDM()
@@ -146,27 +146,21 @@ const command = {
                 adminChannelID: adminChannel.id,
                 adminPanelTarget,
                 description: source.content,
-                imageURL: image?.url || null,
+                imageURL: imageURLs[0] || null,
+                imageURLs,
                 deadline,
                 whitelistUserIDs,
                 whitelistMentionTargets: whitelistTargets,
                 fieldLabels,
                 adminSyncPending: true
             });
-            const mentionBatches = createMentionBatches(whitelistTargets);
-            for (const batch of mentionBatches.slice(0, -1)) {
+            for (const batch of publicMentionBatches(record).slice(0, -1)) {
                 mentionMessages.push(await publicChannel.send({
                     content: batch.content,
-                    allowedMentions: { users: batch.userIDs, roles: batch.roleIDs }
+                    allowedMentions: { parse: [], users: batch.userIDs, roles: batch.roleIDs }
                 }));
             }
-            const finalBatch = mentionBatches[mentionBatches.length - 1];
-            publicMessage = await publicChannel.send({
-                content: finalBatch.content,
-                embeds: [createPublicEmbed(record)],
-                components: submitRow(record),
-                allowedMentions: { users: finalBatch.userIDs, roles: finalBatch.roleIDs }
-            });
+            publicMessage = await publicChannel.send(createPublicPanelPayload(record));
             record = await repository(context).update(interaction.guildId, record.id, current => {
                 current.publicMessageID = publicMessage.id;
                 current.publicMentionMessageIDs = mentionMessages.map(message => message.id);
@@ -254,11 +248,8 @@ const command = {
                     scheduleCollection(record);
                 }
 
-                const copy = new EmbedBuilder().setColor(config.embed.color.default).setTitle('📝 ┃ 您提交的資料副本（BETA）')
-                    .addFields(record.fieldLabels.map((label, index) => ({ name: label, value: values[index] })))
-                    .setFooter({ text: record.id })
-                    .setTimestamp();
-                const dmSent = await interaction.user.send({ embeds: [copy] }).then(() => true).catch(() => false);
+                const dmSent = await interaction.user.send(createSubmissionCopyPayload(record, values))
+                    .then(() => true).catch(() => false);
                 return infoReply(interaction, dmSent
                     ? `資料已${previous ? '更新' : '提交'}，副本已透過私訊寄送給您。`
                     : `資料已${previous ? '更新' : '提交'}，但副本寄送失敗。\n可能原因包含關閉伺服器成員私訊、封鎖 Bot，或 Discord 隱私設定限制。`, [], true);
