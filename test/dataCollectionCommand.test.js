@@ -73,7 +73,7 @@ test('管理面板同步保留舊分頁格式，新增分頁使用 V2 並禁止�
     assert.equal(legacy.payload.components[0].toJSON().components[0].custom_id, 'data_collection_delete:collection');
     assert.equal(sent[0].flags, MessageFlags.IsComponentsV2);
     assert.equal(sent[0].components.length, 1);
-    assert.match(sent[0].components[0].toJSON().components[2].content, /第 2\/2 頁/);
+    assert.match(sent[0].components[0].toJSON().components[2].content, /^-# collection ・ 第 2\/2 頁 ・ /);
     assert.deepEqual(sent[0].allowedMentions, { parse: [] });
 });
 

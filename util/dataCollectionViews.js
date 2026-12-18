@@ -142,7 +142,7 @@ function paginateLines(lines, limit = PAGE_DESCRIPTION_LIMIT) {
 
 function createAdminPanelPayload(record, description, page, totalPages, message) {
     const title = `${EMOJI} ┃ 資料收集管理面板（BETA）`;
-    const footer = `${record.id} • 第 ${page + 1}/${totalPages} 頁`;
+    const footer = `${record.id} ・ 第 ${page + 1}/${totalPages} 頁`;
     const rows = page === 0 ? deleteRow(record) : [];
     const allowedMentions = { parse: [] };
     if (message && !message.flags?.has(MessageFlags.IsComponentsV2)) {

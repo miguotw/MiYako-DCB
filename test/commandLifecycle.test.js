@@ -211,7 +211,7 @@ test('一言以公開 Components V2 回覆顯示繁體短句、來源與 API 說
         assert.deepEqual(getTextCard(interaction), [
             `### ${config.commands.hitokoto.emoji} ┃ 一言`,
             '\\*\\*測試句子\\*\\* @everyone',
-            `-# ${expectedSource} | 使用 Hitokoto 語句 API`
+            `-# ${expectedSource} ・ 使用 Hitokoto 語句 API`
         ]);
     }
 });
@@ -465,14 +465,16 @@ test('管理公告依序發送來源圖片，僅明確選擇所有人時允許�
         assert.equal(payload.embeds, undefined);
         assert.deepEqual(payload.allowedMentions, expectedMentions);
         const components = payload.components.map(component => component.toJSON());
-        assert.deepEqual(components.slice(0, -1).map(component => component.content), role ? [String(role)] : []);
+        assert.equal(components.length, 1);
         const card = components.at(-1);
         assert.equal(card.type, ComponentType.Container);
         assert.equal(card.accent_color, config.embed.color.default);
         assert.equal(card.components[0].content, `### ${config.commands.announcement.emoji} ┃ 公告`);
         const expectedBody = role === everyoneRole ? body.replace('@everyone @here', '@\u200beveryone @\u200bhere') : body;
         assert.equal(card.components[1].content, expectedBody);
-        const gallery = card.components[2];
+        const footer = card.components.at(-1).content;
+        assert.equal(footer.replace(/<t:\d+:f>$/, ''), role ? `-# ${role} ・ ` : '-# ');
+        const gallery = card.components.find(item => item.type === ComponentType.MediaGallery);
         if (role === everyoneRole) {
             assert.equal(gallery, undefined);
         } else {

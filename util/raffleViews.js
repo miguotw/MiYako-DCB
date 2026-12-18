@@ -70,8 +70,6 @@ function createRafflePayload(raffle, message) {
 
     const card = new ContainerBuilder().setAccentColor(COLOR);
     const files = [];
-    const components = [];
-    if (role) components.push(new TextDisplayBuilder().setContent(role));
     const title = `### ${EMOJI} ┃ 抽選系統 (BETA)`;
     const mode = raffle.autoDraw === false ? '' : ' `已啟用自動抽選`';
     const deadline = raffle.status === 'open' ? '截止倒數' : '已截止';
@@ -82,7 +80,7 @@ function createRafflePayload(raffle, message) {
     const mentions = ids => ids.map(id => `<@${id}>`).join('、') || '無';
     const winners = drawn ? `**恭喜中選**：${mentions(raffle.winners)}` : '';
     const created = Math.floor(new Date(raffle.createdAt || Date.now()).getTime() / 1000);
-    const footer = `-# ${raffle.id} ・ <t:${created}:f>`;
+    const footer = `-# ${[role, raffle.id, `<t:${created}:f>`].filter(Boolean).join(' ・ ')}`;
     const participants = `**已登記**：${mentions(raffle.participants)}`;
     const summary = `**已登記**：${raffle.participants.length} 位（完整名單見附件）`;
     const addText = content => card.addTextDisplayComponents(new TextDisplayBuilder().setContent(content));
@@ -92,7 +90,7 @@ function createRafflePayload(raffle, message) {
     }
 
     // 優先保留中選名單，長文與大量登記資料改以完整文字檔提供。
-    let remaining = 4000 - (role + title + details.join('') + winners + footer).length;
+    let remaining = 4000 - (title + details.join('') + winners + footer).length;
     addText(title);
     if (description.length + summary.length <= remaining) {
         addText(description);
@@ -119,7 +117,7 @@ function createRafflePayload(raffle, message) {
     }
     addText(footer);
     return {
-        flags: MessageFlags.IsComponentsV2, components: [...components, card, ...rows],
+        flags: MessageFlags.IsComponentsV2, components: [card, ...rows],
         // Discord 編輯 V2 元件時會重新解析提及，須沿用原公告的白名單。
         allowedMentions,
         files, ...(message && { attachments: [] })

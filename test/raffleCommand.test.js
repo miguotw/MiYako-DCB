@@ -7,21 +7,23 @@ const command = require('../src/commands/admin/raffle').createCommand(config);
 const { _test } = command;
 const { createRaffleEmbed, participationRow, createRafflePayload } = require('../util/raffleViews').createRaffleViews(config);
 
-test('明確選擇所有人時面板外顯示單一 @everyone，編輯時保留提及白名單', () => {
+test('明確選擇所有人時底欄顯示單一 @everyone，編輯時保留提及白名單', () => {
     const raffle = {
         id: 'id', guildID: '123', roleID: '123', status: 'open', description: '介紹 @here @everyone',
         winnerCount: 1, entryDeadline: 1785587400, participants: []
     };
     const initial = createRafflePayload(raffle);
-    assert.equal(initial.components[0].toJSON().content, '@everyone');
     assert.deepEqual(initial.allowedMentions, { parse: ['everyone'] });
-    assert.doesNotMatch(JSON.stringify(initial.components[1]), /@here|@everyone/);
     const edit = createRafflePayload(raffle, { flags: new MessageFlagsBitField(MessageFlags.IsComponentsV2) });
-    assert.equal(edit.components[0].toJSON().content, '@everyone');
     assert.deepEqual(edit.allowedMentions, initial.allowedMentions);
-    assert.doesNotMatch(JSON.stringify(edit.components[1]), /@here|@everyone/);
+    for (const payload of [initial, edit]) {
+        const parts = payload.components[0].toJSON().components;
+        assert.match(parts.at(-1).content, /^-# @everyone ・ id ・ <t:\d+:f>$/);
+        assert.doesNotMatch(JSON.stringify(parts.slice(0, -1)), /@here|@everyone/);
+    }
     const silent = createRafflePayload({ ...raffle, roleID: null });
     assert.equal(silent.components[0].toJSON().type, ComponentType.Container);
+    assert.match(silent.components[0].toJSON().components.at(-1).content, /^-# id ・ <t:\d+:f>$/);
     assert.deepEqual(silent.allowedMentions, { parse: [] });
 });
 

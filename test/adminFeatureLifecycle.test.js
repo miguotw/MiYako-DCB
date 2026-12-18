@@ -211,9 +211,8 @@ test('抽選建立後參與按鈕可加入及取消，結果更新同一則 Disc
     const raffle = (await repository.list())[0];
     const panel = await publicChannel.messages.fetch(raffle.messageID);
     function assertGallery() {
-        const [mention, card] = panel.payload.components;
-        assert.equal(mention.toJSON().content, `<@&${raffle.roleID}>`);
-        assert.ok(!JSON.stringify(card).includes(raffle.roleID));
+        const [card] = panel.payload.components;
+        assert.ok(card.toJSON().components.at(-1).content.startsWith(`-# <@&${raffle.roleID}> ・ ${raffle.id} ・ `));
         const gallery = card.toJSON().components.find(item => item.items);
         assert.deepEqual(gallery.items.map(item => item.media.url), images.slice(0, 10));
     }
@@ -229,7 +228,7 @@ test('抽選建立後參與按鈕可加入及取消，結果更新同一則 Disc
     assertGallery();
     assert.deepEqual((await repository.get(create.guildId, raffle.id)).participants, [join.user.id]);
     assert.deepEqual(panel.payload.allowedMentions, { parse: [], roles: [raffle.roleID] });
-    const items = panel.payload.components[1].toJSON().components;
+    const items = panel.payload.components[0].toJSON().components;
     assert.match(items.at(-4).content, /^\*\*抽選人數\*\*：/);
     assert.match(items.at(-3).content, /^\*\*截止倒數\*\*：/);
     assert.equal(items.at(-2).content, `**已登記**：<@${join.user.id}>`);

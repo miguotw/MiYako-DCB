@@ -34,7 +34,7 @@ const command = {
                 .addTextDisplayComponents(
                     new TextDisplayBuilder().setContent(`### ${EMBED_EMOJI} ┃ 一言`),
                     new TextDisplayBuilder().setContent(quote),
-                    new TextDisplayBuilder().setContent(`-# ${source} | 使用 Hitokoto 語句 API`)
+                    new TextDisplayBuilder().setContent(`-# ${source} ・ 使用 Hitokoto 語句 API`)
                 );
 
             await interaction.editReply({

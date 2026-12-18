@@ -46,7 +46,8 @@ test('抽選先持久化 winners，Discord 失敗重試與重啟不會重新抽�
             assert.match(JSON.stringify(payload.components), /恭喜中選/);
             if (edits === 1) throw new Error('temporary Discord failure');
             const names = winners.map(id => `<@${id}>`).join('、');
-            const items = payload.components[1].toJSON().components;
+            const items = payload.components[0].toJSON().components;
+            assert.ok(items.at(-1).content.startsWith(`-# @everyone ・ ${raffle.id} ・ `));
             const gallery = items.find(item => item.items);
             assert.deepEqual(gallery.items.map(item => item.media.url), raffle.imageURLs);
             assert.match(items.at(-4).content, /^\*\*已登記\*\*：/);
