@@ -184,7 +184,7 @@ SIGINT 與 SIGTERM 共用一個冪等 shutdown promise，依序停止 Router、�
 - 一般媒體先下載至 cache；直播則以 `yt-dlp stdout → FFmpeg Ogg Opus → Discord voice` 即時播放。直播固定從 live edge 開始，搜尋與播放清單不會隱式加入直播。
 - `music.allowLiveStreams` 控制直播功能；直播播放本身沒有全域路數限制。來源中斷會在 `music.liveReconnectWindowSeconds` 內以 1／2／4／8／20 秒退避重新解析。
 - 直播暫停會關閉上游程序；繼續時重新解析並接回當下 live edge。
-- 每 Guild 一個準備流程、每 user 一個 pending request；解析、搜尋與下載共用 `music.maxConcurrentYtDlpProcesses` 全域上限，預設為 3。
+- 每個伺服器可同時準備的點播數由 `music.maxConcurrentPreparationsPerGuild` 控制，接受 1～10 的整數，未設定時為 2。每位使用者同時限一筆，整份播放清單算一筆。一般點播按下載完成順序入列，清單內順序與插播優先權不變。解析、搜尋與下載共用 `music.maxConcurrentYtDlpProcesses` 全域上限，預設為 3。
 - 下載完成後重新驗證操作人仍在原 Guild 與原 voice channel。
 - `music.queueTitleMaxLength` 控制管理面板的「接下來」、完整播放序列與移除選單的曲名長度。預設 20，可設定 1～97，曲名超過門檻時會加上 `...`。
 - Voice connection 必須 Ready 才播放；generation token 防止舊事件控制新曲目。

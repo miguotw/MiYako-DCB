@@ -13,14 +13,14 @@ const { createLogTools } = require('../../core/sendLog');
 const {
     extractTracks, prepareLiveTrack, downloadTrack, deleteTrackFile, cleanupOrphanedCache
 } = require('../../util/ytDlpManager');
-const { getGuildState, enqueue, summonToVoiceChannel, togglePause, skipCurrent, isCurrentPanel, restoreGuildState, removeQueuedTracks, clearQueue, beginTrackPreparation, endTrackPreparation } = require('../../util/musicPlayer');
+const { guildStates, getGuildState, enqueue, summonToVoiceChannel, togglePause, skipCurrent, isCurrentPanel, restoreGuildState, removeQueuedTracks, clearQueue, beginTrackPreparation, endTrackPreparation } = require('../../util/musicPlayer');
 const { createMusicRepository } = require('../../util/musicRepository');
 const { missingDiscordResource } = require('../../util/discordResource');
 const {
     isMusicValidationError, musicValidationError
 } = require('../../util/musicHelpers');
 
-function createCommand(config) {
+function createCommand(config, { resolveTracks = extractTracks, download = downloadTrack } = {}) {
 const { errorReply, validationReply } = createReplyTools(config);
 const { sendLog } = createLogTools(config);
 const configCommands = config.commands;
@@ -35,6 +35,7 @@ const OPTIONS = {
     allowPlaylists: MUSIC_CONFIG.allowPlaylists === true,
     maxPlaylistTracks: Math.min(Math.max(Number(MUSIC_CONFIG.maxPlaylistTracks) || 25, 1), 100),
     allowLiveStreams: MUSIC_CONFIG.allowLiveStreams !== false,
+    maxConcurrentPreparationsPerGuild: MUSIC_CONFIG.maxConcurrentPreparationsPerGuild ?? 2,
     maxConcurrentYtDlpProcesses: Math.min(Math.max(Number(MUSIC_CONFIG.maxConcurrentYtDlpProcesses) || 3, 1), 10),
     liveReconnectWindowSeconds: Math.min(Math.max(Number(MUSIC_CONFIG.liveReconnectWindowSeconds) || 120, 10), 600),
     panelUpdateSeconds: Number(MUSIC_CONFIG.panelUpdateSeconds) || 10,
@@ -367,6 +368,7 @@ const command = {
             // 點播／插播包含搜尋、下載進度與結果，僅讓操作使用者看見；
             // 暫停、跳過與序列等其他 handler 仍維持公開回覆。
             await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+            let progressEdits = Promise.resolve();
             const downloadedTracks = [];
             const enqueuedTracks = new Set();
             let state = null;
@@ -376,7 +378,9 @@ const command = {
                 state = getState(interaction.guildId, interaction.client, context);
                 const voiceChannel = requireGuildVoice(interaction, state);
                 if (pendingUsers.has(interaction.user.id)) throw musicValidationError('你已有一個尚未完成的音樂點播。');
-                if (state.preparingTracks > 0) throw musicValidationError('此伺服器已有一個音樂準備流程，請稍後再試。');
+                if (state.preparingTracks >= OPTIONS.maxConcurrentPreparationsPerGuild) {
+                    throw musicValidationError(`此伺服器正在處理 ${state.preparingTracks} 筆點播，已達上限，請稍後再試。`);
+                }
                 pendingUsers.add(interaction.user.id);
                 userPendingAcquired = true;
                 beginTrackPreparation(state);
@@ -385,18 +389,17 @@ const command = {
                 const query = interaction.fields.getTextInputValue('query');
                 await interaction.editReply(createDownloadPayload(null, 0, 1, 0));
                 const requestOptions = playbackOptions(context);
-                const metadataTracks = await extractTracks(query, interaction.user.id, requestOptions);
+                const metadataTracks = await resolveTracks(query, interaction.user.id, requestOptions);
                 if (state.queue.length + metadataTracks.length > OPTIONS.maxQueueTracks) {
                     throw musicValidationError(`播放序列最多只能有 ${OPTIONS.maxQueueTracks} 首歌曲。`);
                 }
                 let lastProgressUpdate = 0;
-                let progressEdits = Promise.resolve();
                 for (let index = 0; index < metadataTracks.length; index++) {
                     const metadata = metadataTracks[index];
                     await interaction.editReply({ ...createDownloadPayload(metadata, index + 1, metadataTracks.length, 0), attachments: [] });
                     const downloaded = metadata.playbackType === 'live'
                         ? prepareLiveTrack(metadata)
-                        : await downloadTrack(metadata, requestOptions, percent => {
+                        : await download(metadata, requestOptions, percent => {
                             const now = Date.now();
                             if (percent < 100 && now - lastProgressUpdate < 1000) return;
                             lastProgressUpdate = now;
@@ -406,13 +409,14 @@ const command = {
                             })).catch(() => {});
                         });
                     downloadedTracks.push(downloaded);
-                    await progressEdits;
-                    await interaction.editReply({ ...createDownloadPayload(metadata, index + 1, metadataTracks.length, 100), attachments: [] });
+                    progressEdits = progressEdits.then(() => interaction.editReply({
+                        ...createDownloadPayload(metadata, index + 1, metadataTracks.length, 100), attachments: []
+                    })).catch(() => {});
+                    if (index < metadataTracks.length - 1) await progressEdits;
                 }
-                const refreshedMember = await interaction.guild.members.fetch(interaction.user.id).catch(() => null);
-                if (refreshedMember?.voice?.channelId !== voiceChannel.id) {
-                    throw musicValidationError('下載完成前你已離開原本的語音頻道，已取消點播。');
-                }
+                // 最後一首就緒即按完成順序登記入列，不讓進度回覆或成員查詢改變順序。
+                endTrackPreparation(state);
+                preparationStarted = false;
                 let firstPosition = null;
                 let insertAhead;
                 await withGuildLock(interaction.guildId, async () => {
@@ -421,7 +425,11 @@ const command = {
                     }
                     const latestMember = await interaction.guild.members.fetch(interaction.user.id).catch(() => null);
                     if (latestMember?.voice?.channelId !== voiceChannel.id) {
-                        throw musicValidationError('你已離開原本的語音頻道，已取消點播。');
+                        throw musicValidationError('下載完成前你已離開原本的語音頻道，已取消點播。');
+                    }
+                    context.signal?.throwIfAborted();
+                    if (guildStates.get(interaction.guildId) !== state || (state.voiceChannelID && state.voiceChannelID !== voiceChannel.id)) {
+                        throw musicValidationError('語音頻道已變更，請重新點播。');
                     }
                     insertAhead = insertNext && Boolean(state.current);
                     const enqueueOrder = insertAhead ? [...downloadedTracks].reverse() : downloadedTracks;
@@ -431,6 +439,7 @@ const command = {
                         enqueuedTracks.add(track);
                     }
                 });
+                await progressEdits;
                 const first = downloadedTracks[0];
                 sendLog(interaction.client, `🎵 ${interaction.user.tag} ${insertNext ? '插播' : '點播'}：${first.title}${downloadedTracks.length > 1 ? ` 等 ${downloadedTracks.length} 首` : ''}`, 'INFO');
                 const singleTrack = downloadedTracks.length === 1;
@@ -444,6 +453,11 @@ const command = {
                 });
             } catch (error) {
                 for (const track of downloadedTracks) if (!enqueuedTracks.has(track)) deleteTrackFile(track);
+                if (preparationStarted) {
+                    endTrackPreparation(state);
+                    preparationStarted = false;
+                }
+                await progressEdits;
                 await replyError(interaction, error);
             } finally {
                 if (preparationStarted) endTrackPreparation(state);

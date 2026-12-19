@@ -136,6 +136,7 @@ test('17 個指令開關缺省為啟用，並接受顯式停用', () => {
     const defaults = createValidConfigDocuments();
     for (const section of COMMAND_CONFIG_SECTIONS) delete defaults['configCommands.yml'][section].enable;
     delete defaults['configCommands.yml'].globalAnnouncement;
+    delete defaults['configCommands.yml'].music.maxConcurrentPreparationsPerGuild;
     delete defaults['configCommands.yml'].music.maxConcurrentYtDlpProcesses;
     delete defaults['configCommands.yml'].music.queueTitleMaxLength;
     delete defaults['configCommands.yml'].gameCheckIn.resultEmojis;
@@ -151,6 +152,7 @@ test('17 個指令開關缺省為啟用，並接受顯式停用', () => {
         for (const section of COMMAND_CONFIG_SECTIONS) assert.equal(config.commands[section].enable, true, section);
         assert.equal(config.commands.globalAnnouncement.emoji, '📢');
         assert.equal(config.commands.music.maxConcurrentYtDlpProcesses, 3);
+        assert.equal(config.commands.music.maxConcurrentPreparationsPerGuild, 2);
         assert.equal(config.commands.music.queueTitleMaxLength, 20);
         assert.deepEqual(config.commands.gameCheckIn.resultEmojis, {
             success: '🟢', already: '🟡', skipped: '🟠', error: '🔴'
@@ -357,6 +359,9 @@ test('固定數值範圍與 Discord 欄位限制會被驗證', () => {
         ['configCommands.yml', document => { document.gameCheckIn.resultEmojis.error = ''; }],
         ['configCommands.yml', document => { document.gameCheckIn.toggleEmojis.enabled = ''; }],
         ['configCommands.yml', document => { document.music.ytDlpUpdateHours = 721; }],
+        ...[0, 11, 1.5, '2'].map(value => ['configCommands.yml', document => {
+            document.music.maxConcurrentPreparationsPerGuild = value;
+        }]),
         ['configCommands.yml', document => { document.music.maxConcurrentYtDlpProcesses = 11; }],
         ['configCommands.yml', document => { document.music.liveReconnectWindowSeconds = 9; }],
         ['configCommands.yml', document => { document.music.maxDurationMinutes = 1441; }],
@@ -381,6 +386,16 @@ test('固定數值範圍與 Discord 欄位限制會被驗證', () => {
         } finally {
             removeConfigFixture(fixture.directory);
         }
+    }
+});
+
+test('音樂點播並行上下限皆可套用', () => {
+    for (const value of [1, 10]) {
+        const documents = createValidConfigDocuments();
+        documents['configCommands.yml'].music.maxConcurrentPreparationsPerGuild = value;
+        const fixture = useFixture({ documents });
+        try { assert.equal(loadConfig().commands.music.maxConcurrentPreparationsPerGuild, value); }
+        finally { removeConfigFixture(fixture.directory); }
     }
 });
 
