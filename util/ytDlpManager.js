@@ -22,6 +22,7 @@ let fallbackManager = null;
 let activeYtDlpProcesses = 0;
 const ytDlpWaiters = [];
 const protectedCachePaths = new Set();
+const activeDownloads = new Set();
 const DEFAULT_MAX_YTDLP_PROCESSES = 3;
 const MAX_BILIBILI_REDIRECTS = 3;
 
@@ -537,9 +538,15 @@ function cacheFiles() {
         .filter(entry => entry.isFile())
         .map(entry => {
             const filePath = path.join(CACHE_DIRECTORY, entry.name);
-            const stat = fs.statSync(filePath);
+            const stat = fs.statSync(filePath, { throwIfNoEntry: false });
+            if (!stat) return null;
             return { path: filePath, size: stat.size, mtimeMs: stat.mtimeMs };
-        });
+        }).filter(Boolean);
+}
+
+// yt-dlp 在回報最終路徑前會建立及改名暫存檔，其他下載不得回收同一 UUID 的檔案。
+function protectedFile(filePath) {
+    return protectedCachePaths.has(filePath) || activeDownloads.has(path.basename(filePath).split('.')[0]);
 }
 
 function setProtectedCachePaths(paths = []) {
@@ -554,7 +561,7 @@ function setProtectedCachePaths(paths = []) {
 function cleanupOrphanedCache(referencedPaths = []) {
     setProtectedCachePaths(referencedPaths);
     for (const file of cacheFiles()) {
-        if (!protectedCachePaths.has(file.path)) fs.rmSync(file.path, { force: true });
+        if (!protectedFile(file.path)) fs.rmSync(file.path, { force: true });
     }
 }
 
@@ -564,7 +571,7 @@ function ensureCacheCapacity(options = {}, requiredBytes = 0) {
     let used = files.reduce((sum, item) => sum + item.size, 0);
     for (const file of files.sort((a, b) => a.mtimeMs - b.mtimeMs)) {
         if (used + requiredBytes <= maximum) break;
-        if (protectedCachePaths.has(file.path)) continue;
+        if (protectedFile(file.path)) continue;
         fs.rmSync(file.path, { force: true });
         used -= file.size;
     }
@@ -582,7 +589,9 @@ async function downloadTrack(track, options = {}, onProgress = null, retried = f
     ensureCacheDirectory();
     const maximumFileBytes = Math.max(Number(options.maxFileSizeBytes) || 256 * 1024 ** 2, 1);
     ensureCacheCapacity(options, maximumFileBytes);
-    const outputTemplate = path.join(CACHE_DIRECTORY, `${crypto.randomUUID()}.%(ext)s`);
+    const downloadID = crypto.randomUUID();
+    const outputTemplate = path.join(CACHE_DIRECTORY, `${downloadID}.%(ext)s`);
+    activeDownloads.add(downloadID);
     try {
         const result = await runYtDlp(binaryPath, createYtDlpArgs([
             '--no-playlist', '--no-warnings', '--newline', '--progress', '--socket-timeout', '15',
@@ -608,13 +617,18 @@ async function downloadTrack(track, options = {}, onProgress = null, retried = f
         return { ...track, localPath, queueID: crypto.randomUUID() };
     } catch (error) {
         for (const file of fs.readdirSync(CACHE_DIRECTORY)) {
-            if (file.startsWith(path.basename(outputTemplate).split('.')[0])) fs.rmSync(path.join(CACHE_DIRECTORY, file), { force: true });
+            if (!file.startsWith(`${downloadID}.`)) continue;
+            const failedPath = path.join(CACHE_DIRECTORY, file);
+            protectedCachePaths.delete(failedPath);
+            fs.rmSync(failedPath, { force: true });
         }
         if (!retried && isExtractorFailure(error)) {
             await ensureYtDlp(options, true);
             return downloadTrack(track, options, onProgress, true);
         }
         throw normalizeMediaError(error, track.provider);
+    } finally {
+        activeDownloads.delete(downloadID);
     }
 }
 

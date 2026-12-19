@@ -225,6 +225,9 @@ music:
   # 單次直播中斷最多重連秒數；直播播放本身沒有全域路數限制。
   liveReconnectWindowSeconds: 120
 
+  # 每個伺服器可同時準備的點播數（1～10），整份播放清單占一筆。
+  maxConcurrentPreparationsPerGuild: 2
+
   # 全部伺服器合計最多同時執行的 yt-dlp 解析／搜尋／下載工作數。
   maxConcurrentYtDlpProcesses: 3
 

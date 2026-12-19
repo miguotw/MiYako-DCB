@@ -510,6 +510,81 @@ test('召喚等待 Ready、同頻道冪等，空閒可搬移但播放工作中�
     state.starting = false;
 });
 
+test('多人點播依完成順序入列，限制每人及每伺服器名額並保留清單與插播順序', async t => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'miyako-parallel-music-'));
+    const store = createStoreRegistry({ dataRoot: path.join(root, 'data') });
+    const context = { store };
+    const guild = { id: 'parallel', voiceStates: { cache: new Collection() } };
+    const voice = { id: 'voice', guild };
+    const state = getGuildState(guild.id);
+    state.current = temporaryTrack(root, 'playing');
+    state.voiceChannelID = voice.id;
+    state.voiceChannel = voice;
+    state.connection = { state: { status: 'ready' }, destroy() {} };
+    const gates = new Map();
+    const entered = [];
+    const command = createCommand(loadConfig(), {
+        async resolveTracks(query, user) {
+            entered.push(query);
+            if (query === 'failure') throw new Error('解析失敗');
+            return query.split(',').map(title => ({
+                title, requestedBy: user, duration: 120, url: `https://youtu.be/${title}`, provider: 'youtube'
+            }));
+        },
+        async download(track) {
+            if (gates.has(track.title)) await gates.get(track.title).promise;
+            return { ...track, queueID: track.title };
+        }
+    });
+    t.after(async () => {
+        cleanupState(state, true);
+        await command._test.snapshotWriter(context).flushAll();
+        fs.rmSync(root, { recursive: true, force: true });
+    });
+    async function request(user, query, next = false, channel = voice.id) {
+        const { interaction, calls } = interactionFixture(voice);
+        interaction.guildId = interaction.guild.id = guild.id;
+        interaction.guild.members.fetch = async () => ({ voice: { channelId: channel } });
+        interaction.user.id = user;
+        interaction.fields.getTextInputValue = () => query;
+        interaction.customId = next ? 'music_request_modal:next' : 'music_request_modal';
+        await command.modalSubmitHandlers.music_request_modal(interaction, context);
+        return cardText(calls.at(-1)[1]);
+    }
+    gates.set('slow', Promise.withResolvers());
+    gates.set('fast', Promise.withResolvers());
+    const slow = request('a', 'slow,second');
+    const fast = request('b', 'fast');
+    await waitFor(() => entered.length === 2);
+    assert.equal(state.preparingTracks, 2);
+    assert.match(await request('a', 'repeat'), /你已有/);
+    assert.match(await request('c', 'full'), /2 筆點播/);
+    assert.deepEqual(entered, ['slow,second', 'fast']);
+    gates.get('fast').resolve();
+    assert.match(await fast, /點播成功/);
+    assert.equal(state.preparingTracks, 1);
+    assert.deepEqual(state.queue.map(track => track.title), ['fast']);
+    assert.match(await request('c', 'failure'), /解析失敗/);
+    assert.equal(state.preparingTracks, 1);
+    assert.match(await request('c', 'left', false, 'other'), /已離開/);
+    assert.equal(state.preparingTracks, 1);
+    assert.match(await request('c', 'first,next', true), /插播成功/);
+    gates.get('slow').resolve();
+    assert.match(await slow, /點播成功/);
+    assert.deepEqual(state.queue.map(track => track.title), ['first', 'next', 'fast', 'slow', 'second']);
+    assert.equal(state.preparingTracks, 0);
+    const config = structuredClone(loadConfig());
+    config.commands.music.maxConcurrentPreparationsPerGuild = 1;
+    const limited = createCommand(config, { resolveTracks: assert.fail });
+    beginTrackPreparation(state);
+    const { interaction, calls } = interactionFixture(voice);
+    interaction.guildId = guild.id;
+    await limited.modalSubmitHandlers.music_request_modal(interaction, context);
+    assert.match(cardText(calls.at(-1)[1]), /1 筆點播/);
+    assert.equal(state.preparingTracks, 1);
+    endTrackPreparation(state);
+});
+
 test('Bilibili 音樂下載使用 fake process，下載後離開原語音會拒絕加入序列', async t => {
     const bilibiliUrl = 'https://www.bilibili.com/video/BV1xx411c7mD?p=2';
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'miyako-music-download-'));
@@ -549,6 +624,9 @@ test('Bilibili 音樂下載使用 fake process，下載後離開原語音會拒�
                 assert.equal(args.at(-1), bilibiliUrl);
                 const localPath = args[outputIndex + 1].replace('%(ext)s', 'webm');
                 fs.writeFileSync(localPath, Buffer.alloc(64));
+                // 模擬同時另一筆下載觸發容量檢查，此時第一筆尚未回報最終路徑。
+                assert.throws(() => ensureCacheCapacity({ maxCacheSizeBytes: 1 }), /快取空間/);
+                assert.equal(fs.existsSync(localPath), true);
                 options.onStderr?.('[download] 50.0%\n[download] 100.0%');
                 return { code: 0, stderr: '', stdout: `${localPath}\n` };
             }
