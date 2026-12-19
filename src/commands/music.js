@@ -148,8 +148,12 @@ function createHooks(client, context) {
     return hooks;
 }
 
+function playbackOptions({ signal, http, processManager }) {
+    return { ...OPTIONS, signal, http, processManager };
+}
+
 function getState(guildID, client, context) {
-    return getGuildState(guildID, { ...OPTIONS, signal: context.signal }, createHooks(client, context));
+    return getGuildState(guildID, playbackOptions(context), createHooks(client, context));
 }
 
 /** Bot ready 後逐一恢復落盤序列；單一 guild 失敗不影響其他 guild。 */
@@ -171,7 +175,7 @@ async function restorePersistedPlayback(client, context) {
                 }) : null;
             if (!voiceChannel || !panelChannel) throw new Error('找不到先前的語音或文字頻道。');
             await restoreGuildState(snapshot, voiceChannel, panelChannel, panelMessage,
-                { ...OPTIONS, signal: context.signal }, createHooks(client, context));
+                playbackOptions(context), createHooks(client, context));
             sendLog(client, `🎵 已恢復伺服器 ${snapshot.guildID} 的音樂播放。`);
         } catch (error) {
             sendLog(client, `${ERROR_EMOJI} 無法恢復伺服器 ${snapshot.guildID} 的音樂播放。`, 'WARN', error);
@@ -380,7 +384,7 @@ const command = {
                 const insertNext = interaction.customId.endsWith(':next');
                 const query = interaction.fields.getTextInputValue('query');
                 await interaction.editReply(createDownloadPayload(null, 0, 1, 0));
-                const requestOptions = { ...OPTIONS, signal: context.signal, http: context.http };
+                const requestOptions = playbackOptions(context);
                 const metadataTracks = await extractTracks(query, interaction.user.id, requestOptions);
                 if (state.queue.length + metadataTracks.length > OPTIONS.maxQueueTracks) {
                     throw musicValidationError(`播放序列最多只能有 ${OPTIONS.maxQueueTracks} 首歌曲。`);

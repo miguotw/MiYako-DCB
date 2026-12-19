@@ -788,6 +788,7 @@ async function shutdownAllPlayers() {
         state.voiceChannel = null;
         state.resource = null;
     }
+    guildStates.clear();
     if (errors.length) throw new AggregateError(errors, '音樂播放器關閉時發生錯誤。');
 }
 function isCurrentPanel(state, messageID) { return Boolean(state.panelMessage?.id && state.panelMessage.id === messageID); }

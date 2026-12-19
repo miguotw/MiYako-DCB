@@ -147,9 +147,9 @@ function getImportResultID(importResult, trackingNumber) {
     return importResult[trackingNumber] || Object.values(importResult)[0];
 }
 
-async function resolveCarrier(trackingNumber) {
-    const carriers = await getAvailableCarriers();
-    const carrierIDs = await detectCarrier([trackingNumber]);
+async function resolveCarrier(trackingNumber, http) {
+    const carriers = await getAvailableCarriers(http);
+    const carrierIDs = await detectCarrier([trackingNumber], http);
 
     if (!carrierIDs.length) {
         const error = new Error('無法自動識別物流商，請重新檢查物流單號或稍後再次嘗試。');
@@ -182,11 +182,11 @@ async function importAndStorePackage(interaction, pending, extraFields, context)
     let userPackageID = null;
     let committed = false;
     try {
-        const importResult = await importPackage(pending.carrier.id, pending.trackingNumber, pending.note, extraFields);
+        const importResult = await importPackage(pending.carrier.id, pending.trackingNumber, pending.note, extraFields, context.http);
         userPackageID = getImportResultID(importResult, pending.trackingNumber);
         if (!userPackageID) throw new Error('Track.TW 未回傳 user_package_id。');
 
-        const packageData = await trackingPackage(userPackageID);
+        const packageData = await trackingPackage(userPackageID, context);
         const record = createPackageRecord({
             interaction,
             carrier: pending.carrier,
@@ -209,7 +209,7 @@ async function importAndStorePackage(interaction, pending, extraFields, context)
         if (!committed) {
             await repository.releaseReservation(interaction.user.id, reservation.id).catch(() => {});
             // 遠端匯入已成功但本機 commit 失敗時，盡力移除 Track.TW 的孤兒資料。
-            if (userPackageID) await changePackageState(userPackageID, 'delete').catch(() => {});
+            if (userPackageID) await changePackageState(userPackageID, 'delete', context.http).catch(() => {});
         }
         throw error;
     }
@@ -268,7 +268,7 @@ async function handleAddModalSubmit(interaction, context) {
     const trackingNumber = interaction.fields.getTextInputValue('trackingNumber').trim();
 
     try {
-        const { carrier, carrierIDs, carriers } = await resolveCarrier(trackingNumber);
+        const { carrier, carrierIDs, carriers } = await resolveCarrier(trackingNumber, context.http);
         const pending = { trackingNumber, note, carrier, detached };
 
         if (!carrier && carrierIDs?.length > 1) {
@@ -350,7 +350,7 @@ async function showDeleteConfirmation(interaction, context, customId = null) {
 }
 
 async function updateActiveRecord(context, record) {
-    const packageData = await trackingPackage(record.userPackageID);
+    const packageData = await trackingPackage(record.userPackageID, context);
     const signature = createHistorySignature(packageData);
     const updates = {
         lastHistorySignature: signature,
@@ -440,7 +440,7 @@ async function handleArchiveSelected(interaction, context) {
     await deferMessageUpdate(interaction);
 
     try {
-        await changePackageState(record.userPackageID, 'archive');
+        await changePackageState(record.userPackageID, 'archive', context.http);
         const updatedRecord = await getRepository(context).updatePackage(record.userID, record.userPackageID, { status: 'archived' }) || record;
         await editPackageDetails(interaction, updatedRecord, createArchivedActionsRows(updatedRecord));
         sendLog(interaction.client, `📦 ${interaction.user.tag} 封存了物流追蹤：${record.trackingNumber}`, 'INFO', null, {
@@ -460,7 +460,7 @@ async function handleDeleteSelected(interaction, context) {
     await deferPrivatePackageReply(interaction);
 
     try {
-        await changePackageState(record.userPackageID, 'delete');
+        await changePackageState(record.userPackageID, 'delete', context.http);
         await getRepository(context).deletePackage(record.userID, record.userPackageID);
         const updatedRecord = { ...record, status: 'deleted' };
         await editPackageDetails(interaction, updatedRecord, [], null);
@@ -482,7 +482,7 @@ async function handleWakeSelected(interaction, context) {
     let remoteWoke = false;
     try {
         reservation = await getRepository(context).reserveWake(record.userID, record.userPackageID);
-        await changePackageState(record.userPackageID, 'inbox');
+        await changePackageState(record.userPackageID, 'inbox', context.http);
         remoteWoke = true;
         const updatedRecord = await getRepository(context).commitWake(
             record.userID, record.userPackageID, reservation.id
@@ -492,7 +492,7 @@ async function handleWakeSelected(interaction, context) {
     } catch (error) {
         if (reservation && !committed) {
             await getRepository(context).releaseReservation(record.userID, reservation.id).catch(() => {});
-            if (remoteWoke) await changePackageState(record.userPackageID, 'archive').catch(() => {});
+            if (remoteWoke) await changePackageState(record.userPackageID, 'archive', context.http).catch(() => {});
         }
         if (error.isValidationError) return replyPackageValidation(interaction, error.message);
         return replyPackageError(interaction, error, '喚醒物流包裹');

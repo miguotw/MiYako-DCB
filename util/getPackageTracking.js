@@ -60,19 +60,19 @@ function createTrackTwRequestConfig() {
     return { headers: { Authorization: `Bearer ${getTrackTwToken()}` } };
 }
 
-async function getAvailableCarriers() {
-    const response = await http.get(`${API_BASE_URL}/carrier/available`, createTrackTwRequestConfig());
+async function getAvailableCarriers(httpClient = http) {
+    const response = await httpClient.get(`${API_BASE_URL}/carrier/available`, createTrackTwRequestConfig());
     return response.data || [];
 }
 
-async function detectCarrier(trackingNumbers) {
-    const response = await http.post(`${API_BASE_URL}/carrier/detect`, {
+async function detectCarrier(trackingNumbers, httpClient = http) {
+    const response = await httpClient.post(`${API_BASE_URL}/carrier/detect`, {
         tracking_numbers: trackingNumbers
     }, createTrackTwRequestConfig());
     return response.data.carriers || [];
 }
 
-async function importPackage(carrierID, trackingNumber, note = '', extraFields = null) {
+async function importPackage(carrierID, trackingNumber, note = '', extraFields = null, httpClient = http) {
     const trackingValue = note ? `${trackingNumber},${note.replace(/,/g, '，')}` : trackingNumber;
     const body = {
         carrier_id: carrierID,
@@ -86,20 +86,20 @@ async function importPackage(carrierID, trackingNumber, note = '', extraFields =
         };
     }
 
-    const response = await http.post(`${API_BASE_URL}/package/import`, body, createTrackTwRequestConfig());
+    const response = await httpClient.post(`${API_BASE_URL}/package/import`, body, createTrackTwRequestConfig());
     return response.data;
 }
 
-async function trackingPackage(userPackageID, { signal } = {}) {
-    const response = await http.get(`${API_BASE_URL}/package/tracking/${encodeURIComponent(userPackageID)}`, {
+async function trackingPackage(userPackageID, { signal, http: httpClient = http } = {}) {
+    const response = await httpClient.get(`${API_BASE_URL}/package/tracking/${encodeURIComponent(userPackageID)}`, {
         ...createTrackTwRequestConfig(),
         signal
     });
     return response.data;
 }
 
-async function changePackageState(userPackageID, state) {
-    const response = await http.patch(
+async function changePackageState(userPackageID, state, httpClient = http) {
+    const response = await httpClient.patch(
         `${API_BASE_URL}/package/state/${encodeURIComponent(userPackageID)}/${encodeURIComponent(state)}`,
         undefined,
         createTrackTwRequestConfig()

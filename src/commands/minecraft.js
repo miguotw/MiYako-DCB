@@ -52,7 +52,7 @@ const command = {
                             .setDescription('手動輸入伺服器 IP 位址')
                             .setRequired(false))),
 
-    async execute(interaction, _context) {
+    async execute(interaction, context = {}) {
         const subcommand = interaction.options.getSubcommand();
 
         //啟用延遲回覆
@@ -118,7 +118,7 @@ const command = {
                 // 發送執行指令的摘要到 sendLog
                 sendLog(interaction.client, `💾 ${interaction.user.tag} 執行了指令：/麥塊 伺服器狀態資訊`, 'INFO');
                 
-                const serverStatus = await getServerStatus(serverIP);
+                const serverStatus = await getServerStatus(serverIP, context.http);
                 const { ServerStatusMOTD, ServerStatusPlayersOnline, ServerStatusOnline, ServerStatusVersionName, ServerStatusVersionProtocol, ServerStatusHostname, ServerStatusIP, ServerStatusPlayersList, ServerStatusDiagnostic } = serverStatus;
                 ServerStatusIcon = serverStatus.ServerStatusIcon;
 

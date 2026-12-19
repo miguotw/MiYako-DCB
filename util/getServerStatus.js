@@ -36,12 +36,12 @@ function sanitizeApiResponse(data) {
 }
 
 /** 查詢 Minecraft 伺服器狀態；第三方 GET 套用共用 timeout／retry policy。 */
-const getServerStatus = async (serverIP) => {
+const getServerStatus = async (serverIP, httpClient = http) => {
     const normalizedServerIP = normalizeServerAddress(serverIP);
     const requestURL = `https://api.mcsrvstat.us/2/${encodeURIComponent(normalizedServerIP)}`;
 
     try {
-        const response = await http.get(requestURL);
+        const response = await httpClient.get(requestURL);
         const data = response.data;
 
         // 處理玩家列表
