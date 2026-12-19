@@ -5,6 +5,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
+const { muteConsole } = require('./helpers/muteConsole');
+const { createPanelReplies } = require('./helpers/interactionReplies');
 const { ComponentType, MessageFlags, MessageFlagsBitField } = require('discord.js');
 const { loadConfig } = require('../core/config');
 const { createHttpClient, setDefaultHttpClient } = require('../core/http');
@@ -21,16 +23,10 @@ function createInteraction(flags = MessageFlags.IsComponentsV2) {
         user: { id: 'package-owner', tag: 'owner#0001' },
         guildId: 'package-guild', channelId: 'package-channel',
         message: { id: 'package-panel', flags: new MessageFlagsBitField(flags) },
-        customId: '', values: [], deferred: false, replied: false, calls,
+        customId: '', values: [], ...createPanelReplies(calls),
         fields: { getTextInputValue: id => fields[id] ?? '' },
         setFields(values) { Object.assign(fields, values); },
-        async reply(payload) { this.replied = true; calls.push(['reply', payload]); return payload; },
-        async deferReply(payload) { this.deferred = true; calls.push(['deferReply', payload]); },
-        async deferUpdate() { this.deferred = true; calls.push(['deferUpdate']); },
-        async editReply(payload) { calls.push(['editReply', payload]); return payload; },
-        async followUp(payload) { calls.push(['followUp', payload]); return payload; },
-        async update(payload) { calls.push(['update', payload]); return payload; },
-        async showModal(payload) { calls.push(['showModal', payload]); return payload; }
+        async deferUpdate() { this.deferred = true; calls.push(['deferUpdate']); }
     };
 }
 
@@ -58,14 +54,10 @@ function packageData(status = '運送中') {
     };
 }
 
-test.before(() => {
-    test.mock.method(console, 'log', () => {});
-    test.mock.method(console, 'error', () => {});
-});
+muteConsole();
 
 test.after(() => {
     setDefaultHttpClient(createHttpClient({ transport: async () => { throw new Error('測試結束後禁止 HTTP'); } }));
-    test.mock.restoreAll();
 });
 
 test('物流多步互動從新增到刪除皆以 owner ID 與 package ID 直接定位', async t => {

@@ -5,6 +5,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
+const { muteConsole } = require('./helpers/muteConsole');
+const { createInteractionReplies } = require('./helpers/interactionReplies');
 const { Collection, MessageFlags, MessageFlagsBitField, PermissionFlagsBits } = require('discord.js');
 const { loadConfig } = require('../core/config');
 const { createStoreRegistry } = require('../core/storeRegistry');
@@ -63,7 +65,7 @@ function createInteraction({ values = {}, channel, publicChannel, sourceMessage,
         client, guild, guildId: guild.id, channelId: channel.id, channel, user,
         memberPermissions: { has: permission => permission === PermissionFlagsBits.Administrator },
         message: { edit: async payload => { calls.push(['message.edit', payload]); return payload; } },
-        customId: '', deferred: false, replied: false, calls,
+        customId: '', ...createInteractionReplies(calls),
         options: {
             getString: name => values[name] ?? null,
             getChannel: name => name === '選擇頻道' ? publicChannel : values[name] ?? null,
@@ -74,21 +76,11 @@ function createInteraction({ values = {}, channel, publicChannel, sourceMessage,
         fields: { getTextInputValue: id => fields[id] ?? '' },
         setFields(next) { Object.assign(fields, next); },
         inGuild: () => true,
-        async deferReply(payload) { this.deferred = true; calls.push(['deferReply', payload]); },
-        async reply(payload) { this.replied = true; calls.push(['reply', payload]); return payload; },
-        async editReply(payload) { this.replied = true; calls.push(['editReply', payload]); return payload; },
-        async followUp(payload) { calls.push(['followUp', payload]); return payload; },
-        async showModal(payload) { calls.push(['showModal', payload]); return payload; },
         sourceMessage
     };
 }
 
-test.before(() => {
-    test.mock.method(console, 'log', () => {});
-    test.mock.method(console, 'error', () => {});
-});
-
-test.after(() => test.mock.restoreAll());
+muteConsole();
 
 test('資料收集建立、白名單提交、管理面板同步與人工刪除', async t => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'miyako-data-command-'));

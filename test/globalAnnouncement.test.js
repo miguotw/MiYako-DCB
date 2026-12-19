@@ -2,6 +2,7 @@
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const { muteConsole } = require('./helpers/muteConsole');
 const { ChannelType, Collection, ComponentType, MessageFlags, PermissionFlagsBits } = require('discord.js');
 const { loadConfig } = require('../core/config');
 const { createCommand } = require('../src/commands/globalAnnouncement');
@@ -116,12 +117,7 @@ function confirmationId(interaction, action = 'confirm') {
     return row.components.find(component => component.custom_id.includes(action)).custom_id;
 }
 
-test.before(() => {
-    test.mock.method(console, 'log', () => {});
-    test.mock.method(console, 'error', () => {});
-});
-
-test.after(() => test.mock.restoreAll());
+muteConsole();
 
 test('全域消息預覽包含主要內文、Bot 頭像、來源圖片、說明與安裝按鈕', async () => {
     const config = testConfig();

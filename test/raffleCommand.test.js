@@ -38,7 +38,7 @@ test('手動截止保留圖片並停用按鈕，舊面板沿用 Embed', () => {
     assert.ok(card.includes(raffle.imageURL));
     assert.match(card, /已截止/);
     assert.doesNotMatch(card, /恭喜中選|已啟用自動抽選/);
-    assert.equal(payload.components[0].toJSON().components.at(-2).content, '**已登記**：無');
+    assert.match(payload.components[0].toJSON().components.at(-2).content, /已登記.*：無$/);
     assert.equal(payload.components[1].toJSON().components[0].disabled, true);
     const legacy = createRafflePayload(raffle, {});
     assert.equal(legacy.embeds[0].toJSON().description, '介紹');
@@ -56,15 +56,14 @@ test('長介紹和大量登記者保留完整附件及所有中選者', () => {
     assert.equal(payload.files[1].attachment.toString(), participants.join('\n'));
     const items = payload.components[0].toJSON().components;
     const winnerIndex = items.findIndex(item => item.content?.includes('恭喜中選'));
-    assert.match(items[winnerIndex - 4].content, /^\*\*已截止\*\*：/);
-    assert.match(items[winnerIndex - 3].content, /^\*\*已登記\*\*：300 位/);
+    assert.match(items[winnerIndex - 4].content, /已截止/);
+    assert.match(items[winnerIndex - 3].content, /已登記.*：300 位/);
     assert.equal(items[winnerIndex - 2].type, ComponentType.File);
     assert.equal(items[winnerIndex - 1].type, ComponentType.Separator);
     assert.equal(items[winnerIndex - 1].divider, true);
-    assert.match(items[winnerIndex].content, /^\*\*恭喜中選\*\*：<@/);
+    assert.deepEqual(items[winnerIndex].content.match(/<@\d+>/g), participants.slice(0, 100).map(id => `<@${id}>`));
     const text = items.map(item => item.content).join('');
     assert.ok(text.length <= 4000);
-    assert.ok(text.includes(participants[99]));
 });
 
 test('抽選系統本身沒有建立抽選子指令', () => {

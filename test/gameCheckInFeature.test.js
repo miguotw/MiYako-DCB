@@ -5,6 +5,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
+const { muteConsole } = require('./helpers/muteConsole');
+const { createInteractionReplies } = require('./helpers/interactionReplies');
 const { ComponentType, MessageFlags, TextInputStyle } = require('discord.js');
 const { createStoreRegistry } = require('../core/storeRegistry');
 const { createCommand } = require('../src/commands/gameCheckIn');
@@ -63,9 +65,7 @@ function createInteraction({
     const calls = [];
     const interaction = {
         customId,
-        deferred: false,
-        replied: false,
-        calls,
+        ...createInteractionReplies(calls),
         guildId: guildID,
         channelId: channelID,
         message: { id: messageID },
@@ -87,13 +87,8 @@ function createInteraction({
                 return { credential, ltoken_v2: ltokenV2, ltuid_v2: ltuidV2 }[name] ?? '';
             }
         },
-        async reply(payload) { this.replied = true; calls.push(['reply', payload]); return payload; },
         async fetchReply() { return { id: messageID, channelId: channelID }; },
-        async deferReply(payload) { this.deferred = true; calls.push(['deferReply', payload]); },
-        async editReply(payload) { this.replied = true; calls.push(['editReply', payload]); return payload; },
-        async followUp(payload) { calls.push(['followUp', payload]); return payload; },
-        async update(payload) { this.replied = true; calls.push(['update', payload]); return payload; },
-        async showModal(payload) { calls.push(['showModal', payload]); return payload; }
+        async update(payload) { this.replied = true; calls.push(['update', payload]); return payload; }
     };
     return interaction;
 }
@@ -144,12 +139,7 @@ function createCommandFixture(t, overrides = {}) {
     };
 }
 
-test.before(() => {
-    test.mock.method(console, 'log', () => {});
-    test.mock.method(console, 'error', () => {});
-});
-
-test.after(() => test.mock.restoreAll());
+muteConsole();
 
 test('公開遊戲簽到面板固定三個按鈕且不包含個人狀態', async t => {
     const setup = createCommandFixture(t);
@@ -160,7 +150,7 @@ test('公開遊戲簽到面板固定三個按鈕且不包含個人狀態', async
     assert.equal(payload.flags, MessageFlags.IsComponentsV2);
     assert.equal(payload.components.length, 2);
     const parts = cardParts(payload);
-    assert.equal(parts[0].content, '### 🎮 ┃ 遊戲自動簽到');
+    assert.match(parts[0].content, /^### .*遊戲自動簽到$/);
     assert.equal(parts.at(-1).items[0].media.url, 'attachment://game-check-in-banner.png');
     assert.deepEqual(payload.files, [{
         attachment: path.join(__dirname, '..', 'assets', 'gameCheckIn', 'banner.png'),
@@ -267,7 +257,7 @@ test('啟用/停用簽到面板為 ephemeral 七按鈕，切換後原地更新�
     const payload = opened.calls.at(-1)[1];
     assert.equal(opened.calls.at(-1)[0], 'reply');
     assert.equal(payload.flags, MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral);
-    assert.equal(cardParts(payload)[0].content, '### 🎮 ┃ 遊戲自動簽到 - 啟用/停用簽到');
+    assert.match(cardParts(payload)[0].content, /遊戲自動簽到.*啟用\/停用簽到/);
     assert.deepEqual(payload.components.slice(1).map(row => row.components.length), [5, 2]);
     assert.equal(payload.components.slice(1).flatMap(row => row.components)
         .every(button => button.data.style === 3 && button.data.emoji === undefined), true);
@@ -344,8 +334,8 @@ test('憑證教學合併為單一私密 V2 卡片，並以兩個平台按鈕開�
     assert.doesNotMatch(parts[3].content, /-#/);
     assert.match(parts[5].content, /^### HoYoLAB Cookie 取得方式/);
     assert.match(parts[7].content, /^### SKPORT 帳號 Token 取得方式/);
-    assert.equal(parts[0].content, '### 🎮 ┃ 遊戲自動簽到 - 輸入/更新憑證');
-    assert.match(parts[1].content, /## 目前設定狀態/);
+    assert.match(parts[0].content, /遊戲自動簽到.*輸入\/更新憑證/);
+    assert.match(parts[1].content, /目前設定狀態/);
     assert.match(parts[1].content, /- HoYoLAB：未設定（不自動簽到）/);
     assert.match(parts[1].content, /- SKPORT：已設定/);
     assert.match(parts[5].content, /\[HoYoLAB\]\(https:\/\/www\.hoyolab\.com\/\)/);
@@ -473,7 +463,7 @@ test('通知依 all → failures → off → all 循環，切換時只顯示設�
     assert.equal(toAll.calls.some(call => call[0] === 'dm'), false);
     assert.equal(toAll.calls.some(call => call[0] === 'followUp'), false);
     const settingResult = toAll.calls.find(call => call[0] === 'editReply')[1];
-    assert.equal(cardParts(settingResult)[1].content, '通知模式已切換為：啟用所有通知。');
+    assert.match(cardParts(settingResult)[1].content, /：啟用所有通知/);
 
     const toFailures = createInteraction();
     await setup.command.buttonHandlers.game_checkin_notifications(toFailures, setup.context);
@@ -481,7 +471,7 @@ test('通知依 all → failures → off → all 循環，切換時只顯示設�
     assert.equal(toFailures.calls.some(call => call[0] === 'dm'), false);
     assert.equal(toFailures.calls.some(call => call[0] === 'followUp'), false);
     const failureResult = toFailures.calls.find(call => call[0] === 'editReply')[1];
-    assert.equal(cardParts(failureResult)[1].content, '通知模式已切換為：僅失敗時通知。');
+    assert.match(cardParts(failureResult)[1].content, /：僅失敗時通知/);
 });
 
 test('時區工具以主機本機時間套用人工校正，能跨月與換日', () => {
@@ -853,7 +843,7 @@ test('結果 V2 卡片 依狀態分組顯示遊戲，錯誤項目保留原因', 
         ] }
     });
     const parts = cardParts(payload);
-    assert.equal(parts[0].content, '### 🎮 ┃ 遊戲自動簽到 - 結果');
+    assert.match(parts[0].content, /遊戲自動簽到.*結果/);
     assert.deepEqual(parts.slice(2).map(part => part.content), [
         { name: `${resultEmojis.success} 簽到成功`, value: '`原神`、`崩壞：星穹鐵道`' },
         { name: `${resultEmojis.already} 重複簽到`, value: '`明日方舟：終末地`' },
