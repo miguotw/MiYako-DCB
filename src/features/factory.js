@@ -11,7 +11,8 @@ const PREFIX_ROUTES = new Set([
     'select:package_panel_select_carrier_2', 'button:package_panel_extra_fields',
     'modal:package_panel_extra_fields_modal', 'button:temporary_voice_remove_page',
     'modal:game_checkin_credentials_modal', 'button:game_checkin_game_toggle',
-    'button:global_announcement_confirm', 'button:global_announcement_cancel'
+    'button:global_announcement_confirm', 'button:global_announcement_cancel',
+    'button:announcement_preview', 'button:raffle_preview', 'button:data_collection_preview'
 ]);
 
 const EXACT_VARIANTS = new Map([

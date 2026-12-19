@@ -617,7 +617,17 @@ test('管理公告依序發送來源圖片，僅明確選擇所有人時允許�
             assert.deepEqual(options, { ephemeral: true });
             interaction.deferred = true;
         };
+        const before = sent.length;
         await command.execute(interaction, {});
+        assert.equal(sent.length, before);
+        const preview = interaction.replies.at(-1)[1];
+        assert.deepEqual(preview.allowedMentions, { parse: [] });
+        const [previewCard, buttons] = preview.components.map(item => item.toJSON());
+        assert.match(previewCard.components.at(-1).content, /發布頻道/);
+        assert.equal(previewCard.components.find(item => item.items)?.items.length ?? 0, role === everyoneRole ? 0 : 2);
+        interaction.customId = buttons.components[0].custom_id;
+        await command.buttonHandlers.announcement_preview(interaction, {});
+        assert.equal(sent.length, before + 1);
         const payload = sent.at(-1);
         assert.equal(payload.flags, MessageFlags.IsComponentsV2);
         assert.equal(payload.content, undefined);
