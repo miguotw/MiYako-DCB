@@ -79,6 +79,7 @@ function sanitizeLiveTrack(track) {
         title: String(track.title || '未知直播'),
         url,
         channel: String(track.channel || '未知頻道'),
+        channelId: typeof track.channelId === 'string' && /^UC[\w-]{22}$/.test(track.channelId) ? track.channelId : null,
         uploadDate: /^\d{8}$/.test(String(track.uploadDate || '')) ? String(track.uploadDate) : null,
         thumbnail: typeof track.thumbnail === 'string' ? track.thumbnail : null,
         duration: null,

@@ -1,6 +1,6 @@
 const { isV2Panel } = require('./discordPanel');
 const {
-    EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle,
+    EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, SectionBuilder, ThumbnailBuilder,
     ModalBuilder, TextInputBuilder, TextInputStyle, MessageFlags, StringSelectMenuBuilder,
     ComponentType, ContainerBuilder, TextDisplayBuilder, MediaGalleryBuilder, MediaGalleryItemBuilder, SeparatorBuilder
 } = require('discord.js');
@@ -88,7 +88,7 @@ function createMusicViews(config) {
         };
     }
 
-    function createPanelPayload(state, message) {
+    function createPanelPayload(state, message, avatar) {
         const title = `${EMOJI} ┃ 音樂 - 管理面板`;
         const legacy = message && !isV2Panel(message);
         const { description, songLink, requester, songLayout, fields, upcoming, remaining, thumbnail } = panelContent(state, legacy);
@@ -122,6 +122,12 @@ function createMusicViews(config) {
         const reservedTextLength = upcomingTitle.length + remainingText.length;
         const payload = createMusicPayload(title, texts, COLOR, reservedTextLength);
         const [card] = payload.components;
+        if (state.current && avatar && !payload.files) {
+            const section = new SectionBuilder()
+                .addTextDisplayComponents(...texts.map(text => new TextDisplayBuilder().setContent(text)))
+                .setThumbnailAccessory(new ThumbnailBuilder().setURL(avatar).setDescription('頻道頭貼'));
+            card.spliceComponents(1, texts.length, section);
+        }
         if (thumbnail) card.addMediaGalleryComponents(
             new MediaGalleryBuilder().addItems(new MediaGalleryItemBuilder().setURL(thumbnail))
         );

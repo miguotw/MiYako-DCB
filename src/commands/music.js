@@ -7,6 +7,7 @@
  */
 const { SlashCommandBuilder, MessageFlags } = require('discord.js');
 const { createMusicViews } = require('../../util/musicViews');
+const { createAvatarLoader } = require('../../util/musicAvatar');
 const { createMusicSnapshotWriter } = require('../../util/musicSnapshotWriter');
 const { createReplyTools } = require('../../core/Reply');
 const { createLogTools } = require('../../core/sendLog');
@@ -102,19 +103,22 @@ function createHooks(client, context) {
         })().finally(() => { ui.running = false; });
         return ui.promise;
     }
+    const avatars = createAvatarLoader(context, state => hooks.updatePanel(state));
     const hooks = {
+        avatar: avatars.get,
         async replacePanel(state) {
-            return editSingleFlight(state, async () => {
+            await editSingleFlight(state, async () => {
                 if (state.panelMessage) await disablePanel(state, state.panelMessage);
                 if (!state.panelChannel?.send) return;
-                state.panelMessage = await state.panelChannel.send(createPanelPayload(state));
+                state.panelMessage = await state.panelChannel.send(createPanelPayload(state, null, avatars.get(state)));
                 await repository(context).savePanel(state.guildID, state.panelMessage);
             });
+            avatars.load(state);
         },
         async updatePanel(state) {
             return editSingleFlight(state, async () => {
                 if (!state.panelMessage) return;
-                await state.panelMessage.edit(createPanelPayload(state, state.panelMessage)).catch(() => {});
+                await state.panelMessage.edit(createPanelPayload(state, state.panelMessage, avatars.get(state))).catch(() => {});
             });
         },
         async notifyError(state, track, error) {
@@ -256,7 +260,7 @@ const command = {
             requireGuildVoice(interaction);
             const state = getState(interaction.guildId, interaction.client, context);
             state.panelChannel = interaction.channel;
-            await interaction.reply(createPanelPayload(state));
+            await interaction.reply(createPanelPayload(state, null, state.hooks.avatar(state)));
             const message = await interaction.fetchReply();
             if (state.panelMessage && state.panelMessage.id !== message.id) await disablePanel(state, state.panelMessage);
             state.panelMessage = message;

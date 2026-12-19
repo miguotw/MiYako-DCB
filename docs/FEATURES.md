@@ -7,7 +7,7 @@
 | A1 | FEAT-002 物流追蹤面板 | `feat/package-tracking-panel` | 物流與回覆定向 27 項通過 | A1-1～A1-10 通過 |
 | A2 | FEAT-003 Minecraft 玩家資訊卡 | `feat/minecraft-player-info` | 指令定向 21 項通過 | 通過 |
 | B1 | FEAT-001 管理面板私密預覽 | `feat/admin-preview` | 完整檢查與 smoke 通過 | 通過 |
-| C1 | FEAT-004 音樂頻道頭貼 | `feat/music-channel-avatar` | 未執行 | 未執行 |
+| C1 | FEAT-004 音樂頻道頭貼 | `feat/music-channel-avatar` | 完整檢查與 smoke 通過 | 通過 |
 | C2 | FEAT-005 音樂並行點播 | `feat/music-concurrent-requests` | 未執行 | 未執行 |
 
 ## FEAT-001｜管理公告、抽選與資料收集面板先私密預覽再發布
@@ -58,7 +58,7 @@
 
 ## FEAT-004｜音樂播放面板右側顯示頻道頭貼
 
-- 狀態：待實作
+- 狀態：已通過 Discord 實機驗收。
 - 需求：在目前播放的歌曲資訊右側顯示 YouTube 頻道或 Bilibili UP 主的頭貼。
 - 完成條件：
   - 支援 YouTube 公開影片、公開直播及 Bilibili 影片。使用 Components V2 的 Section 與 Thumbnail 顯示頭貼，保留下方原有的影片封面。

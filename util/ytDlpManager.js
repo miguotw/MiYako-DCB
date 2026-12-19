@@ -513,6 +513,7 @@ function prepareLiveTrack(track) {
         title: track.title,
         url: track.url,
         channel: track.channel,
+        channelId: track.channelId,
         uploadDate: track.uploadDate,
         thumbnail: track.thumbnail,
         duration: null,
