@@ -1,3 +1,4 @@
+const { createListenerGroup } = require('../listenerGroup');
 const { createLogTools } = require('../../../core/sendLog');
 
 function createInitializer(config) {
@@ -6,9 +7,10 @@ const configModules = config.modules;
 
 // 記錄成員身分組變更
 const initializer = (client) => {
+    const { on, stop } = createListenerGroup(client);
     
     if (configModules.role.enable) {
-        client.on('guildMemberUpdate', async (oldMember, newMember) => {
+        on('guildMemberUpdate', async (oldMember, newMember) => {
             const user = newMember.user;
             const oldRoles = oldMember.roles.cache.map(role => role.name);
             const newRoles = newMember.roles.cache.map(role => role.name);
@@ -44,6 +46,7 @@ const initializer = (client) => {
             sendLog(client, `${roleChanges}\n ${user.tag} 擁有的身分組: ${roles}\n ${user.tag} 擁有的權限: ${permissions}`);
         });
     }
+    return stop;
 };
 return initializer;
 }

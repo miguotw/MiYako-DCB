@@ -1,3 +1,4 @@
+const { createListenerGroup } = require('../listenerGroup');
 const { Events } = require('discord.js');
 const { createLogTools } = require('../../../core/sendLog');
 
@@ -7,10 +8,11 @@ const configModules = config.modules;
 
 // 成員加入與離開
 const initializer = (client) => {
+    const { on, stop } = createListenerGroup(client);
 
     if (configModules.member.enable) {
         //成員加入
-        client.on(Events.GuildMemberAdd, async (member) => {
+        on(Events.GuildMemberAdd, async (member) => {
             try {
                 sendLog(client, `🚧 ${member.user.username} 已加入「${member.guild.name}」`);
             } catch (error) {
@@ -19,7 +21,7 @@ const initializer = (client) => {
         });
 
         //成員離開
-        client.on(Events.GuildMemberRemove, async (member) => {
+        on(Events.GuildMemberRemove, async (member) => {
             try {
                 sendLog(client, `🚧 ${member.user.username} 已離開「${member.guild.name}」`);
             } catch (error) {
@@ -28,6 +30,7 @@ const initializer = (client) => {
         });
 
     }
+    return stop;
 };
 return initializer;
 }

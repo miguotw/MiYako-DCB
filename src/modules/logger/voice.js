@@ -1,3 +1,4 @@
+const { createListenerGroup } = require('../listenerGroup');
 const { createLogTools } = require('../../../core/sendLog');
 
 function createInitializer(config) {
@@ -6,9 +7,10 @@ const configModules = config.modules;
 
 // 記錄語音頻道進出
 const initializer = (client) => {
+    const { on, stop } = createListenerGroup(client);
 
     if (configModules.voice.enable) {
-        client.on('voiceStateUpdate', (oldState, newState) => {
+        on('voiceStateUpdate', (oldState, newState) => {
             const user = newState.member.user; // 取得使用者資料
 
             // 使用者加入語音頻道
@@ -27,6 +29,7 @@ const initializer = (client) => {
             }
         });
     }
+    return stop;
 };
 return initializer;
 }
