@@ -8,6 +8,21 @@ const { sendLog } = createLogTools(config);
 const settings = config.modules.keywords;
 const cooldowns = new Map();
 const pending = new Set();
+let expiryTimer = null;
+
+// 同一份設定的冷卻時間固定，更新的鍵移至末端，只為最早到期的鍵排一次清理。
+function expireCooldowns() {
+    expiryTimer = null;
+    const now = Date.now();
+    for (const [key, deadline] of cooldowns) {
+        if (deadline > now) {
+            expiryTimer = setTimeout(expireCooldowns, deadline - now);
+            expiryTimer.unref?.();
+            break;
+        }
+        cooldowns.delete(key);
+    }
+}
 
 function cooldownKey(message, groupName) {
     return `${message.guildId || 'dm'}:${message.channel.id}:${groupName}`;
@@ -25,7 +40,11 @@ async function respond(message, groupName, group, foundKeyword) {
 
     // 在第一個 await 前取得 slot；同一批 MessageCreate 不會同時進入同一回應組。
     pending.add(key);
-    cooldowns.set(key, now + settings.cooldown);
+    if (settings.cooldown > 0) {
+        cooldowns.delete(key);
+        cooldowns.set(key, now + settings.cooldown);
+        if (!expiryTimer) expireCooldowns();
+    }
     let response = null;
     try {
         for (const emoji of group.reaction || []) await message.react(emoji).catch(() => {});
@@ -39,7 +58,6 @@ async function respond(message, groupName, group, foundKeyword) {
         return true;
     } finally {
         pending.delete(key);
-        if (settings.cooldown === 0) cooldowns.delete(key);
     }
 }
 
@@ -61,11 +79,13 @@ const initializer = client => {
     client.on(Events.MessageCreate, listener);
     return () => {
         client.off(Events.MessageCreate, listener);
+        clearTimeout(expiryTimer);
+        expiryTimer = null;
         cooldowns.clear();
         pending.clear();
     };
 };
-initializer._test = { cooldownKey, respond };
+initializer._test = { cooldownKey, respond, cooldownCount: () => cooldowns.size };
 return initializer;
 }
 

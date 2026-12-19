@@ -27,6 +27,7 @@ function createMusicSnapshotWriter(musicRepository) {
             throw error;
         }).finally(() => {
             entry.flushPromise = null;
+            if (!entry.dirty && !entry.timer && !entry.waiters.length) states.delete(guildID);
         });
         return entry.flushPromise;
     }
@@ -59,7 +60,7 @@ function createMusicSnapshotWriter(musicRepository) {
         }
         return completion;
     }
-    return { schedule, flushAll: () => Promise.all([...states.keys()].map(flush)) };
+    return { schedule, get size() { return states.size; }, flushAll: () => Promise.all([...states.keys()].map(flush)) };
 }
 
 module.exports = { createMusicSnapshotWriter };
