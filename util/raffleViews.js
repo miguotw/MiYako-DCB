@@ -1,3 +1,4 @@
+const { isV2Panel } = require('./discordPanel');
 const {
     ActionRowBuilder, ButtonBuilder, ButtonStyle, ContainerBuilder, EmbedBuilder,
     FileBuilder, MediaGalleryBuilder, MediaGalleryItemBuilder, MessageFlags,
@@ -64,7 +65,7 @@ function createRafflePayload(raffle, message) {
     const { mention: role, content: description, allowedMentions } = prepareRoleMention(
         raffle.roleID, raffle.guildID, raffle.description
     );
-    if (message && !message.flags?.has(MessageFlags.IsComponentsV2)) {
+    if (message && !isV2Panel(message)) {
         return { embeds: [createRaffleEmbed(raffle, drawn)], components: rows, allowedMentions: { parse: [] } };
     }
 

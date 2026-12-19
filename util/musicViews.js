@@ -1,3 +1,4 @@
+const { isV2Panel } = require('./discordPanel');
 const {
     EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle,
     ModalBuilder, TextInputBuilder, TextInputStyle, MessageFlags, StringSelectMenuBuilder,
@@ -30,10 +31,6 @@ function createMusicViews(config) {
                 new ButtonBuilder().setCustomId('music_summon').setLabel('召喚加入').setStyle(ButtonStyle.Secondary).setDisabled(disabled)
             )
         ];
-    }
-
-    function isV2(message) {
-        return message.flags?.has(MessageFlags.IsComponentsV2) === true;
     }
 
     function createMusicPayload(title, texts, color, reservedTextLength = 0) {
@@ -93,7 +90,7 @@ function createMusicViews(config) {
 
     function createPanelPayload(state, message) {
         const title = `${EMOJI} ┃ 音樂 - 管理面板`;
-        const legacy = message && !isV2(message);
+        const legacy = message && !isV2Panel(message);
         const { description, songLink, requester, songLayout, fields, upcoming, remaining, thumbnail } = panelContent(state, legacy);
         if (legacy) {
             const embed = new EmbedBuilder().setColor(COLOR).setTitle(title).setDescription(description).addFields(fields);
@@ -143,7 +140,7 @@ function createMusicViews(config) {
     }
 
     function disablePanel(state, message) {
-        const layout = isV2(message)
+        const layout = isV2Panel(message)
             ? message.components.filter(component => component.type !== ComponentType.ActionRow)
             : [];
         return message.edit({ components: [...layout, ...createButtons(state, true)], allowedMentions: { parse: [] } }).catch(() => {});
@@ -154,7 +151,7 @@ function createMusicViews(config) {
         const tracks = [...state.queue];
         const { items, page, totalPages } = paginateQueue(tracks, requestedPage);
         const offset = page * 10;
-        const legacy = message && !isV2(message);
+        const legacy = message && !isV2Panel(message);
         const description = items.length
             ? items.map((track, index) => formatQueuedTrack(track, offset + index + 1, legacy)).join('\n')
             : '目前序列為空。';

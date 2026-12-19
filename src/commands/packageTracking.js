@@ -5,6 +5,7 @@
  * 本次程序的暫態選擇；正式包裹資料由 owner-scoped repository 非同步寫入 runtime。
  * 暫態資料不跨重啟，遺失時使用者只需重新執行新增或選取流程。
  */
+const { isV2Panel } = require('../../util/discordPanel');
 const {
     SlashCommandBuilder,
     MessageFlags,
@@ -89,7 +90,7 @@ async function deferPrivatePackageReply(interaction) {
 }
 
 function isLegacyPackageMessage(interaction) {
-    return interaction.message?.flags?.has(MessageFlags.IsComponentsV2) !== true;
+    return !isV2Panel(interaction.message);
 }
 
 function editsLegacyPackageMessage(interaction) {

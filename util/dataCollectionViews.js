@@ -1,3 +1,4 @@
+const { isV2Panel } = require('./discordPanel');
 const {
     ActionRowBuilder, ButtonBuilder, ButtonStyle, ContainerBuilder, EmbedBuilder,
     MediaGalleryBuilder, MediaGalleryItemBuilder, MessageFlags, SeparatorBuilder, TextDisplayBuilder, escapeMarkdown
@@ -68,7 +69,7 @@ function publicMentionBatches(record) {
 function createPublicPanelPayload(record, { message, disabled = false } = {}) {
     const rows = submitRow(record, disabled);
     const allowedMentions = { parse: [] };
-    if (message && !message.flags?.has(MessageFlags.IsComponentsV2)) {
+    if (message && !isV2Panel(message)) {
         return { components: rows, allowedMentions };
     }
 
@@ -146,7 +147,7 @@ function createAdminPanelPayload(record, description, page, totalPages, message)
     const footer = `${record.id} ・ 第 ${page + 1}/${totalPages} 頁`;
     const rows = page === 0 ? deleteRow(record) : [];
     const allowedMentions = { parse: [] };
-    if (message && !message.flags?.has(MessageFlags.IsComponentsV2)) {
+    if (message && !isV2Panel(message)) {
         return {
             embeds: [new EmbedBuilder().setColor(COLOR).setTitle(title)
                 .setDescription(description).setFooter({ text: footer }).setTimestamp()],

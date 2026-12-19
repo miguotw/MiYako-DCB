@@ -1,5 +1,6 @@
 'use strict';
 
+const { isV2Panel } = require('./discordPanel');
 const path = require('node:path');
 const {
     ActionRowBuilder, ButtonBuilder, ButtonStyle, ContainerBuilder, EmbedBuilder,
@@ -49,10 +50,6 @@ function createCheckInPayload({ title, description, color, sections = [], fields
     }
     const flags = MessageFlags.IsComponentsV2 | (ephemeral ? MessageFlags.Ephemeral : 0);
     return { flags, components: [card, ...rows], allowedMentions };
-}
-
-function isV2Panel(message) {
-    return message?.flags?.has(MessageFlags.IsComponentsV2) === true;
 }
 
 function disabledPanelPayload(message) {
