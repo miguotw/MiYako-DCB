@@ -225,3 +225,49 @@ test('Twitch 新通知、重啟後混合格式更新、離線與停止追蹤', a
     assert.deepEqual(message.payload.allowedMentions, { parse: [], roles: [], users: [] });
     await shutdown();
 });
+
+test('Twitch 跨主播限制更新，限流不漏其他通知，取消及離線等候在途編輯', async () => {
+    const feature = createTwitchStreamFeature(twitchConfig(), { checkStreamStatusImpl: async () => {} });
+    const stop = await feature.initializer({}, {
+        scheduler: { register: () => ({ stop: async () => {} }) }
+    });
+    const { streamStates, editLiveNotifications, markOffline } = feature._test;
+    let calls = 0;
+    let peak = 0;
+    let active = 0;
+    let fail = true;
+    async function edit() {
+        const index = calls++;
+        peak = Math.max(peak, ++active);
+        await new Promise(resolve => setImmediate(resolve));
+        active--;
+        if (index === 0 && fail) throw new Error('429');
+    }
+    for (const login of ['demo', 'other']) {
+        streamStates.set(login, {
+            isLive: true, twitchUserLogin: login,
+            lastStream: { user_login: login, title: 'test', started_at: '2026-01-01T00:00:00Z' },
+            notificationMessages: Array.from({ length: 15 }, () => ({ edit }))
+        });
+    }
+    await assert.rejects(editLiveNotifications(), AggregateError);
+    assert.equal(calls, 30);
+    assert.equal(peak, 8);
+    fail = false;
+    calls = 0;
+    const controller = new AbortController();
+    const updating = editLiveNotifications(controller.signal);
+    controller.abort();
+    await assert.rejects(updating, /abort/i);
+    assert.equal(active, 0);
+    assert.equal(calls, 8);
+    streamStates.delete('other');
+    const state = streamStates.get('demo');
+    const live = editLiveNotifications();
+    const offline = markOffline(state);
+    assert.equal(state.closing, true);
+    await Promise.all([live, offline]);
+    assert.equal(calls, 8 + 8 + 15);
+    assert.equal(active, 0);
+    await stop();
+});

@@ -290,28 +290,63 @@ async function removePersistedState(login, messages) {
     await repository.removeNotifications(login, guildIDs);
 }
 
-async function updateNotifications(client, state) {
-    if (!state.notificationMessages.length || !state.lastStream) return;
-    const results = await Promise.allSettled(state.notificationMessages.map(async message => editStream(message, state, false)));
+// 所有直播共用額度，避免每位主播各自放大同一輪的 Discord 請求。
+const EDIT_LIMIT = 8;
+const editWaiters = [];
+let activeEdits = 0;
+async function limitedEdit(message, state, offline, signal) {
+    if (activeEdits >= EDIT_LIMIT) await new Promise(resolve => editWaiters.push(resolve));
+    else activeEdits++;
+    try {
+        signal?.throwIfAborted();
+        if (!state.notificationMessages.includes(message) || (!offline && state.closing)) return;
+        await editStream(message, state, offline);
+    } finally {
+        const next = editWaiters.shift();
+        if (next) next();
+        else activeEdits--;
+    }
+}
+
+async function updateNotifications(state, signal) {
+    const messages = [...state.notificationMessages];
+    const results = await Promise.allSettled(messages.map(message => limitedEdit(message, state, false, signal)));
     const errors = results.filter(item => item.status === 'rejected').map(item => item.reason);
-    for (const message of state.notificationMessages) {
+    for (const message of messages) {
+        signal?.throwIfAborted();
+        if (state.closing || !state.notificationMessages.includes(message)) continue;
         await repository.saveNotification(state.twitchUserLogin, message, state.lastStream);
     }
     if (errors.length) throw new AggregateError(errors, `更新 Twitch 直播通知失敗：${state.twitchUserLogin}`);
 }
 
-async function editLiveNotifications(client) {
+async function editLiveNotifications(signal) {
     const results = await Promise.allSettled([...streamStates.values()]
-        .filter(state => state.isLive).map(state => updateNotifications(client, state)));
+        .filter(state => state.isLive && !state.closing && state.lastStream && state.notificationMessages.length)
+        .map(async state => {
+            state.editing = updateNotifications(state, signal);
+            try { await state.editing; }
+            finally { state.editing = null; }
+        }));
+    signal?.throwIfAborted();
     const errors = results.filter(item => item.status === 'rejected').map(item => item.reason);
     if (errors.length) throw new AggregateError(errors, '更新 Twitch 直播通知失敗。');
 }
 
-async function markOffline(state) {
+async function markOffline(state, signal) {
     if (!state.notificationMessages?.length || !state.lastStream) return;
-    const results = await Promise.allSettled(state.notificationMessages.map(async message => editStream(message, state, true)));
-    const errors = results.filter(item => item.status === 'rejected').map(item => item.reason);
-    if (errors.length) throw new AggregateError(errors, `更新 Twitch 離線通知失敗：${state.twitchUserLogin}`);
+    // 已發出的直播編輯須先結束，後續才可寫入最終離線狀態。
+    state.closing = true;
+    try {
+        await state.editing?.catch(() => {});
+        const results = await Promise.allSettled(state.notificationMessages.map(message => limitedEdit(message, state, true, signal)));
+        signal?.throwIfAborted();
+        const errors = results.filter(item => item.status === 'rejected').map(item => item.reason);
+        if (errors.length) throw new AggregateError(errors, `更新 Twitch 離線通知失敗：${state.twitchUserLogin}`);
+    } catch (error) {
+        state.closing = false;
+        throw error;
+    }
 }
 
 async function restoreNotificationStates(client, streamConfig) {
@@ -360,11 +395,12 @@ async function checkStreamStatus(client, baseConfig, forceNotifyCurrentLive = fa
         } else if (state.isLive && stream
             && state.lastStream?.started_at && stream.started_at
             && state.lastStream.started_at !== stream.started_at) {
-            await markOffline(state);
+            await markOffline(state, signal);
             await removePersistedState(login, state.notificationMessages);
             streamStates.set(login, createLiveState(stream, user, login,
                 await notifyTargets(client, stream, user, streamConfig)));
         } else if (state.isLive && stream) {
+            state.closing = false;
             updateLiveState(state, stream, user);
             const allowed = new Set(streamConfig.targets.filter(item => item.twitchUserLogin === login)
                 .map(item => `${item.guildID}:${item.channelID}`));
@@ -376,7 +412,7 @@ async function checkStreamStatus(client, baseConfig, forceNotifyCurrentLive = fa
                 && !existing.has(`${item.guildID}:${item.channelID}`));
             if (missing.length) state.notificationMessages.push(...await notifyTargets(client, stream, user, { ...streamConfig, targets: missing }));
         } else if (state.isLive && !stream) {
-            await markOffline(state);
+            await markOffline(state, signal);
             await removePersistedState(login, state.notificationMessages);
             streamStates.set(login, { initialized: true, isLive: false });
         }
@@ -385,6 +421,11 @@ async function checkStreamStatus(client, baseConfig, forceNotifyCurrentLive = fa
 
 async function reconcileRemovedSubscription(client, guildID, login, notifications = []) {
     const state = streamStates.get(String(login).toLowerCase());
+    if (state?.notificationMessages) {
+        state.notificationMessages = state.notificationMessages.filter(message =>
+            String(message.guildId || message.guild?.id) !== String(guildID));
+        await state.editing?.catch(() => {});
+    }
     for (const saved of notifications) {
         const guild = client.guilds.cache.get(String(guildID));
         const channel = guild && await getNotificationChannel(guild, String(saved.channelID));
@@ -405,8 +446,6 @@ async function reconcileRemovedSubscription(client, guildID, login, notification
         }
         await message.edit(payload).catch(error => sendLog(client, '⚠️ 更新已移除的 Twitch 通知失敗。', 'WARN', error));
     }
-    if (state?.notificationMessages) state.notificationMessages = state.notificationMessages.filter(message =>
-        String(message.guildId || message.guild?.id) !== String(guildID));
 }
 
 function createMemoryRepository() {
@@ -444,7 +483,7 @@ const initializer = async (client, context = {}) => {
     const editHandle = context.scheduler.register({
         name: 'twitchStream.edit', intervalMs: streamConfig.editInterval,
         timeoutMs: Math.min(streamConfig.editInterval, 60_000), immediate: false,
-        run: () => editLiveNotifications(client)
+        run: ({ signal } = {}) => editLiveNotifications(signal)
     });
     activeCheck = () => checkHandle.trigger();
     return async () => {
@@ -456,7 +495,7 @@ const initializer = async (client, context = {}) => {
 
 return {
     initializer, requestTwitchCheck, reconcileRemovedSubscription,
-    _test: { buildNotificationContent, getMentionForTarget, helixBatch, chunks }
+    _test: { streamStates, editLiveNotifications, markOffline, buildNotificationContent, getMentionForTarget, helixBatch, chunks }
 };
 }
 
