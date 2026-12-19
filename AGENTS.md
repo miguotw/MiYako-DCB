@@ -93,7 +93,7 @@ npm run undeploy:guild
 - Discord mention 必須用明確 `allowedMentions` 白名單；找不到角色時不可退回 `@everyone`。
 - 影響狀態的外部 I/O 要 await，並在已有介面中傳遞 AbortSignal。刻意背景觸發的 Promise 必須明確處理 rejection 並由 feature/scheduler lifecycle 擁有；取消、timeout 與 shutdown 不得留下失控工作或啟動重疊工作。
 - 涉及遠端操作與本機資料的流程要保留補償語意，例如 package reservation/outbox、deadline persisted state、notification locator 與音樂 snapshot；不要把遠端 I/O 移進 mutex。
-- Runtime shutdown 順序是 Router → HTTP abort → scheduler → process tree → music snapshot → 等待 in-flight feature start → reverse feature stop → music players → Router detach → Client destroy。修改 lifecycle 時必須保留冪等、rollback 與 20 秒總期限測試。
+- Runtime shutdown 順序是 Router → 凍結播放器並保存 music snapshot → HTTP abort → scheduler → process tree → 等待 in-flight feature start → reverse feature stop → music players → Router detach → Client destroy。修改 lifecycle 時必須保留冪等、rollback 與 20 秒總期限測試。
 
 ## 測試與驗證要求
 
