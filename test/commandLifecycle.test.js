@@ -667,3 +667,16 @@ test('Twitch 管理指令經 repository 保存、更新及移除', async t => {
     await twitch.componentHandlers.twitch_stream_remove(openRemove, context);
     assert.equal(reconciled, 1);
 });
+
+test('並行 Minecraft 查詢使用獨立 Buffer，過大圖示回退到預設附件', async () => {
+    const command = require('../src/commands/minecraft').createCommand(config);
+    await Promise.all([16, 32, 262144, 262145, 300000].map(async size => {
+        const bytes = Buffer.alloc(size, size % 255);
+        const icon = 'data:image/png;base64,' + bytes.toString('base64');
+        const server = createInteraction({ subcommand: '伺服器狀態資訊', '輸入伺服器位址': 'mc.example.test' });
+        await command.execute(server, { http: { get: async () => ({ data: { online: true, icon } }) } });
+        const [file] = server.replies[0][1].files;
+        if (size <= 262144) assert.deepEqual(file.attachment, bytes);
+        else assert.equal(path.basename(file.attachment), 'default_icon.png');
+    }));
+});
