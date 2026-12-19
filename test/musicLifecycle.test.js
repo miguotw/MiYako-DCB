@@ -8,6 +8,7 @@ const { EventEmitter } = require('node:events');
 const { PassThrough } = require('node:stream');
 const test = require('node:test');
 const { createPanelReplies } = require('./helpers/interactionReplies');
+const { muteConsole } = require('./helpers/muteConsole');
 const { Collection, ComponentType, MessageFlags, MessageFlagsBitField } = require('discord.js');
 const { loadConfig } = require('../core/config');
 const { createStoreRegistry } = require('../core/storeRegistry');
@@ -21,6 +22,8 @@ const {
     ensureCacheCapacity, setProtectedCachePaths
 } = require('../util/ytDlpManager');
 const { createCommand } = require('../src/commands/music');
+
+muteConsole();
 
 test('關機快照失敗仍釋放所有播放器，清除快照失敗交由 hook 記錄', async t => {
     const released = [];
@@ -701,8 +704,25 @@ test('YouTube 直播略過 cache，暫停會終止管線且繼續時重新接回
     assert.equal(spawned.length, 6);
 
     liveOnline = false;
+    // current 清空後仍要通知頻道並保存新面板，刻意讓面板更新晚於曲目結束。
+    const panelGate = Promise.withResolvers();
+    const replacePanel = state.hooks.replacePanel;
+    t.mock.method(state.hooks, 'replacePanel', async player => {
+        await panelGate.promise;
+        return replacePanel(player);
+    });
+    const previousPanel = state.panelMessage;
     spawned[5].handle.fail(new Error('stream ended'));
-    await waitFor(() => state.current === null);
+    try {
+        await waitFor(() => state.current === null);
+        assert.ok(state.liveHandlingKeys.size > 0);
+    } finally {
+        panelGate.resolve();
+        await waitFor(() => state.liveHandlingKeys.size === 0);
+    }
+    assert.notEqual(state.panelMessage, previousPanel);
+    const savedPanel = await store.musicPanel.read(guild.id);
+    assert.equal(savedPanel.messageID, state.panelMessage.id);
     assert.equal(state.current, null);
     assert.equal(state.queue.length, 0);
     const ended = channelMessages.find(payload => cardText(payload).includes('┃ 直播已結束'));

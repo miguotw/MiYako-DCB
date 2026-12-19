@@ -43,3 +43,14 @@
 - [x] 執行修改檔案的 ESLint、完整 `test/eventLifecycle.test.js` 與 `test/logger.test.js`。
 - [x] `npm run check` 通過，整體與四項核心覆蓋率均達門檻。
 - [x] 使用者確認 Discord 測試伺服器實機驗收通過，涵蓋語音進出及訊息建立、編輯、刪除。
+
+## BUG-003｜直播結束測試提前清除音樂面板暫存目錄
+
+- 狀態：`fix/music-lifecycle-race` 已修正測試清理順序，本機驗證通過，待遠端 CI。
+- 發現日期：2026-12-19
+- 影響範圍：`pre-release` 的 `9b1ca95`，[首次 CI](https://github.com/miguotw/MiYako-DCB/actions/runs/50484050033/attempts/1) 在 `test/musicLifecycle.test.js` 的 YouTube 直播暫停與續播案例結束後出現未處理的 Promise 拒絕。面板暫存檔執行 chmod 時回報 ENOENT。
+- 原因：`finishLiveCurrent()` 清空 `state.current` 後才通知頻道並等待 `playNext()` 更新空序列面板。原測試只等曲目清空，後續的快照 flush 不涵蓋面板寫入。若先清理播放器及測試目錄，尚未完成的面板寫入就會失敗。
+- 重現：在隔離目錄將最後一次 `replacePanel()` 延遲 80 毫秒。曲目清空時仍有一筆直播中斷處理，測試結束後開啟面板暫存檔重現 ENOENT。
+- 修正：用可手動放行的 Promise 暫停最後一次面板更新，確認曲目清空時仍有工作進行。放行後等 `liveHandlingKeys` 清空，核對新面板與持久化的訊息 ID，再清理播放器、快照與目錄。未變更正式播放器或儲存邏輯。
+- 另行觀察：[第二次 CI](https://github.com/miguotw/MiYako-DCB/actions/runs/50484050033/job/155772435596) 是 Node 測試執行器反序列化失敗，未確認與 ENOENT 同源。測試沿用既有 `muteConsole()` 減少輸出，未重現此錯誤，仍須觀察遠端結果。
+- 本機驗證：Node.js 22.12.0 隔離安裝，ESLint、完整音樂測試檔連跑 10 次（每次 10/10）、`npm run check` 及 `git diff --check` 均通過。
