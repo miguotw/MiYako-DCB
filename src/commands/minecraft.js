@@ -10,6 +10,34 @@ const { PROJECT_ROOT } = require('../../core/config');
 const { getServerStatus } = require('../../util/getServerStatus');
 const { MAX_MESSAGE_TEXT_LENGTH, addTextDisplaysWithOverflow } = require('../../util/textDisplay');
 
+const HERO_LIMIT = 2 * 1024 * 1024;
+const HERO_FILE = 'minecraft-hero.png';
+const PNG_HEADER = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
+const PNG_END = Buffer.from('0000000049454e44ae426082', 'hex');
+
+async function fetchHero(player, { http, signal }) {
+    signal?.throwIfAborted();
+    const timeout = AbortSignal.timeout(4000);
+    let data;
+    try {
+        ({ data } = await http.get(`https://mc-heads.net/body/${player}`, {
+            responseType: 'arraybuffer', maxContentLength: HERO_LIMIT, maxRedirects: 0,
+            signal: signal ? AbortSignal.any([signal, timeout]) : timeout
+        }));
+    } catch (error) {
+        signal?.throwIfAborted();
+        if (!timeout.aborted && !error.isAxiosError) throw error;
+        return null;
+    }
+    // 避免將錯誤頁或截斷的回應當成圖片交給 Discord。
+    if (Buffer.isBuffer(data) && data.length >= 57 && data.length <= HERO_LIMIT
+        && data.subarray(0, PNG_HEADER.length).equals(PNG_HEADER)
+        && data.subarray(-PNG_END.length).equals(PNG_END)) {
+        return data;
+    }
+    return null;
+}
+
 // 導入設定檔內容
 function createCommand(config) {
 const { sendLog } = createLogTools(config);
@@ -59,42 +87,50 @@ const command = {
 
         if (subcommand === '玩家外觀資訊') {
             try {
-                const playerName = interaction.options.getString('玩家名稱');
+                const playerName = interaction.options.getString('玩家名稱').trim();
+                if (!playerName || playerName.length > 36 || /^\.+$|[\\/?#%]/.test(playerName)) {
+                    return validationReply(interaction, '請輸入有效的 Minecraft 玩家名稱。');
+                }
 
                 // 發送執行指令的摘要到 sendLog
                 sendLog(interaction.client, `💾 ${interaction.user.tag} 執行了指令：/麥塊 外觀(${playerName})`, "INFO");
 
-                const Starlight_Skin = `https://starlightskins.lunareclipse.studio/render/default/${playerName}/full`;
-                const Minotar_Avatar = `https://minotar.net/avatar/${playerName}/64.png`;
-                const Minotar_Download = `https://minotar.net/download/${playerName}`;
+                const player = encodeURIComponent(playerName);
+                const hero = await fetchHero(player, context);
+                const avatarUrl = `https://mc-heads.net/avatar/${player}/64`;
+                const downloadUrl = `https://mc-heads.net/download/${player}`;
             
                 const header = new SectionBuilder()
                     .addTextDisplayComponents(
                         new TextDisplayBuilder().setContent(`### ${EMBED_EMOJI} ┃ 玩家外觀 - ${escapeMarkdown(playerName)}`)
                     )
                     .setThumbnailAccessory(
-                        new ThumbnailBuilder().setURL(Minotar_Avatar).setDescription(`${playerName} 的頭像`)
+                        new ThumbnailBuilder().setURL(avatarUrl).setDescription(`${playerName} 的頭像`)
                     );
-                const gallery = new MediaGalleryBuilder().addItems(
-                    new MediaGalleryItemBuilder().setURL(Starlight_Skin).setDescription(`${playerName} 的全身外觀`)
-                );
                 const row = new ActionRowBuilder()
                     .addComponents(
                         new ButtonBuilder()
                             .setLabel(`下載 ${playerName} 的外觀`)
                             .setStyle(ButtonStyle.Link)
-                            .setURL(Minotar_Download)
+                            .setURL(downloadUrl)
                     );
 
                 const card = new ContainerBuilder()
                     .setAccentColor(EMBED_COLOR)
-                    .addSectionComponents(header)
-                    .addMediaGalleryComponents(gallery)
-                    .addTextDisplayComponents(new TextDisplayBuilder().setContent('-# 使用 Minotar 與 StarLight Skins API'));
+                    .addSectionComponents(header);
+                if (hero) {
+                    card.addMediaGalleryComponents(new MediaGalleryBuilder().addItems(
+                        new MediaGalleryItemBuilder().setURL(`attachment://${HERO_FILE}`).setDescription(`${playerName} 的全身外觀`)
+                    ));
+                } else {
+                    card.addTextDisplayComponents(new TextDisplayBuilder().setContent('暫時無法載入全身圖，仍可下載外觀。'));
+                }
+                card.addTextDisplayComponents(new TextDisplayBuilder().setContent('-# 使用 MCHeads API'));
 
                 await interaction.editReply({
                     flags: MessageFlags.IsComponentsV2,
                     components: [card, row],
+                    files: hero ? [{ attachment: hero, name: HERO_FILE }] : [],
                     allowedMentions: { parse: [] }
                 });
 

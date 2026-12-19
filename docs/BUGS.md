@@ -2,13 +2,19 @@
 
 ## BUG-001｜Minecraft 玩家外觀的 Hero 全身圖載入失敗
 
-- 狀態：待確認
+- 狀態：已結案。`fix/minecraft-hero-image` 已通過自動化測試與 Discord 實機驗收。
 - 發現日期：2026-12-12
 - 影響功能與版本：`/麥塊 玩家外觀資訊` 的 Hero 全身圖，在 `refactor/discord-components-v2` 分支的批次 1.1 測試版發現。舊版 Embed 的實際受影響情況待確認。
 - 重現步驟：用測試 Bot 執行 `/麥塊 玩家外觀資訊`，將玩家名稱填為 `MiGuo`，分別在 Discord 桌面版及手機版查看回覆。
 - 預期結果：圖庫載入並顯示玩家的 Hero 全身圖。
 - 實際結果：桌面版顯示「載入圖片失敗」，手機版顯示失敗佔位圖及替代文字。兩端的 Minotar 頭像皆有顯示。
-- 修正與驗證紀錄：已比對遷移前基準 `b358cfd` 的 Embed 與批次 1.1 的實作，兩者皆使用同一個 StarLight Skins 端點 `https://starlightskins.lunareclipse.studio/render/default/{playerName}/full`。初步判斷疑似為 API 或圖片來源問題。待以相同玩家名稱比較舊版 Embed、V2 圖庫與端點回應，以確認原因。尚未修正，待補 Discord 客戶端驗證。
+- 調查：`b358cfd` 的 Embed 與 `7a9c298` 的 V2 圖庫均直接引用同一個 StarLight Skins 網址。2026-12-19 直接查詢 `/render/default/MiGuo/full` 得到 HTTP 404 與 HTML「Cannot GET」。舊 Embed 尚未實測，無法回溯最初故障時的回應。
+- [官方渲染文件](https://docs.lunareclipse.studio/assets/markdown/starlight-skinapi/render_types.md)仍列出相同路徑。[default 設定](https://starlightskins.lunareclipse.studio/info/render/default/properties)可讀取且支援 full，但官方範例 SSF.Aster、MiGuo 改用 walking 或指定相機尺寸也都回傳 404。尚無法確認永久停用或已遷移。
+- 初版實機截圖：MiGuo 的全身圖由 MCHeads 備援成功顯示，Minotar 頭像與全身圖外觀不一致。
+- 修正：頭像、全身圖及外觀下載統一使用 [MCHeads](https://mc-heads.net/)，不再請求 StarLight Skins 或 Minotar。Bot 透過共用 HTTP 取得全身圖，限制 4 秒及 2 MiB，不跟隨重新導向。檢查 PNG 檔頭與結尾後以記憶體附件提供給 V2 圖庫。取圖失敗時顯示提示並保留頭像及下載按鈕。
+- 本機驗證：ESLint、`git diff --check` 與完整 `test/commandLifecycle.test.js` 通過（20/20）。假 HTTP 涵蓋成功、404、非圖片、過大回應、輸入驗證、取消及 Discord 回覆失敗。
+- 完整驗證：`npm run check` 通過，整體與四項核心覆蓋率均達門檻。
+- 實機驗收：使用者確認通過。以 MiGuo 在 Discord 桌面版及手機版驗證頭像與全身圖一致、底欄僅顯示 MCHeads，並確認下載的外觀檔正確。
 
 ## BUG-002｜事件資料缺欄位時日誌處理失敗
 

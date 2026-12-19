@@ -228,6 +228,8 @@ HoYoLAB 支援原神、崩壞：星穹鐵道、崩壞3rd、未定事件簿與絕
 
 Minecraft 伺服器圖示使用記憶體附件，不再寫入 `runtime/tmp/minecraft/`。缺少圖示或解碼後超過 256 KiB 時使用預設圖片。
 
+Minecraft 玩家外觀的頭像、全身圖及下載連結統一使用 MCHeads。Bot 取得全身圖後以記憶體附件傳送，限制 4 秒及 2 MiB。取圖失敗時仍保留頭像和下載按鈕。
+
 舊 `assets/` JSON、音樂 cache、binary 與功能 Store 是 legacy 資料；新版本不讀取、不搬移也不刪除。受版本控制的 production 靜態圖片路徑由 `PROJECT_ROOT` 解析，不受 CWD 影響。
 
 ## 資料備份與恢復

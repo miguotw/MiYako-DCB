@@ -239,10 +239,20 @@ test('一言 API 失敗時使用共用錯誤回覆', async () => {
     assert.match(payload.components[0].toJSON().components[1].content, /一言 API 無法連線.*\n> .*\n> ```\n> [0-9a-f-]{36}\n> ```$/);
 });
 
+const heroPng = fs.readFileSync(path.join(__dirname, '../assets/minecraft/default_icon.png'));
+
 test('Minecraft 玩家外觀以 Components V2 顯示頭像、全身圖、來源和下載按鈕', async () => {
     const command = require('../src/commands/minecraft').createCommand(config);
     const player = createInteraction({ subcommand: '玩家外觀資訊', '玩家名稱': 'Steve' });
-    await command.execute(player, {});
+    const http = createHttpClient({ transport: async request => {
+        assert.equal(request.url, 'https://mc-heads.net/body/Steve');
+        assert.equal(request.responseType, 'arraybuffer');
+        assert.equal(request.maxContentLength, 2 * 1024 * 1024);
+        assert.equal(request.maxRedirects, 0);
+        assert.ok(request.signal);
+        return { data: heroPng };
+    } });
+    await command.execute(player, { http });
     assert.equal(player.replies.length, 1);
     const [method, payload] = player.replies[0];
     assert.equal(method, 'editReply');
@@ -260,15 +270,58 @@ test('Minecraft 玩家外觀以 Components V2 顯示頭像、全身圖、來源�
     const [header, gallery, source] = card.components;
     assert.match(header.components[0].content, /^### .*玩家外觀 - Steve$/);
     assert.equal(header.accessory.type, ComponentType.Thumbnail);
-    assert.equal(header.accessory.media.url, 'https://minotar.net/avatar/Steve/64.png');
+    assert.equal(header.accessory.media.url, 'https://mc-heads.net/avatar/Steve/64');
     assert.equal(gallery.items.length, 1);
-    assert.equal(gallery.items[0].media.url, 'https://starlightskins.lunareclipse.studio/render/default/Steve/full');
-    assert.match(source.content, /使用 Minotar 與 StarLight Skins API/);
+    assert.equal(gallery.items[0].media.url, 'attachment://minecraft-hero.png');
+    assert.deepEqual(payload.files, [{ attachment: heroPng, name: 'minecraft-hero.png' }]);
+    assert.match(source.content, /使用 MCHeads API/);
     assert.equal(row.components.length, 1);
     const [download] = row.components;
     assert.equal(download.style, ButtonStyle.Link);
     assert.equal(download.label, '下載 Steve 的外觀');
-    assert.equal(download.url, 'https://minotar.net/download/Steve');
+    assert.equal(download.url, 'https://mc-heads.net/download/Steve');
+});
+
+test('Minecraft MCHeads 無法提供全身圖時保留頭像和下載按鈕', async () => {
+    const command = require('../src/commands/minecraft').createCommand(config);
+    const missing = Object.assign(new Error('404'), { isAxiosError: true, response: { status: 404 } });
+    const oversized = Buffer.concat([heroPng, Buffer.alloc(2097152), heroPng]);
+    for (const data of [missing, Buffer.from('<html>error</html>'), oversized]) {
+        const player = createInteraction({ subcommand: '玩家外觀資訊', '玩家名稱': 'MiGuo' });
+        const urls = [];
+        const http = createHttpClient({ transport: async ({ url }) => {
+            urls.push(url);
+            if (data instanceof Error) throw data;
+            return { data };
+        } });
+        await command.execute(player, { http });
+        assert.deepEqual(urls, ['https://mc-heads.net/body/MiGuo']);
+        const [, payload] = player.replies[0];
+        assert.deepEqual(payload.files, []);
+        const [card, row] = payload.components.map(item => item.toJSON());
+        assert.equal(card.components[0].accessory.media.url, 'https://mc-heads.net/avatar/MiGuo/64');
+        assert.match(card.components[1].content, /暫時無法載入/);
+        assert.equal(card.components[2].content, '-# 使用 MCHeads API');
+        assert.equal(row.components[0].url, 'https://mc-heads.net/download/MiGuo');
+    }
+});
+
+test('Minecraft 玩家名稱含路徑時直接驗證，取消時停止取圖', async () => {
+    const command = require('../src/commands/minecraft').createCommand(config);
+    const controller = new AbortController();
+    let calls = 0;
+    const http = createHttpClient({ transport: async () => {
+        calls++;
+        controller.abort(new Error('停止查詢'));
+    } });
+    const invalid = createInteraction({ subcommand: '玩家外觀資訊', '玩家名稱': '../Steve' });
+    await command.execute(invalid, { http });
+    assert.equal(calls, 0);
+    assert.match(JSON.stringify(invalid.replies), /有效的 Minecraft 玩家名稱/);
+    const player = createInteraction({ subcommand: '玩家外觀資訊', '玩家名稱': 'MiGuo' });
+    await command.execute(player, { http, signal: controller.signal });
+    assert.equal(calls, 1);
+    assert.match(JSON.stringify(player.replies), /停止查詢/);
 });
 
 test('Minecraft 玩家外觀回覆失敗時使用共用錯誤回覆', async () => {
@@ -279,7 +332,7 @@ test('Minecraft 玩家外觀回覆失敗時使用共用錯誤回覆', async () =
         if (!payload.embeds) throw new Error('Discord 回覆失敗');
         return editReply(payload);
     };
-    await command.execute(player, {});
+    await command.execute(player, { http: { get: async () => ({ data: heroPng }) } });
     const [method, payload] = player.replies[0];
     assert.equal(method, 'editReply');
     assert.match(payload.components[0].toJSON().components[1].content, /Discord 回覆失敗/);
