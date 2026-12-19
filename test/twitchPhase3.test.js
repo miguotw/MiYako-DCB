@@ -117,10 +117,12 @@ test('Twitch 新通知、重啟後混合格式更新、離線與停止追蹤', a
     let live = true;
     const jobs = new Map();
     const messages = new Map();
+    let sentCount = 0;
     const guild = { id: 'guild', roles: { cache: new Map([['123', { id: '123' }]]) } };
     const channel = {
         messages: { fetch: async id => messages.get(id) },
         async send(payload) {
+            sentCount++;
             const message = {
                 id: 'new', guild, channelId: 'channel', flags: new MessageFlagsBitField(payload.flags),
                 async edit(next) {
@@ -157,7 +159,15 @@ test('Twitch 新通知、重啟後混合格式更新、離線與停止追蹤', a
         }
     });
     const stop = await create().initializer(client, context);
+    const update = context.store.twitchStream.update;
+    context.store.twitchStream.update = async () => { throw new Error('disk'); };
     await jobs.get('twitchStream.check')({});
+    assert.equal(store.notifications.length, 0);
+    context.store.twitchStream.update = update;
+    await jobs.get('twitchStream.check')({});
+    await jobs.get('twitchStream.edit')();
+    assert.equal(sentCount, 1);
+    assert.equal(store.notifications.length, 1);
     const message = messages.get('new');
     const parts = () => message.components[0].components;
     const checkFooter = () => {

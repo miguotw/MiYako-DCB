@@ -3,6 +3,7 @@ const {
     MediaGalleryBuilder, MediaGalleryItemBuilder, MessageFlags, SeparatorBuilder, TextDisplayBuilder, escapeMarkdown
 } = require('discord.js');
 const { addTextDisplaysWithOverflow } = require('./textDisplay');
+const { missingDiscordResource } = require('./discordResource');
 
 function createDataCollectionViews(config) {
 const configCommands = config.commands;
@@ -161,7 +162,7 @@ function createAdminPanelPayload(record, description, page, totalPages, message)
 
 async function syncAdminPanels(client, record, repository) {
     if (!repository) throw new Error('同步資料收集面板缺少 repository。');
-    const channel = await client.channels.fetch(record.adminChannelID).catch(() => null);
+    const channel = await client.channels.fetch(record.adminChannelID);
     if (!channel || typeof channel.send !== 'function') throw new Error('找不到資料收集管理面板頻道。');
     const pages = paginateLines(createSubmissionLines(record));
     const oldIDs = [...(record.adminPageMessageIDs || [])];
@@ -169,16 +170,24 @@ async function syncAdminPanels(client, record, repository) {
 
     for (let index = 0; index < pages.length; index++) {
         const existing = oldIDs[index]
-            ? await channel.messages?.fetch(oldIDs[index]).catch(() => null)
+            ? await channel.messages.fetch(oldIDs[index]).catch(missingDiscordResource)
             : null;
         const payload = createAdminPanelPayload(record, pages[index], index, pages.length, existing);
         const message = existing ? await existing.edit(payload) : await channel.send(payload);
         nextIDs.push(message.id);
-        await repository.update(record.guildID, record.id, current => { current.adminPageMessageIDs = [...nextIDs]; });
+        // 後續分頁若暫時無法讀取，保留其 ID 供下次重試。
+        try {
+            await repository.update(record.guildID, record.id, current => {
+                current.adminPageMessageIDs = [...nextIDs, ...oldIDs.slice(index + 1)];
+            });
+        } catch (error) {
+            if (!existing) await message.delete().catch(missingDiscordResource);
+            throw error;
+        }
     }
     for (const obsoleteID of oldIDs.slice(pages.length)) {
-        const message = await channel.messages?.fetch(obsoleteID).catch(() => null);
-        if (message) await message.delete().catch(() => {});
+        const message = await channel.messages.fetch(obsoleteID).catch(missingDiscordResource);
+        if (message) await message.delete().catch(missingDiscordResource);
     }
     await repository.update(record.guildID, record.id, current => {
         current.adminPageMessageIDs = nextIDs;
@@ -188,10 +197,12 @@ async function syncAdminPanels(client, record, repository) {
 }
 
 async function deleteAdminPanels(client, record) {
-    const channel = await client.channels.fetch(record.adminChannelID).catch(() => null);
-    for (const messageID of record.adminPageMessageIDs || []) {
-        const message = await channel?.messages?.fetch(messageID).catch(() => null);
-        if (message) await message.delete().catch(() => {});
+    if (!record.adminPageMessageIDs?.length) return;
+    const channel = await client.channels.fetch(record.adminChannelID).catch(missingDiscordResource);
+    if (!channel) return;
+    for (const messageID of [...(record.adminPageMessageIDs || [])].reverse()) {
+        const message = await channel.messages.fetch(messageID).catch(missingDiscordResource);
+        if (message) await message.delete().catch(missingDiscordResource);
     }
 }
 

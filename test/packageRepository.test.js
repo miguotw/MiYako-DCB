@@ -178,6 +178,14 @@ test('物流更新通知不提及使用者，成功送出後提交 locator 並�
         users: { fetch: async () => null }
     };
     const initializer = createInitializer(loadConfig(), { logTools: { sendLog() {} } });
+    const failing = {
+        ...repository,
+        async markOutboxDelivered() { throw new Error('disk'); }
+    };
+    await assert.rejects(initializer._test.processOutbox(client, failing), AggregateError);
+    await assert.rejects(initializer._test.processOutbox(client, failing), AggregateError);
+    assert.equal(oldDeletes, 0);
+    assert.equal((await repository.getPackage(ownerID, 'p1')).lastNotificationMessageID, 'old-message');
     await initializer._test.processOutbox(client, repository, new AbortController().signal);
 
     assert.equal(sent.length, 1);

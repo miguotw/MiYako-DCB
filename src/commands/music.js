@@ -17,6 +17,7 @@ const {
 } = require('../../util/ytDlpManager');
 const { getGuildState, enqueue, summonToVoiceChannel, togglePause, skipCurrent, isCurrentPanel, elapsedSeconds, restoreGuildState, removeQueuedTracks, clearQueue, beginTrackPreparation, endTrackPreparation } = require('../../util/musicPlayer');
 const { createMusicRepository } = require('../../util/musicRepository');
+const { missingDiscordResource } = require('../../util/discordResource');
 const { addTextDisplaysWithOverflow } = require('../../util/textDisplay');
 const {
     formatDuration, getUploadYear, createProgressBar, paginateQueue,
@@ -363,10 +364,13 @@ async function restorePersistedPlayback(client, context) {
     cleanupOrphanedCache(references);
     for (const snapshot of snapshots) {
         try {
-            const voiceChannel = await client.channels.fetch(snapshot.voiceChannelID).catch(() => null);
-            const panelChannel = await client.channels.fetch(snapshot.panelChannelID).catch(() => null);
+            const voiceChannel = await client.channels.fetch(snapshot.voiceChannelID);
+            const panelChannel = await client.channels.fetch(snapshot.panelChannelID);
             const panelMessage = panelChannel?.messages && snapshot.panelMessageID
-                ? await panelChannel.messages.fetch(snapshot.panelMessageID).catch(() => null) : null;
+                ? await panelChannel.messages.fetch(snapshot.panelMessageID).catch(missingDiscordResource).catch(error => {
+                    sendLog(client, '⚠️ 讀取原音樂面板失敗，將繼續恢復播放。', 'WARN', error);
+                    return null;
+                }) : null;
             if (!voiceChannel || !panelChannel) throw new Error('找不到先前的語音或文字頻道。');
             await restoreGuildState(snapshot, voiceChannel, panelChannel, panelMessage,
                 { ...OPTIONS, signal: context.signal }, createHooks(client, context));
@@ -380,8 +384,8 @@ async function restorePersistedPlayback(client, context) {
         try {
             const state = getState(panel.guildID, client, context);
             if (state.panelMessage) continue;
-            const channel = await client.channels.fetch(panel.channelID).catch(() => null);
-            const message = await channel?.messages?.fetch(panel.messageID).catch(() => null);
+            const channel = await client.channels.fetch(panel.channelID).catch(missingDiscordResource);
+            const message = await channel?.messages?.fetch(panel.messageID).catch(missingDiscordResource);
             if (!message) continue;
             state.panelChannel = channel;
             state.panelMessage = message;

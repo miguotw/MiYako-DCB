@@ -7,6 +7,7 @@ const path = require('node:path');
 const test = require('node:test');
 const { MessageFlags, MessageFlagsBitField } = require('discord.js');
 const { createJsonRepository } = require('../core/jsonRepository');
+const { createScheduler } = require('../core/scheduler');
 const { loadConfig } = require('../core/config');
 const { createRaffleDeadlineCoordinator } = require('../src/modules/event/raffle');
 const { createDataCollectionDeadlineCoordinator } = require('../src/modules/event/data_collection');
@@ -23,6 +24,23 @@ function schedulerStub() {
         }
     };
 }
+
+test('抽選與資料收集的終態工作會釋放 scheduler 與 coordinator 兩層登記', async t => {
+    const scheduler = createScheduler();
+    t.after(() => scheduler.stop());
+    const json = { listKeys: async () => [], read: async () => null };
+    const record = { id: 'removed', guildID: 'guild', deadline: 4102444800, entryDeadline: 4102444800 };
+    for (const create of [createRaffleDeadlineCoordinator, createDataCollectionDeadlineCoordinator]) {
+        const coordinator = create(loadConfig());
+        await coordinator.start({ client: {}, scheduler, store: { raffle: json, dataCollection: json } });
+        const first = coordinator.schedule(record);
+        assert.equal((await first.trigger()).status, 'success');
+        const next = coordinator.schedule(record);
+        assert.notEqual(next, first);
+        assert.equal((await next.trigger()).status, 'success');
+        await coordinator.stop();
+    }
+});
 
 test('抽選先持久化 winners，Discord 失敗重試與重啟不會重新抽選', async t => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'miyako-raffle-deadline-'));

@@ -326,6 +326,41 @@ test('deadline 失敗從五秒開始退避，成功後解除排程', async () =>
     await scheduler.stop();
 });
 
+test('一次性 deadline 只在重試、改期與合併觸發都完成後回收', async () => {
+    const clock = new FakeClock();
+    const scheduler = createScheduler({ clock, logger: silentLogger() });
+    const completed = [];
+    let calls = 0;
+    const options = {
+        name: 'once', deadlineAt: 100,
+        onComplete: handle => completed.push(handle),
+        run: async () => {
+            calls++;
+            if (calls === 1) throw new Error('retry');
+            if (calls === 2) job.reschedule(clock.now + 100);
+        }
+    };
+    const job = scheduler.scheduleDeadline(options);
+    await clock.advance(5100);
+    assert.equal(calls, 2);
+    assert.equal(completed.length, 0);
+    assert.throws(() => scheduler.scheduleDeadline(options), /重複/);
+    await Promise.all([job.trigger(), job.trigger()]);
+    assert.equal(calls, 4);
+    assert.deepEqual(completed, [job]);
+    assert.equal(job.reschedule(6000), false);
+    const next = scheduler.scheduleDeadline(options);
+    await job.stop();
+    assert.throws(() => scheduler.scheduleDeadline(options), /重複/);
+    await next.stop();
+    for (let i = 0; i < 1000; i++) {
+        await scheduler.scheduleDeadline(options).trigger();
+    }
+    assert.equal(completed.length, 1001);
+    assert.equal(clock.timers.size, 0);
+    await scheduler.stop();
+});
+
 test('個別停止 deadline 後可安全重用同一名稱', async () => {
     const clock = new FakeClock();
     const scheduler = createScheduler({ clock, logger: silentLogger() });

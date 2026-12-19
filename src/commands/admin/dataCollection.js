@@ -7,6 +7,7 @@ const { createReplyTools } = require('../../../core/Reply');
 const { createLogTools } = require('../../../core/sendLog');
 const { createDataCollectionRepository } = require('../../../util/dataCollectionRepository');
 const { createDataCollectionViews } = require('../../../util/dataCollectionViews');
+const { missingDiscordResource } = require('../../../util/discordResource');
 const {
     fetchSourceMessage, findImageURLs, parseDeadline: parseDeadlineInput,
     parseMentionTargets: parseMentionTargetsInput, resolveMentionedUsers
@@ -81,9 +82,9 @@ function createSubmitModal(record, userID) {
 }
 
 async function disablePublicPanel(client, record) {
-    const channel = await client.channels.fetch(record.publicChannelID).catch(() => null);
-    const message = await channel?.messages?.fetch(record.publicMessageID).catch(() => null);
-    if (message) await message.edit(createPublicPanelPayload(record, { message, disabled: true })).catch(() => {});
+    const channel = await client.channels.fetch(record.publicChannelID).catch(missingDiscordResource);
+    const message = await channel?.messages.fetch(record.publicMessageID).catch(missingDiscordResource);
+    if (message) await message.edit(createPublicPanelPayload(record, { message, disabled: true })).catch(missingDiscordResource);
 }
 
 function canManageCollection(interaction, record) {

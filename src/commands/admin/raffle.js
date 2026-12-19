@@ -4,6 +4,7 @@ const { createReplyTools } = require('../../../core/Reply');
 const { createLogTools } = require('../../../core/sendLog');
 const { createRaffleRepository } = require('../../../util/raffleRepository');
 const { createRaffleViews } = require('../../../util/raffleViews');
+const { missingDiscordResource } = require('../../../util/discordResource');
 const {
     fetchSourceMessage, findImageURLs, parseDeadline: parseDeadlineInput, parseMentionTargets, resolveMentionedUsers
 } = require('../../../util/discordCommandInput');
@@ -85,11 +86,18 @@ const command = {
                 whitelistUserIDs,
                 blacklistUserIDs
             });
+            let message;
             try {
-                const message = await channel.send(createRafflePayload(raffle));
+                message = await channel.send(createRafflePayload(raffle));
                 await repository(context).update(interaction.guildId, raffle.id, current => { current.messageID = message.id; });
                 scheduleRaffle({ ...raffle, messageID: message.id });
             } catch (error) {
+                if (message) {
+                    try { await message.delete().catch(missingDiscordResource); }
+                    catch (cleanupError) {
+                        throw new AggregateError([error, cleanupError], `抽選建立失敗，公告 ${message.id} 未能撤回，請管理員確認。`);
+                    }
+                }
                 await repository(context).remove(interaction.guildId, raffle.id);
                 throw error;
             }

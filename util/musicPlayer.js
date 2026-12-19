@@ -210,7 +210,7 @@ function clearInactivityTimer(state) {
  * preparingTracks 可防止下載尚未完成時被當作空序列退出。
  */
 function refreshInactivityTimer(state) {
-    if (!isInactive(state)) {
+    if (state.shuttingDown || !isInactive(state)) {
         clearInactivityTimer(state);
         return;
     }
@@ -411,15 +411,16 @@ async function handleLiveInterruption(state, error, generation = state.playbackG
 
 /** 應用層重連採固定五秒重試；同一 guild 同時間只允許一個 recovery timer。 */
 function scheduleRecovery(state) {
-    if (state.recoveryTimer) return;
+    if (state.shuttingDown || state.recoveryTimer) return;
     pauseForRecovery(state);
     persistState(state);
     state.recoveryTimer = setTimeout(async () => {
         state.recoveryTimer = null;
         try {
             const channel = await state.hooks.getVoiceChannel?.(state);
-            if (!channel) return;
+            if (state.shuttingDown || !channel) return;
             await connect(state, channel);
+            if (state.shuttingDown) return;
             const resumed = await resumeRecoveredPlayback(state);
             await state.hooks.notifyPlaybackStatus?.(
                 state,
@@ -673,6 +674,7 @@ function skipCurrent(state) {
 /** 定期保存播放秒數並更新面板；最短五秒以控制磁碟與 Discord API 負載。 */
 function startProgressUpdates(state) {
     stopProgressUpdates(state);
+    if (state.shuttingDown) return;
     const delay = Math.max(Number(state.options.panelUpdateSeconds) || 10, 5) * 1000;
     state.progressTimer = setInterval(() => { persistState(state); state.hooks.updatePanel?.(state); }, delay);
     state.progressTimer.unref?.();
@@ -736,13 +738,16 @@ function cleanupState(state, remove = false) {
     state.current = null; state.queue = []; state.resumeAfterRecovery = false;
     state.paused = false; state.liveStatus = null; state.liveRetryStartedAt = 0; state.liveRetryAttempt = 0;
     state.liveHandlingKeys.clear();
-    state.hooks.persistSnapshot?.(state, null, { immediate: true });
+    const deletion = state.hooks.persistSnapshot?.(state, null, { immediate: true });
+    deletion?.catch?.(error => state.hooks.onPersistenceError?.(state, error));
     if (remove) guildStates.delete(state.guildID);
 }
 
 /** 在關閉語音前同步保存所有 guild 的 current、queue 與播放進度。 */
 async function snapshotAllGuildStates() {
-    await Promise.all([...guildStates.values()].map(state => persistState(state, true)));
+    const results = await Promise.allSettled([...guildStates.values()].map(async state => persistState(state, true)));
+    const errors = results.filter(result => result.status === 'rejected').map(result => result.reason);
+    if (errors.length) throw new AggregateError(errors, '音樂快照保存失敗。');
 }
 
 /** 先凍結播放器狀態再保存，避免取消 child 產生的 Idle/Error 在快照前換曲。 */
@@ -750,6 +755,10 @@ async function prepareAllPlayersForShutdown() {
     for (const state of guildStates.values()) {
         state.shuttingDown = true;
         clearLiveRetryTimer(state);
+        stopProgressUpdates(state);
+        clearInactivityTimer(state);
+        if (state.recoveryTimer) clearTimeout(state.recoveryTimer);
+        state.recoveryTimer = null;
     }
     await snapshotAllGuildStates();
 }
@@ -759,21 +768,27 @@ async function prepareAllPlayersForShutdown() {
  * player 與語音連線。此流程刻意保留 cache 與 snapshot，供下次啟動恢復。
  */
 async function shutdownAllPlayers() {
-    await prepareAllPlayersForShutdown();
+    // 最後一次快照失敗仍須關閉串流與語音連線，再向 runtime 回報。
+    const errors = [];
+    try { await prepareAllPlayersForShutdown(); }
+    catch (error) { errors.push(error); }
     await Promise.all([...guildStates.values()].map(state => (
         stopLiveWork(state, new Error('應用程式正在關閉。')).catch(() => {})
     )));
     for (const state of guildStates.values()) {
-        stopProgressUpdates(state);
-        if (state.recoveryTimer) clearTimeout(state.recoveryTimer);
-        state.recoveryTimer = null;
-        clearInactivityTimer(state);
-        state.player.stop(true);
-        state.resource?.playStream?.destroy?.();
-        state.connection?.destroy();
+        for (const release of [
+            () => state.player.stop(true),
+            () => state.resource?.playStream?.destroy?.(),
+            () => state.connection?.destroy()
+        ]) {
+            try { release(); }
+            catch (error) { errors.push(error); }
+        }
         state.connection = null;
         state.voiceChannel = null;
+        state.resource = null;
     }
+    if (errors.length) throw new AggregateError(errors, '音樂播放器關閉時發生錯誤。');
 }
 function isCurrentPanel(state, messageID) { return Boolean(state.panelMessage?.id && state.panelMessage.id === messageID); }
 module.exports = { guildStates, getGuildState, enqueue, summonToVoiceChannel, togglePause, skipCurrent, cleanupState, snapshotAllGuildStates, prepareAllPlayersForShutdown, shutdownAllPlayers, isCurrentPanel, elapsedSeconds, restoreGuildState, handleVoiceStateUpdate, removeQueuedTracks, clearQueue, beginTrackPreparation, endTrackPreparation };

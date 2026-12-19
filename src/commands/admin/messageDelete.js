@@ -1,4 +1,5 @@
 const { SlashCommandBuilder, EmbedBuilder } = require('discord.js');
+const { setTimeout: delay } = require('node:timers/promises');
 const { createCommandPolicy } = require('../../../core/commandPolicy');
 const { createLogTools } = require('../../../core/sendLog');
 const { createReplyTools } = require('../../../core/Reply');
@@ -15,23 +16,6 @@ const EMBED_EMOJI = configCommands.messageDelete.emoji;
 const DELETE_LIMIT = Math.min(configCommands.messageDelete.deleteLimit || 100, 100); //讀取最大刪除數量，當設定值超過 100 時，限制最大值為 100
 const DISCORD_BULK_DELETE_LIMIT_MS = 14 * 24 * 60 * 60 * 1000;
 const MESSAGE_DELETE_DELAY_MS = 1000;
-
-async function deleteMessagesIndividually(interaction, messages) {
-    let deletedCount = 0;
-
-    for (const message of messages) {
-        try {
-            await message.delete();
-            deletedCount++;
-
-            await new Promise(resolve => setTimeout(resolve, MESSAGE_DELETE_DELAY_MS));
-        } catch (error) {
-            throw new Error(`無法刪除訊息 ID: ${message.id}`, { cause: error });
-        }
-    }
-
-    return deletedCount;
-}
 
 async function getMessageChannel(interaction) {
     const channel = interaction.channel || await interaction.client.channels.fetch(interaction.channelId).catch(() => null);
@@ -52,10 +36,19 @@ const command = {
                 .setDescription(`要刪除的訊息數量 (1~${DELETE_LIMIT})`)
                 .setRequired(true)
         ),
-    async execute(interaction, _context) {
+    async execute(interaction, { signal } = {}) {
 
         //啟用延遲回覆
         await interaction.deferReply({ ephemeral: true });
+        let deletedCount = 0;
+        async function deleteIndividually(messages) {
+            for (const [index, message] of messages.entries()) {
+                if (index) await delay(MESSAGE_DELETE_DELAY_MS, undefined, { signal });
+                signal?.throwIfAborted();
+                await message.delete();
+                deletedCount++;
+            }
+        }
 
         try {
             const isGuildCommand = interaction.inGuild();
@@ -81,7 +74,7 @@ const command = {
                 ephemeral: true
             });
 
-            let deletedCount = 0;
+            signal?.throwIfAborted();
             const channel = await getMessageChannel(interaction);
 
             // 私訊中只能刪除 Bot 自己發出的訊息。
@@ -92,7 +85,7 @@ const command = {
                     .filter(message => message.id !== progressMessage.id)
                     .first(amount);
 
-                deletedCount = await deleteMessagesIndividually(interaction, botMessages);
+                await deleteIndividually(botMessages);
 
                 return infoReply(interaction, `已成功刪除 ${deletedCount} 條由 Bot 發出的訊息！`);
             }
@@ -105,7 +98,7 @@ const command = {
             const oldMessages = [];
 
             messages.forEach(message => {
-                if (Date.now() - message.createdTimestamp <= DISCORD_BULK_DELETE_LIMIT_MS) {
+                if (Date.now() - message.createdTimestamp < DISCORD_BULK_DELETE_LIMIT_MS) {
                     recentMessages.push(message);
                 } else {
                     oldMessages.push(message);
@@ -114,19 +107,24 @@ const command = {
 
             // 批量刪除 14 天內的訊息
             if (recentMessages.length > 0) {
-                await channel.bulkDelete(recentMessages, true);
-                deletedCount += recentMessages.length;
+                signal?.throwIfAborted();
+                const deleted = await channel.bulkDelete(recentMessages, true);
+                deletedCount += deleted.size;
             }
 
             // 逐條刪除超過 14 天的訊息
-            deletedCount += await deleteMessagesIndividually(interaction, oldMessages);
+            await deleteIndividually(oldMessages);
 
             // 完成狀態使用全專案一致的成功回覆樣式。
             return infoReply(interaction, `已成功刪除 ${deletedCount} 條訊息！`);
 
         } catch (error) {
-            // 錯誤處理
-            return errorReply(interaction, error, { context: '刪除 Discord 訊息' });
+            if (signal?.aborted && (error === signal.reason || error.cause === signal.reason)) {
+                return validationReply(interaction, `已停止刪除，已刪除 ${deletedCount} 條訊息。`);
+            }
+            return errorReply(interaction, new Error(`刪除中斷，已刪除 ${deletedCount} 條訊息。`, { cause: error }), {
+                context: '刪除 Discord 訊息'
+            });
         }
     }
 };

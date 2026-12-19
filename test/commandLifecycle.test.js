@@ -466,11 +466,36 @@ test('管理查詢與近期訊息刪除皆完成 Discord 生命週期', async ()
     const currentChannel = {
         id: '23456789012345678',
         messages: { fetch: async () => messages },
-        bulkDelete: async items => assert.equal(items.length, 2)
+        bulkDelete: async items => {
+            assert.equal(items.length, 2);
+            return new Collection([['a', items[0]]]);
+        }
     };
     const deletion = createInteraction({ '數量': 2, currentChannel });
     await require('../src/commands/admin/messageDelete').createCommand(config).execute(deletion, {});
     assert.equal(deletion.replies.at(-1)[0], 'editReply');
+    assert.match(JSON.stringify(deletion.replies.at(-1)), /已成功刪除 1 條/);
+});
+
+test('刪除舊訊息在取消或部分失敗時停止，回報已完成數量', async () => {
+    const command = require('../src/commands/admin/messageDelete').createCommand(config);
+    for (const cancel of [true, false]) {
+        const controller = new AbortController();
+        const deleted = [];
+        const messages = new Collection(['a', 'b'].map(id => [id, {
+            id, createdTimestamp: Date.now() - 14 * 86400000,
+            async delete() {
+                deleted.push(id);
+                if (cancel) setImmediate(() => controller.abort());
+                else throw new Error('Discord failure');
+            }
+        }]));
+        const interaction = createInteraction({ '數量': 2, currentChannel: { messages: { fetch: async () => messages } } });
+        await command.execute(interaction, { signal: controller.signal });
+        assert.deepEqual(deleted, ['a']);
+        const reply = JSON.stringify(interaction.replies.at(-1));
+        assert.match(reply, cancel ? /已停止刪除，已刪除 1 條/ : /刪除中斷，已刪除 0 條/);
+    }
 });
 
 test('管理公告依序發送來源圖片，僅明確選擇所有人時允許群體通知', async () => {

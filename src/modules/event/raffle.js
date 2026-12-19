@@ -69,6 +69,9 @@ function createRaffleDeadlineCoordinator(config) {
             name,
             deadlineAt,
             timeoutMs: 25_000,
+            onComplete: completed => {
+                if (handles.get(name) === completed) handles.delete(name);
+            },
             run: () => process(String(raffle.guildID), String(raffle.id))
         });
         handles.set(name, handle);

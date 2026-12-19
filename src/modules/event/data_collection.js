@@ -3,6 +3,7 @@
 const { createLogTools } = require('../../../core/sendLog');
 const { createDataCollectionRepository } = require('../../../util/dataCollectionRepository');
 const { createDataCollectionViews } = require('../../../util/dataCollectionViews');
+const { missingDiscordResource } = require('../../../util/discordResource');
 
 function createDataCollectionDeadlineCoordinator(config) {
     const { sendLog } = createLogTools(config);
@@ -35,7 +36,7 @@ function createDataCollectionDeadlineCoordinator(config) {
     }
 
     async function restorePublicPanel(record) {
-        const channel = await context.client.channels.fetch(record.publicChannelID).catch(() => null);
+        const channel = await context.client.channels.fetch(record.publicChannelID);
         if (!channel || typeof channel.send !== 'function') throw new Error('找不到可重建公開資料收集面板的頻道。');
         const sent = [];
         let panel;
@@ -69,7 +70,7 @@ function createDataCollectionDeadlineCoordinator(config) {
         if (!await adminPanelsExist(record)) {
             if (publicMessage) {
                 await publicMessage.edit(createPublicPanelPayload(record, { message: publicMessage, disabled: true }))
-                    .catch(() => {});
+                    .catch(missingDiscordResource);
             }
             await deleteAdminPanels(context.client, record);
             await repository.remove(record.guildID, record.id);
@@ -125,6 +126,9 @@ function createDataCollectionDeadlineCoordinator(config) {
             name,
             deadlineAt,
             timeoutMs: 25_000,
+            onComplete: completed => {
+                if (handles.get(name) === completed) handles.delete(name);
+            },
             run: async () => {
                 const latest = await repository.get(String(record.guildID), String(record.id));
                 if (latest) await reconcile(latest);

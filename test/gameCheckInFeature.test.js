@@ -799,6 +799,50 @@ test('真實 repository 與 coordinator 可在重啟補跑後持久化結果及�
     await coordinator.stop();
 });
 
+test('平台和 DM 已成功但寫入失敗時，下一輪只重試提交且不保留憑證', async t => {
+    const item = { id: 'dm', userID: 'user', date: '2026-07-21', result: { outcomes: [] } };
+    let completed = false;
+    let delivered = false;
+    let attempts = 0;
+    let sends = 0;
+    const repository = {
+        async listDuePlatforms() { return completed ? [] : [{ userID: 'user', platform: 'hoyolab' }]; },
+        async reservePlatform() { return { id: 'r', userID: 'user', credential: 'fake', gameIDs: [] }; },
+        async completePlatform(identity) {
+            assert.equal('credential' in identity, false);
+            if (!completed && !this.retried) {
+                this.retried = true;
+                throw new Error('write failed');
+            }
+            completed = true;
+        },
+        async finalizeReady() {},
+        async listDueOutbox() { return delivered ? [] : [item]; },
+        async prepareOutboxDelivery() { return item; },
+        async markOutboxDelivered() {
+            if (!this.dmRetried) {
+                this.dmRetried = true;
+                throw new Error('write failed');
+            }
+            delivered = true;
+        }
+    };
+    const coordinator = createGameCheckInDeadlineCoordinator(config, {
+        repositoryFactory: () => repository, logTools: { sendLog() {} },
+        adapters: { run: { hoyolab: async () => { attempts++; return item.result; } } }
+    });
+    t.after(await coordinator.start({
+        store: { gameCheckIn: {} },
+        client: { users: { fetch: async () => ({ send: async () => { sends++; } }) } },
+        scheduler: { scheduleDeadline: () => ({ async stop() {} }) }
+    }));
+    await assert.rejects(coordinator._test.processDue(item.date, 0), /write failed/);
+    await coordinator._test.processDue(item.date, 0);
+    await assert.rejects(coordinator._test.deliverOutbox(), AggregateError);
+    await coordinator._test.deliverOutbox();
+    assert.deepEqual({ attempts, sends, completed, delivered }, { attempts: 1, sends: 1, completed: true, delivered: true });
+});
+
 test('DM 永久拒絕會停止 outbox，暫時錯誤則保留重試', async () => {
     for (const code of [50007, 500]) {
         const failures = [];

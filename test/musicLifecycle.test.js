@@ -14,13 +14,38 @@ const { createStoreRegistry } = require('../core/storeRegistry');
 const {
     guildStates, getGuildState, summonToVoiceChannel, togglePause, removeQueuedTracks, clearQueue,
     beginTrackPreparation, endTrackPreparation, handleVoiceStateUpdate,
-    cleanupState, isCurrentPanel, restoreGuildState, skipCurrent
+    cleanupState, isCurrentPanel, restoreGuildState, skipCurrent, shutdownAllPlayers
 } = require('../util/musicPlayer');
 const {
     CACHE_DIRECTORY, resolveBinaryPath, setProcessManager, cleanupOrphanedCache,
     ensureCacheCapacity, setProtectedCachePaths
 } = require('../util/ytDlpManager');
 const { createCommand } = require('../src/commands/music');
+
+test('關機快照失敗仍釋放所有播放器，清除快照失敗交由 hook 記錄', async t => {
+    const released = [];
+    const errors = [];
+    const states = ['first', 'second'].map(id => getGuildState(id, {}, {
+        async persistSnapshot() { if (id === 'first') throw new Error('disk'); },
+        onPersistenceError: (_state, error) => errors.push(error.message)
+    }));
+    t.after(() => states.forEach(state => guildStates.delete(state.guildID)));
+    for (const state of states) {
+        state.connection = { destroy: () => released.push(state.guildID) };
+        state.progressTimer = setInterval(() => {}, 60000).unref();
+        state.inactivityTimer = setTimeout(() => {}, 60000).unref();
+    }
+    await assert.rejects(shutdownAllPlayers(), AggregateError);
+    assert.deepEqual(released, ['first', 'second']);
+    for (const state of states) {
+        assert.equal(state.connection, null);
+        assert.equal(state.progressTimer, null);
+        assert.equal(state.inactivityTimer, null);
+        cleanupState(state, true);
+    }
+    await Promise.resolve();
+    assert.deepEqual(errors, ['disk']);
+});
 
 test('快照寫入失敗後仍提交最新版本，其他 guild 不受阻塞', async () => {
     const command = createCommand(loadConfig());

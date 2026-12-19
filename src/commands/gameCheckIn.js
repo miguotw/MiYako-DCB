@@ -12,6 +12,7 @@ const {
 } = require('discord.js');
 const { createReplyTools } = require('../../core/Reply');
 const { createLogTools } = require('../../core/sendLog');
+const { missingDiscordResource } = require('../../util/discordResource');
 const {
     buildHoyolabCookie,
     GameCheckInAdapterError,
@@ -75,9 +76,9 @@ function createCommand(config, {
     async function fetchPanelMessage(client, panel) {
         let channel = client.channels?.cache?.get(panel.channelID);
         if (!channel && typeof client.channels?.fetch === 'function') {
-            channel = await client.channels.fetch(panel.channelID).catch(() => null);
+            channel = await client.channels.fetch(panel.channelID).catch(missingDiscordResource);
         }
-        return channel?.messages?.fetch?.(panel.messageID).catch(() => null) || null;
+        return channel?.messages?.fetch?.(panel.messageID).catch(missingDiscordResource) || null;
     }
 
     async function disableReplacedPanels(client, panels) {

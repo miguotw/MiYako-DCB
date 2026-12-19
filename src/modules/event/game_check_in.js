@@ -184,6 +184,8 @@ function createGameCheckInDeadlineCoordinator(config, {
     let context = null;
     let repository = null;
     let handle = null;
+    const pendingResults = new Map();
+    const pendingDeliveries = new Map();
 
     function timing(epoch = now()) {
         const date = dateKeyAt(epoch, timezone);
@@ -219,10 +221,20 @@ function createGameCheckInDeadlineCoordinator(config, {
                 }]
             };
         }
-        await repository.completePlatform(reservation, result);
+        // 只保留提交所需的識別資訊，不在重試期間持有解密後的憑證。
+        const { id, userID, platform, generation, credentialRevision, gameIDs } = reservation;
+        const identity = { id, userID, platform, date, generation, credentialRevision, gameIDs };
+        pendingResults.set(identity.id, { identity, result });
+        await repository.completePlatform(identity, result);
+        pendingResults.delete(identity.id);
     }
 
     async function processDue(date, scheduledAt, signal) {
+        for (const [id, { identity, result }] of pendingResults) {
+            throwIfAborted(signal);
+            await repository.completePlatform(identity, result);
+            pendingResults.delete(id);
+        }
         const due = await repository.listDuePlatforms(date, scheduledAt);
         if (!due.length) return repository.finalizeReady(date);
         const grouped = new Map();
@@ -316,15 +328,32 @@ function createGameCheckInDeadlineCoordinator(config, {
         }
     }
 
-    async function deliverOutbox() {
+    async function deliverOutbox(signal) {
+        const errors = [];
+        async function confirm(userID, id) {
+            try {
+                await repository.markOutboxDelivered(userID, id);
+                pendingDeliveries.delete(id);
+            } catch (error) {
+                pendingDeliveries.set(id, userID);
+                errors.push(error);
+            }
+        }
+        for (const [id, userID] of pendingDeliveries) {
+            throwIfAborted(signal);
+            await confirm(userID, id);
+        }
         for (const due of await repository.listDueOutbox()) {
+            throwIfAborted(signal);
+            if (pendingDeliveries.has(due.id)) continue;
             const item = await repository.prepareOutboxDelivery(due.userID, due.id);
             if (!item) continue;
             try {
                 const user = await context.client.users.fetch(String(due.userID));
+                throwIfAborted(signal);
                 await user.send(resultPayload(config, item));
-                await repository.markOutboxDelivered(due.userID, due.id);
             } catch (error) {
+                throwIfAborted(signal);
                 const permanent = isPermanentDiscordDmError(error);
                 await repository.markOutboxFailed(due.userID, due.id, { permanent });
                 sendLog(
@@ -332,8 +361,11 @@ function createGameCheckInDeadlineCoordinator(config, {
                     permanent ? '⚠️ 遊戲簽到結果 DM 因使用者隱私設定無法送達。' : '⚠️ 遊戲簽到結果 DM 暫時無法送達。',
                     'WARN'
                 );
+                continue;
             }
+            await confirm(due.userID, due.id);
         }
+        if (errors.length) throw new AggregateError(errors, '簽到結果已送達，待重新保存通知狀態。');
     }
 
     async function nextDeadline() {
@@ -352,9 +384,15 @@ function createGameCheckInDeadlineCoordinator(config, {
     async function reconcile({ signal } = {}) {
         const current = now();
         const { date, todayAt } = timing(current);
-        await deliverOutbox();
+        let deliveryError;
+        try { await deliverOutbox(signal); }
+        catch (error) {
+            throwIfAborted(signal);
+            deliveryError = error;
+        }
         if (current >= todayAt) await processDue(date, todayAt, signal);
-        await deliverOutbox();
+        if (deliveryError) throw deliveryError;
+        await deliverOutbox(signal);
         await syncPanels();
         handle?.reschedule(await nextDeadline());
     }
@@ -397,6 +435,8 @@ function createGameCheckInDeadlineCoordinator(config, {
         const currentHandle = handle;
         handle = null;
         await currentHandle?.stop();
+        pendingResults.clear();
+        pendingDeliveries.clear();
         repository = null;
         context = null;
     }

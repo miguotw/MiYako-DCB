@@ -44,6 +44,35 @@ test('關鍵字同一 guild/channel/group 最多一個 pending，不同 key 互�
     assert.equal(await first, true);
 });
 
+test('臨時語音移動失敗且清理遇到暫時錯誤時保留紀錄，重新確認無人後才刪除', async t => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'miyako-voice-retry-'));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const json = createJsonRepository({ directory: path.join(root, 'voice'), schemaVersion: 1 });
+    const repository = createTemporaryVoiceRepository(json);
+    let attempts = 0;
+    const channel = {
+        id: 'new', type: 2, members: { size: 0 },
+        async delete() {
+            if (++attempts === 1) throw Object.assign(new Error('temporary'), { status: 503 });
+        }
+    };
+    const guild = { id: 'guild', channels: { create: async () => channel, cache: new Map([['new', channel]]) } };
+    const client = { guilds: { cache: new Map([['guild', guild]]) }, on() {}, off() {} };
+    let job;
+    const scheduler = { scheduleDeadline(descriptor) { job = descriptor; return { async stop() {} }; } };
+    const initializer = createTemporaryVoiceInitializer(loadConfig());
+    t.after(await initializer(client, { scheduler, store: { temporaryVoice: json } }));
+    await repository.setEntrance('guild', 'entrance');
+    await initializer._test.handleVoiceStateUpdate(client, {}, {
+        guild, channelId: 'entrance', channel: { guild, id: 'entrance', permissionOverwrites: { cache: [] } },
+        member: { id: 'u', user: { tag: 'user' }, voice: { channelId: 'entrance', async setChannel() { throw new Error('move'); } } }
+    });
+    assert.ok((await repository.readGuild('guild')).channels.new.emptySince);
+    await job.run();
+    assert.equal(attempts, 2);
+    assert.equal((await repository.readGuild('guild')).channels.new, undefined);
+});
+
 test('臨時語音刪除前成員返回時不刪頻道並提高 generation', async t => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'miyako-temp-voice-'));
     t.after(() => fs.rmSync(root, { recursive: true, force: true }));

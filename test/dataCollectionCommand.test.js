@@ -54,6 +54,18 @@ test('長篇介紹完整放入附件，V2 停用時替換附件，舊面板只�
     assert.equal(legacy.components[0].toJSON().components[0].disabled, true);
 });
 
+test('新管理面板寫入失敗時撤回新頁，已存在的頁面不受影響', async () => {
+    let deleted = 0;
+    const channel = {
+        async send() { return { id: 'new', async delete() { deleted++; } }; }
+    };
+    const record = { id: 'c', guildID: 'g', adminChannelID: 'a', submissions: {} };
+    await assert.rejects(syncAdminPanels({ channels: { fetch: async () => channel } }, record, {
+        async update() { throw new Error('disk'); }
+    }), /disk/);
+    assert.equal(deleted, 1);
+});
+
 test('管理面板同步保留舊分頁格式，新增分頁使用 V2 並禁止提及', async () => {
     const legacy = { id: 'legacy', async edit(payload) { this.payload = payload; return this; } };
     const sent = [];
@@ -79,6 +91,15 @@ test('管理面板同步保留舊分頁格式，新增分頁使用 V2 並禁止�
     const footer = sent[0].components[0].toJSON().components.find(part => part.content?.startsWith('-# '));
     assert.match(footer.content, /^-# collection.*第 2\/2 頁/);
     assert.deepEqual(sent[0].allowedMentions, { parse: [] });
+    record.adminSyncPending = true;
+    channel.messages.fetch = async id => {
+        if (id === 'legacy') return legacy;
+        throw Object.assign(new Error('temporary'), { status: 503 });
+    };
+    await assert.rejects(syncAdminPanels({ channels: { fetch: async () => channel } }, record, repository), /temporary/);
+    assert.deepEqual(record.adminPageMessageIDs, ['legacy', 'new']);
+    assert.equal(record.adminSyncPending, true);
+    assert.equal(sent.length, 1);
 });
 
 test('/admin 資料收集參數結構正確', () => {

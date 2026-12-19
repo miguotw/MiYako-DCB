@@ -73,6 +73,9 @@ function scheduleDeletion(client, guildID, channelID, generation, deadlineAt) {
         name: `temporaryVoice.delete.${guildID}.${channelID}`,
         deadlineAt,
         timeoutMs: 20_000,
+        onComplete: completed => {
+            if (deletionJobs.get(jobKey)?.handle === completed) deletionJobs.delete(jobKey);
+        },
         run: () => deleteIfStillEmpty(client, guildID, channelID, entry)
     });
     deletionJobs.set(jobKey, entry);
@@ -180,9 +183,19 @@ async function createTemporaryChannel(client, entrance, member, prefix) {
             if (member.voice.channelId !== entrance.id) throw new Error('成員已離開入口頻道，取消移動。');
             await member.voice.setChannel(temporaryChannel, '移入新建立的臨時語音頻道');
         } catch (error) {
-            if (temporaryChannel) {
-                await repository.removeChannel(entrance.guild.id, temporaryChannel.id).catch(() => {});
-                if (temporaryChannel.members.size === 0) await temporaryChannel.delete('清理建立失敗的空頻道').catch(() => {});
+            if (temporaryChannel?.members.size === 0) {
+                // 移動失敗時先確認遠端清理成功，避免刪除失敗後失去追蹤。
+                try {
+                    await temporaryChannel.delete('清理建立失敗的空頻道');
+                    await repository.removeChannel(entrance.guild.id, temporaryChannel.id);
+                } catch (cleanupError) {
+                    if (cleanupError.code === UNKNOWN_CHANNEL) {
+                        await repository.removeChannel(entrance.guild.id, temporaryChannel.id);
+                    } else {
+                        sendLog(client, '⚠️ 清理新建立的臨時語音頻道失敗。', 'WARN', cleanupError);
+                        await markEmpty(client, entrance.guild.id, temporaryChannel.id);
+                    }
+                }
             }
             sendLog(client, `❌ 無法為 ${member.user.tag} 建立臨時語音頻道：`, 'ERROR', error);
         }

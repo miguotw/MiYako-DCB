@@ -160,6 +160,11 @@ test('資料收集建立、白名單提交、管理面板同步與人工刪除',
     const deletion = createInteraction({ values, channel: adminChannel, publicChannel, sourceMessage });
     deletion.customId = `data_collection_delete_modal:${record.id}`;
     deletion.setFields({ confirmation: 'y' });
+    const fetchPublic = publicChannel.messages.fetch;
+    publicChannel.messages.fetch = async () => { throw Object.assign(new Error('forbidden'), { code: 50013 }); };
+    await assert.rejects(command.publicModalSubmitHandlers.data_collection_delete_modal(deletion, context), /forbidden/);
+    assert.ok(await repository.get(create.guildId, record.id));
+    publicChannel.messages.fetch = fetchPublic;
     await command.publicModalSubmitHandlers.data_collection_delete_modal(deletion, context);
     assert.equal(await repository.get(create.guildId, record.id), null);
     assert.equal(await adminChannel.messages.fetch(adminID), null);
@@ -195,6 +200,18 @@ test('抽選建立後參與按鈕可加入及取消，結果更新同一則 Disc
     };
     let scheduled = null;
     const command = createRaffleCommand(loadConfig(), { scheduleRaffle: record => { scheduled = record; } });
+    const failing = createInteraction({ values, channel: adminChannel, publicChannel, sourceMessage });
+    let writes = 0;
+    await command.execute(failing, { store: { raffle: {
+        async update(...args) {
+            if (++writes === 2) throw new Error('disk');
+            return store.raffle.update(...args);
+        }
+    } } });
+    assert.equal(writes, 3);
+    assert.equal(scheduled, null);
+    assert.equal(await publicChannel.messages.fetch('raffle-channel-message-1'), null);
+    assert.deepEqual(await createRaffleRepository(store.raffle).list(), []);
     const create = createInteraction({ values, channel: adminChannel, publicChannel, sourceMessage });
     await command.execute(create, context);
     assert.ok(scheduled?.id);

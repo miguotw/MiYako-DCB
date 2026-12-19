@@ -313,11 +313,12 @@ function createScheduler({
      * 註冊單次 deadline 工作。成功後解除 armed 狀態；失敗則持續退避重試，直到
      * 成功、reschedule 或 stop。重啟恢復由 feature 重新讀取持久狀態後註冊。
      */
-    function scheduleDeadline({ name, deadlineAt, timeoutMs, run } = {}) {
+    function scheduleDeadline({ name, deadlineAt, timeoutMs, run, onComplete } = {}) {
         if (stopping) throw new Error('Scheduler 已停止，不能再註冊工作');
         if (typeof name !== 'string' || name.trim() === '') throw new TypeError('排程工作名稱不得為空');
         if (jobs.has(name)) throw new Error(`排程工作名稱重複：${name}`);
         if (!Number.isFinite(deadlineAt) || deadlineAt < 0) throw new TypeError('deadlineAt 必須是 epoch 毫秒');
+        if (onComplete !== undefined && typeof onComplete !== 'function') throw new TypeError('onComplete 必須是函式');
         if (timeoutMs !== undefined && timeoutMs !== null) assertPositiveInteger(timeoutMs, 'timeoutMs');
         if (typeof run !== 'function') throw new TypeError('run 必須是函式');
 
@@ -426,6 +427,13 @@ function createScheduler({
                     pending = false;
                     startExecution().then(deferred.resolve);
                 } else if (armed) scheduleAtDeadline();
+                else if (onComplete) {
+                    // 僅由明確選擇回收的 owner 解除登記，其他 deadline 仍可再次 reschedule。
+                    active = false;
+                    jobs.delete(name);
+                    try { await onComplete(job); }
+                    catch (error) { safeLog(logger, 'error', `Deadline 工作 ${name} 回收失敗`, { error }); }
+                }
             } else settlePending({ status: stuck ? 'stuck' : 'stopped', name });
             return result;
         }
