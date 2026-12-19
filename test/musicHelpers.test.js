@@ -449,3 +449,17 @@ test('Bilibili 單片、多 P、指定分 P 與展開上限皆使用受控 yt-dl
     );
     await assert.rejects(extractTracks(interactiveUrl, 'user', options), /不是受支援的多 P/);
 });
+
+test('快照 writer 回收成功及失敗的閒置狀態並可重用同 guild', async () => {
+    const { createMusicSnapshotWriter } = require('../util/musicSnapshotWriter');
+    const writer = createMusicSnapshotWriter({
+        async saveQueue() {},
+        async deleteQueue() { throw new Error('delete failed'); }
+    });
+    for (let i = 0; i < 1000; i++) await writer.schedule(String(i), {}, { immediate: true });
+    await writer.flushAll();
+    assert.equal(writer.size, 0);
+    await assert.rejects(writer.schedule('1', null, { immediate: true }), /delete failed/);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(writer.size, 0);
+});
