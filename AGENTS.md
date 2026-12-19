@@ -21,7 +21,7 @@
 - `test/`：Node 內建 test runner 的單元、整合、lifecycle、concurrency 與 smoke 測試。
 - `config_example/`：可提交的 strict YAML 範例；`config/` 是忽略且含憑證的部署設定。
 - `runtime/`：忽略的持久資料、cache、binary 與暫存檔。
-- `assets/minecraft/default_icon.png`：目前唯一受版本控制且仍被 production 使用的靜態 asset；其餘 legacy assets 視為使用者資料。
+- `assets/minecraft/default_icon.png` 與 `assets/gameCheckIn/banner.png` 是受版本控制的靜態圖片；其餘 legacy assets 視為使用者資料。
 
 ## 執行環境、套件與命令
 
@@ -225,7 +225,7 @@ check_brief node --require ./test/setupConfig.js --test test/commandLifecycle.te
 
 - 修改前後檢查 `git status`；不要清除、reset、revert 或重寫不屬於本任務的變更。
 - `package-lock.json` 已受版本控制；依賴變更必須與 `package.json` 同步提交。
-- `config/`、`runtime/`、`.env` 與多數 legacy `assets/` 已忽略；不得使用 force-add。受追蹤的 Minecraft 預設圖示是例外。
+- `config/`、`runtime/`、`.env` 與多數 legacy `assets/` 已忽略；不得使用 force-add。Minecraft 預設圖示與遊戲簽到橫幅已受追蹤。
 - 只有使用者明確要求時才建立 commit 或 push；不要自行改寫歷史或執行 destructive Git 命令。
 - 分支前綴只用於分支命名。專案尚未統一 commit message 格式，不要自行宣稱採用 Conventional Commits。
 

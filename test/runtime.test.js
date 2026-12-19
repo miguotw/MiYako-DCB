@@ -349,3 +349,47 @@ test('同程序依序啟動 runtime 不共用 HTTP、程序、signal 或已關�
         previous = state;
     }
 });
+
+test('慢速 HTTP 不阻塞另一排程，關機取消在途請求及合併中的下一輪', { timeout: 5000 }, async t => {
+    const { createHttpClient } = require('../core/http');
+    const { createScheduler } = require('../core/scheduler');
+    const entered = Promise.withResolvers();
+    const requests = [];
+    let cancelled = 0;
+    const { runtime } = createHarness([], [], {
+        schedulerFactory: createScheduler,
+        httpFactory: ({ signal }) => createHttpClient({
+            signal,
+            transport: async request => {
+                requests.push(request.url);
+                if (request.url.endsWith('/fast')) return { data: 'ok' };
+                return new Promise((_, reject) => {
+                    request.signal.addEventListener('abort', () => {
+                        cancelled++;
+                        reject(request.signal.reason);
+                    }, { once: true });
+                    entered.resolve();
+                });
+            }
+        })
+    });
+    t.after(() => runtime.shutdown());
+    const context = await runtime.start();
+    const register = name => context.scheduler.register({
+        name, intervalMs: 60000, timeoutMs: 30000,
+        run: ({ signal }) => context.http.get('https://example.test/' + name, { signal })
+    });
+    const slow = register('slow');
+    const fast = register('fast');
+    const running = slow.trigger();
+    await entered.promise;
+    const pending = slow.trigger();
+    assert.equal(slow.trigger(), pending);
+    assert.equal((await fast.trigger()).status, 'success');
+    await runtime.shutdown();
+    await running;
+    assert.equal(cancelled, 1);
+    assert.equal((await pending).status, 'stopped');
+    assert.equal((await fast.trigger()).status, 'stopped');
+    assert.deepEqual(requests, ['https://example.test/slow', 'https://example.test/fast']);
+});

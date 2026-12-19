@@ -1,6 +1,6 @@
 # MiYako-DCB 全專案審查與重構路線圖
 
-審查基準為本機 `pre-release` 的 `cc1a70f`（`4.0.0-rc.2`）。本文件是待辦與驗收計畫，沒有授權部署、資料遷移或功能變更。
+審查基準為本機 `pre-release` 的 `cc1a70f`（`4.0.0-rc.2`）。**A～E 全專案重構已結案。** 本文件保留原始計畫與各批驗收紀錄，沒有授權部署、資料遷移或功能變更。
 
 **先保護快照、日誌與使用者輸入，再整理背景工作的生命週期，最後按量測結果決定效能改造。** 目前沒有足夠證據支持重寫核心、替換 JSON 儲存、引入新框架或整批移除舊面板。
 
@@ -221,4 +221,42 @@ C1–C6 以 `61dce96` 為基準，逐批合入 `refactor/module-architecture`。
 - [Discord Components V2](DISCORD-COMPONENTS-V2.md) 保留遷移與客戶端驗收紀錄。移除舊格式前先盤點仍需編輯的歷史訊息及回退方式。
 - [測試簡化](TEST-SIMPLIFICATION.md) 作為測試粒度參考。保留資料、權限、生命週期及必要呈現斷言，避免以整段文案快照取代行為測試。
 
-**目前狀態**：A1–A4、B、C 已整合，A5 暫緩。D1–D4 實機必測通過，B4、D4 持續觀察。
+### E 批次驗證紀錄
+
+基準為 `pre-release` 的 `968de10`。本輪僅補測與校正文件，沒有修改 production、指令結構、依賴或持久格式。各階段可按提交獨立回退，不需還原執行資料。
+
+| 項目 | 已驗證範圍 | 結果 |
+| --- | --- | --- |
+| [E1](https://github.com/miguotw/MiYako-DCB/actions/runs/50478260392) | 核對上表 24 個 manifest、17 個指令及所有註冊的互動權限。涵蓋管理功能開放給成員的抽選與資料收集操作 | `2312c55`，manifest 與 Router 21 項通過 |
+| [E2](https://github.com/miguotw/MiYako-DCB/actions/runs/50478391360) | 暫存 repository 模擬 rename 遇到 ENOSPC，確認原值、同鍵下一次更新及暫存清理。37 個測試檔均在 test 直屬目錄 | `f9288db`，JSON repository 5 項通過 |
+| [E3](https://github.com/miguotw/MiYako-DCB/actions/runs/50478518633) | 實際 scheduler 與 HTTP client 配合 fake transport。慢請求期間另一工作完成，關機取消在途請求及合併中的下一輪 | `f674937`，runtime 12 項通過 |
+| E4 | 核對 README、AGENTS、既有問題、需求與 V2 驗收紀錄。校正靜態圖片和圖示暫存說明 | Node 22.12.0 完整檢查、五個 coverage 門檻與 smoke 通過 |
+
+**交付風險**
+
+- [BUG-002](BUGS.md#bug-002) 記錄兩種日誌缺欄位錯誤。使用假事件重現，正式環境觸發頻率未知。另案處理，不改 A5 的日誌內容政策。
+- npm 10.9.0 的 `npm ls --depth=0` 通過。預設 `npm audit` 回報 10 項（1 critical、7 high、2 moderate），critical 為 ESLint 相依的 `cross-spawn`。只指定 `--omit=dev` 時回報 16 項，包含 lockfile 中的 `tar`，本機 `npm ls tar --all` 未列出它。保留現行 peer 排除策略的 `npm audit --omit=peer --omit=dev` 回報 8 項（6 high、2 moderate）。以上範圍重疊，不相加。發布前另案確認影響與更新方案，未執行自動修復。
+
+### E 統一實機驗收紀錄
+
+使用者確認 `test/integration-validation` 的 `7a689cb` 必測項目通過。[驗收版 CI](https://github.com/miguotw/MiYako-DCB/actions/runs/50478689283) 通過。
+
+- [x] 啟動、活動狀態、一般查詢及錯誤輸入提示。
+- [x] 管理權限、公告、用戶資料、訊息刪除、抽選及資料收集。
+- [x] 音樂控制與序列、物流資料、遊戲簽到偏好、關鍵字、事件日誌與臨時語音。
+- [x] 跨功能並行、失敗隔離、正常關機、快照與設定恢復、重啟後事件回歸。
+
+條件式項目未逐項確認，包括全域消息預覽取消、跨帳號隔離、舊面板、截止排程重啟、直播及其他音樂來源。未將這些情境列為已通過。
+
+## 8. 全專案重構結案
+
+A～E 本輪範圍已完成，涵蓋可靠性修復、背景工作生命週期、模組拆分、容量與效能優化及整合驗收。結案不包含正式發布。後續保留以下事項。
+
+| 項目 | 狀態與追蹤重點 |
+| --- | --- |
+| A5 | 暫緩，維持既有訊息日誌內容政策 |
+| B4 | 持續觀察物流、遊戲簽到及 Twitch 通知是否漏送或重複 |
+| D4 | 持續觀察 Twitch 多頻道長時間更新、停止追蹤與離線後的最終狀態、提及及逾時 |
+| BUG-001、BUG-002 | Minecraft Hero 圖與事件日誌缺欄位問題依 [BUGS.md](BUGS.md) 獨立追蹤 |
+| npm 依賴 | 稽核風險未解除，發布前另案評估及處理 |
+| FEAT-001、FEAT-002 | 保留於 [FEATURES.md](FEATURES.md)，另案開發 |
