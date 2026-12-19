@@ -46,6 +46,7 @@ const {
 const configCommands = config.commands;
 const EMBED_EMOJI = configCommands.packageTracking?.emoji || '📦';
 const MAX_SELECT_OPTIONS = 25;
+const MAX_NOTE_LENGTH = 100;
 const MAX_CARRIER_SELECT_OPTIONS = MAX_SELECT_OPTIONS * 2;
 const repositoryCache = new WeakMap();
 const sessions = createPackageSessionManager();
@@ -170,22 +171,23 @@ function createPackageAddModal(detached = false) {
                     .setCustomId('note')
                     .setLabel('備註')
                     .setStyle(TextInputStyle.Short)
-                    .setMaxLength(200)
+                    .setMaxLength(MAX_NOTE_LENGTH)
                     .setRequired(false)
             )
         );
 }
 
 function createNoteModal(record) {
+    const needsReplacement = record.note?.length > MAX_NOTE_LENGTH;
     const noteInput = new TextInputBuilder()
         .setCustomId('note')
-        .setLabel('備註')
+        .setLabel(needsReplacement ? `原備註超過 ${MAX_NOTE_LENGTH} 字，請輸入新備註或取消保留原文` : '備註')
         .setStyle(TextInputStyle.Short)
-        .setMaxLength(200)
-        .setRequired(false);
+        .setMaxLength(MAX_NOTE_LENGTH)
+        .setRequired(needsReplacement);
 
-    if (record.note) {
-        noteInput.setValue(record.note.slice(0, 100));
+    if (record.note && !needsReplacement) {
+        noteInput.setValue(record.note);
     }
 
     return new ModalBuilder()
@@ -440,6 +442,8 @@ async function handlePanel(interaction) {
 }
 
 async function handleAddModalSubmit(interaction, context) {
+    const note = interaction.fields.getTextInputValue('note')?.trim() || '';
+    if (note.length > MAX_NOTE_LENGTH) return replyPackageValidation(interaction, `備註不可超過 ${MAX_NOTE_LENGTH} 字。`);
     const detached = isDetachedAddFlow(interaction);
     if (detached) {
         // 從既有物流狀態訊息新增時另建流程訊息；後續選物流商/補填資訊/完成都 edit 這則回覆。
@@ -449,7 +453,6 @@ async function handleAddModalSubmit(interaction, context) {
     }
 
     const trackingNumber = interaction.fields.getTextInputValue('trackingNumber').trim();
-    const note = interaction.fields.getTextInputValue('note')?.trim() || '';
 
     try {
         const { carrier, carrierIDs, carriers } = await resolveCarrier(trackingNumber);
@@ -686,9 +689,12 @@ async function handleWakeSelected(interaction, context) {
 async function handleNoteModalSubmit(interaction, context) {
     const record = await getTargetRecord(interaction, context, 'package_panel_note_modal', ['active']);
     if (!record) return replyPackageValidation(interaction, '這個包裹操作已過期，或你不是包裹擁有者。');
-    await deferMessageUpdate(interaction);
-
     const note = interaction.fields.getTextInputValue('note')?.trim() || '';
+    if (note.length > MAX_NOTE_LENGTH) return replyPackageValidation(interaction, `備註不可超過 ${MAX_NOTE_LENGTH} 字。`);
+    if (!note && record.note?.length > MAX_NOTE_LENGTH) {
+        return replyPackageValidation(interaction, '未輸入新備註，已保留原文。');
+    }
+    await deferMessageUpdate(interaction);
     const updatedRecord = await getRepository(context).updatePackage(record.userID, record.userPackageID, { note }) || record;
     await editPackageDetails(interaction, updatedRecord, createPackageNotificationActionsRows(updatedRecord));
     sendLog(interaction.client, `📦 ${interaction.user.tag} 修改了物流追蹤備註：${record.trackingNumber}`, 'INFO', null, {

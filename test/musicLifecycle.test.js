@@ -22,6 +22,30 @@ const {
 } = require('../util/ytDlpManager');
 const { createCommand } = require('../src/commands/music');
 
+test('快照寫入失敗後仍提交最新版本，其他 guild 不受阻塞', async () => {
+    const command = createCommand(loadConfig());
+    const first = Promise.withResolvers();
+    const writes = [];
+    const musicQueue = {
+        async write(id, snapshot) {
+            writes.push([id, snapshot]);
+            if (writes.length === 1) await first.promise;
+        }
+    };
+    const writer = command._test.snapshotWriter({ store: { musicQueue, musicPanel: {} } });
+    const save = (id, snapshot) => writer.schedule(id, snapshot, { immediate: true });
+    const failed = assert.rejects(save('a', { revision: 1 }), /disk/);
+    const second = save('a', { revision: 2 });
+    const deletion = save('a', null);
+    await save('b', { revision: 1 });
+    assert.deepEqual(writes, [['a', { revision: 1 }], ['b', { revision: 1 }]]);
+    first.reject(new Error('disk'));
+    await failed;
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(writes.slice(2), [['a', null]]);
+    await Promise.all([second, deletion, writer.flushAll()]);
+});
+
 function interactionFixture(voiceChannel) {
     const calls = [];
     function applyPayload(message, payload) {

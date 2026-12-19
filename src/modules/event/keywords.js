@@ -31,7 +31,7 @@ async function respond(message, groupName, group, foundKeyword) {
         for (const emoji of group.reaction || []) await message.react(emoji).catch(() => {});
         if (group.message?.length) {
             response = group.message[Math.floor(Math.random() * group.message.length)];
-            await message.channel.send(response);
+            await message.channel.send({ content: response, allowedMentions: { parse: [] } });
         }
         if (settings.enable) {
             sendLog(message.client, `🔍 ${message.author.tag} 在「#${message.channel.name}」觸發「${groupName}」關鍵字組：${foundKeyword}(${response})`, 'INFO');

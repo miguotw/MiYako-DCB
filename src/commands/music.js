@@ -85,7 +85,11 @@ function snapshotWriter(context) {
     async function flush(guildID) {
         const entry = states.get(guildID);
         if (!entry || !entry.dirty) return entry?.flushPromise;
-        if (entry.flushPromise) return entry.flushPromise.then(() => entry.dirty ? flush(guildID) : undefined);
+        if (entry.flushPromise) {
+            // 前一版失敗只拒絕該版的等待者，後續版本仍須接續寫入。
+            const resume = () => flush(guildID);
+            return entry.flushPromise.then(resume, resume);
+        }
         if (entry.timer) clearTimeout(entry.timer);
         entry.timer = null;
         entry.dirty = false;

@@ -346,6 +346,40 @@ test('Minecraft 伺服器指令使用 fake transport，且預設圖示不依賴 
     assert.match(missing.replies.at(-1)[1].components[0].toJSON().components[1].content, /請選擇預設伺服器/);
 });
 
+test('Minecraft 位址與遠端診斷不進入終端或頻道日誌', async t => {
+    const command = require('../src/commands/minecraft').createCommand(config);
+    const terminal = [];
+    const channel = [];
+    t.mock.method(console, 'log', line => terminal.push(line));
+    const address = 'mc.example.test:25565';
+    const diagnostic = `${address} ${encodeURIComponent(address)} 203.0.113.20`;
+    for (const mode of ['online', 'offline', 'error']) {
+        setDefaultHttpClient(createHttpClient({ transport: async () => ({
+            data: { online: mode === 'online', debug: { error: { ping: diagnostic } } }
+        }) }));
+        const interaction = createInteraction({ subcommand: '伺服器狀態資訊', '輸入伺服器位址': address });
+        interaction.client.isReady = () => true;
+        interaction.client.channels.cache.set(config.log.channel, {
+            async send(payload) { channel.push(payload.content); }
+        });
+        if (mode === 'error') {
+            const edit = interaction.editReply.bind(interaction);
+            let first = true;
+            interaction.editReply = async payload => {
+                if (!first) return edit(payload);
+                first = false;
+                throw new Error(diagnostic);
+            };
+        }
+        await command.execute(interaction, {});
+    }
+    for (const logs of [terminal, channel]) {
+        assert.ok(logs.some(line => line.includes('未回應')));
+        assert.equal(logs.filter(line => line.includes('事件 ID')).length, 1);
+        assert.doesNotMatch(logs.join('\n'), /mc\.example|203\.0\.113|25565/);
+    }
+});
+
 test('時間戳指令涵蓋立即回覆、Modal 與輸入驗證', async () => {
     const command = require('../src/commands/unixTimestamp').createCommand(config);
     const now = createInteraction({ subcommand: '現在時間' });

@@ -116,7 +116,7 @@ const command = {
                 }
         
                 // 發送執行指令的摘要到 sendLog
-                sendLog(interaction.client, `💾 ${interaction.user.tag} 執行了指令：/麥塊 伺服器位址(${serverIP})`, "INFO");
+                sendLog(interaction.client, `💾 ${interaction.user.tag} 執行了指令：/麥塊 伺服器狀態資訊`, 'INFO');
                 
                 const serverStatus = await getServerStatus(serverIP);
                 const { ServerStatusMOTD, ServerStatusPlayersOnline, ServerStatusOnline, ServerStatusVersionName, ServerStatusVersionProtocol, ServerStatusHostname, ServerStatusIP, ServerStatusPlayersList, ServerStatusDiagnostic } = serverStatus;
@@ -125,7 +125,7 @@ const command = {
                 if (ServerStatusDiagnostic) {
                     sendLog(
                         interaction.client,
-                        `⚠️ Minecraft 伺服器未回應，但已回傳可取得的資訊：${serverIP}（${ServerStatusDiagnostic}）`,
+                        '⚠️ Minecraft 伺服器未回應，但已回傳可取得的資訊。',
                         'WARN'
                     );
                 }
@@ -177,7 +177,9 @@ const command = {
             } catch (error) {
                 // 如果伺服器不是 Minecraft 伺服器或無法連接
                 if (error.publicMessage) return validationReply(interaction, error.publicMessage);
-                return errorReply(interaction, error, { context: '查詢 Minecraft 伺服器狀態' });
+                // 第三方診斷與 Discord 錯誤可能包含完整位址、編碼 URL 或回覆內容。
+                const safeError = new Error('無法完成 Minecraft 伺服器狀態查詢。', { cause: error });
+                return errorReply(interaction, safeError, { context: '查詢 Minecraft 伺服器狀態' });
             } finally {
                 // 如果是臨時文件（ServerStatusIcon），則刪除
                 if (ServerStatusIcon && fs.existsSync(ServerStatusIcon)) {

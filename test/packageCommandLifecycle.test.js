@@ -98,6 +98,21 @@ test('物流多步互動從新增到刪除皆以 owner ID 與 package ID 直接�
 
     interaction.customId = 'package_panel_add';
     await command.buttonHandlers.package_panel_add(interaction, context);
+    const noteField = target => target.calls.at(-1)[1].toJSON().components
+        .map(row => row.components[0]).find(input => input.custom_id === 'note');
+    assert.equal(noteField(interaction).max_length, 100);
+    const limit = '字'.repeat(98) + '📦';
+    const submitNote = async (customId, note) => {
+        const target = createInteraction();
+        target.customId = customId;
+        target.setFields({ note });
+        await command.modalSubmitHandlers[customId.split(':')[0]](target, context);
+        return target;
+    };
+    const invalidAdd = await submitNote('package_panel_add_modal', limit + '超');
+    assert.equal(invalidAdd.calls[0][0], 'reply');
+    assert.ok(invalidAdd.calls[0][1].flags & MessageFlags.Ephemeral);
+    interaction.setFields({ note: limit });
     interaction.customId = 'package_panel_add_modal';
     interaction.deferred = false;
     await command.modalSubmitHandlers.package_panel_add_modal(interaction, context);
@@ -108,6 +123,33 @@ test('物流多步互動從新增到刪除皆以 owner ID 與 package ID 直接�
     let record = await repository.getPackage(interaction.user.id, 'package-1');
     assert.equal(record.status, 'active');
     assert.equal(record.userID, interaction.user.id);
+    assert.equal(record.note, limit);
+    const openNote = async () => {
+        const target = createInteraction();
+        target.customId = 'package_panel_note:package-1';
+        await command.buttonHandlers.package_panel_note(target, context);
+        return noteField(target);
+    };
+    const field = await openNote();
+    assert.equal(field.max_length, 100);
+    assert.equal(field.value, limit);
+    const edit = note => submitNote('package_panel_note_modal:package-1', note);
+    const savedNote = async () => (await repository.getPackage(interaction.user.id, 'package-1')).note;
+    const invalidEdit = await edit(limit + '超');
+    assert.ok(invalidEdit.calls[0][1].flags & MessageFlags.Ephemeral);
+    assert.equal(await savedNote(), limit);
+    const legacy = '舊'.repeat(200);
+    await repository.updatePackage(interaction.user.id, 'package-1', { note: legacy });
+    const legacyField = await openNote();
+    assert.equal(legacyField.value, undefined);
+    assert.equal(legacyField.required, true);
+    assert.equal(await savedNote(), legacy);
+    await edit('  ');
+    assert.equal(await savedNote(), legacy);
+    await edit(limit);
+    assert.equal(await savedNote(), limit);
+    await edit('');
+    assert.equal(await savedNote(), '');
     const backendLogs = [];
     interaction.client = {
         isReady: () => true,

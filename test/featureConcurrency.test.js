@@ -17,14 +17,15 @@ test('關鍵字同一 guild/channel/group 最多一個 pending，不同 key 互�
     const tools = createKeywordInitializer(config)._test;
     let release;
     const sent = [];
-    const group = { reaction: [], message: ['response'] };
+    const content = '早安 @everyone @here <@123> <@&456>';
+    const group = { reaction: [], message: [content] };
     const createMessage = (guildId, channelId) => ({
         guildId,
         channel: {
             id: channelId,
             name: channelId,
             send: value => new Promise(resolve => {
-                sent.push(`${channelId}:${value}`);
+                sent.push(value);
                 release ||= resolve;
             })
         },
@@ -38,7 +39,7 @@ test('關鍵字同一 guild/channel/group 最多一個 pending，不同 key 互�
     const other = tools.respond(createMessage('guild', 'other'), 'group', { reaction: [], message: [] }, 'keyword');
     assert.equal(duplicate, false);
     assert.equal(await other, true);
-    assert.equal(sent.length, 1);
+    assert.deepEqual(sent, [{ content, allowedMentions: { parse: [] } }]);
     release();
     assert.equal(await first, true);
 });
