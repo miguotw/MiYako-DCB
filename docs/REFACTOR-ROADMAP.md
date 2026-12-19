@@ -221,4 +221,31 @@ C1–C6 以 `61dce96` 為基準，逐批合入 `refactor/module-architecture`。
 - [Discord Components V2](DISCORD-COMPONENTS-V2.md) 保留遷移與客戶端驗收紀錄。移除舊格式前先盤點仍需編輯的歷史訊息及回退方式。
 - [測試簡化](TEST-SIMPLIFICATION.md) 作為測試粒度參考。保留資料、權限、生命週期及必要呈現斷言，避免以整段文案快照取代行為測試。
 
-**目前狀態**：A1–A4、B、C 已整合，A5 暫緩。D1–D4 實機必測通過，B4、D4 持續觀察。
+### E 批次驗證紀錄
+
+基準為 `pre-release` 的 `968de10`。本輪僅補測與校正文件，沒有修改 production、指令結構、依賴或持久格式。各階段可按提交獨立回退，不需還原執行資料。
+
+| 項目 | 已驗證範圍 | 結果 |
+| --- | --- | --- |
+| [E1](https://github.com/miguotw/MiYako-DCB/actions/runs/50478260392) | 核對上表 24 個 manifest、17 個指令及所有註冊的互動權限。涵蓋管理功能開放給成員的抽選與資料收集操作 | `2312c55`，manifest 與 Router 21 項通過 |
+| [E2](https://github.com/miguotw/MiYako-DCB/actions/runs/50478391360) | 暫存 repository 模擬 rename 遇到 ENOSPC，確認原值、同鍵下一次更新及暫存清理。37 個測試檔均在 test 直屬目錄 | `f9288db`，JSON repository 5 項通過 |
+| [E3](https://github.com/miguotw/MiYako-DCB/actions/runs/50478518633) | 實際 scheduler 與 HTTP client 配合 fake transport。慢請求期間另一工作完成，關機取消在途請求及合併中的下一輪 | `f674937`，runtime 12 項通過 |
+| E4 | 核對 README、AGENTS、既有問題、需求與 V2 驗收紀錄。校正靜態圖片和圖示暫存說明 | Node 22.12.0 完整檢查、五個 coverage 門檻與 smoke 通過 |
+
+**交付風險**
+
+- [BUG-002](BUGS.md#bug-002) 記錄兩種日誌缺欄位錯誤。使用假事件重現，正式環境觸發頻率未知。另案處理，不改 A5 的日誌內容政策。
+- npm 10.9.0 的 `npm ls --depth=0` 通過。預設 `npm audit` 回報 10 項（1 critical、7 high、2 moderate），critical 為 ESLint 相依的 `cross-spawn`。只指定 `--omit=dev` 時回報 16 項，包含 lockfile 中的 `tar`，本機 `npm ls tar --all` 未列出它。保留現行 peer 排除策略的 `npm audit --omit=peer --omit=dev` 回報 8 項（6 high、2 moderate）。以上範圍重疊，不相加。發布前另案確認影響與更新方案，未執行自動修復。
+
+### E 統一實機驗收清單
+
+使用隔離測試 Bot，記錄驗收提交、結果及未具備的條件。沿用 A–D 已通過的情境，重點檢查跨功能行為。
+
+- [ ] 啟動後測試關於、一言、IP、麥塊、延遲與時間戳。確認回覆可讀、私密性正確，無意外系統錯誤。
+- [ ] 一般成員與管理員分別操作測試頻道的公告、抽選、資料收集、使用者資訊及測試訊息刪除。成員可參加或提交，不能管理。全域消息只測預覽取消，不對外廣播。
+- [ ] 播放音樂並排入兩首歌，同時更新物流備註、切換簽到偏好及觸發關鍵字。確認互不阻塞、資料隔離、冷卻與提及正確。
+- [ ] 測試加入離開、訊息、身分組、語音事件和臨時語音頻道。確認狀態正常、日誌不重複、空置頻道按期清理。
+- [ ] 正常關機及重啟，確認播放順序、物流資料與簽到設定保留，排程及事件無重複。若有舊面板，確認編輯沿用原格式。
+- [ ] 有直播時檢查 Twitch 更新及停止追蹤。沒有外部事件時保留 B4、D4 觀察，不預先勾選。
+
+**目前狀態**：A1–A4、B、C、D 已整合，A5 暫緩，B4、D4 持續觀察。E 待使用者統一實機驗收，通過前不合併至 `pre-release`。

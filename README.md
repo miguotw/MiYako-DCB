@@ -224,8 +224,9 @@ HoYoLAB 支援原神、崩壞：星穹鐵道、崩壞3rd、未定事件簿與絕
 - 持久資料：`runtime/data/`
 - 音樂 cache：`runtime/cache/music/`
 - yt-dlp binary：`runtime/bin/yt-dlp`
-- Minecraft 暫存：`runtime/tmp/minecraft/`
 - 靜態圖片：專案根目錄的 `assets/minecraft/default_icon.png` 與 `assets/gameCheckIn/banner.png`
+
+Minecraft 伺服器圖示使用記憶體附件，不再寫入 `runtime/tmp/minecraft/`。缺少圖示或解碼後超過 256 KiB 時使用預設圖片。
 
 舊 `assets/` JSON、音樂 cache、binary 與功能 Store 是 legacy 資料；新版本不讀取、不搬移也不刪除。受版本控制的 production 靜態圖片路徑由 `PROJECT_ROOT` 解析，不受 CWD 影響。
 
