@@ -1,6 +1,6 @@
 # Discord Components V2 遷移計畫
 
-目標是將 MiYako-DCB 主動產生的 Embed 遷移到 Discord Components V2，保留原有的資訊、操作、通知對象及回覆可見性。建議在 `codex/discord-components-v2` 分批實作與驗證，完成後可一次合併。
+目標是將 MiYako-DCB 主動產生的 Embed 遷移到 Discord Components V2，保留原有的資訊、操作、通知對象及回覆可見性。建議在 `refactor/discord-components-v2` 分批實作與驗證，完成後可一次合併。
 
 ## 遷移規劃
 
@@ -77,7 +77,7 @@ embed:
 
 ### 批次 1.3 驗收狀態
 
-五項查詢的成功回覆已遷移至 Components V2。實作於 2026-12-12 提交為 `2dc93e6`，已推送至 `origin/codex/discord-components-v2`。
+五項查詢的成功回覆已遷移至 Components V2。實作於 2026-12-12 提交為 `2dc93e6`，該提交現位於 `origin/refactor/discord-components-v2`。
 
 | 指令 | 驗收內容 |
 | --- | --- |
