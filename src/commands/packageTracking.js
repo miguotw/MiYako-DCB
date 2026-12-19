@@ -22,7 +22,7 @@ const { createPackageSessionManager } = require('../../util/packageSessionManage
 
 function createCommand(config) {
 const { sendLog } = createLogTools(config);
-const { errorReply, validationReply } = createReplyTools(config);
+const { errorReply, infoReply, validationReply } = createReplyTools(config);
 const tools = createPackageTrackingTools(config);
 const {
     getAvailableCarriers,
@@ -136,7 +136,7 @@ function getUserRecordByID(context, userID, userPackageID) {
 }
 
 function isDetachedAddFlow(interaction) {
-    // detached 新增流程會另開一則回覆承載後續 edit，避免覆蓋目前的包裹狀態訊息。
+    // detached 流程不可覆蓋原包裹面板。
     return interaction.customId.endsWith(':detached');
 }
 
@@ -197,7 +197,14 @@ async function importAndStorePackage(interaction, pending, extraFields, context)
         });
         await repository.commitImport(interaction.user.id, reservation.id, record);
         committed = true;
-        await editPackageDetails(interaction, record, createPackageNotificationActionsRows(record), packageData);
+        const rows = createPackageNotificationActionsRows(record);
+        if (pending.detached) {
+            // 先完成私密 defer，避免第一則 follow-up 繼承臨時訊息旗標。
+            await infoReply(interaction, '已加入追蹤。');
+            await interaction.followUp(createPackageDetailsPayload(record, rows, { packageData }));
+        } else {
+            await editPackageDetails(interaction, record, rows, packageData);
+        }
         sendLog(
             interaction.client,
             `📦 ${interaction.user.tag} 新增了物流追蹤：${pending.trackingNumber}`,
@@ -259,7 +266,7 @@ async function handleAddModalSubmit(interaction, context) {
     if (note.length > MAX_NOTE_LENGTH) return replyPackageValidation(interaction, `備註不可超過 ${MAX_NOTE_LENGTH} 字。`);
     const detached = isDetachedAddFlow(interaction);
     if (detached) {
-        // 從既有物流狀態訊息新增時另建流程訊息；後續選物流商/補填資訊/完成都 edit 這則回覆。
+        // 選商與補填資料仍只提供給操作人。
         await deferPrivatePackageReply(interaction);
     } else {
         await deferMessageUpdate(interaction);
@@ -276,7 +283,7 @@ async function handleAddModalSubmit(interaction, context) {
             if (detached) binding.messageID = null;
             const session = sessions.create({
                 ...binding,
-                data: { stage: 'carrier', pending: { trackingNumber, note }, carrierIDs, carriers }
+                data: { stage: 'carrier', pending: { trackingNumber, note, detached }, carrierIDs, carriers }
             });
             await editPackageReply(interaction, createCarrierChoiceView(carrierIDs),
                 withAddPackageRow(createCarrierChoiceRows(carrierIDs, carriers, session.id)));
@@ -540,8 +547,7 @@ async function handleCarrierSelected(interaction, context) {
         // 在任何外部 I/O 前先原子占用 session；重複點擊只能看到 processing 階段並被拒絕。
         sessions.update(sessionID, sessionBinding(interaction), data => ({ ...data, stage: 'processing' }));
         await continuePackageImport(interaction, {
-            trackingNumber: pendingChoice.pending.trackingNumber,
-            note: pendingChoice.pending.note,
+            ...pendingChoice.pending,
             carrier
         }, context, sessionID);
     } catch (error) {

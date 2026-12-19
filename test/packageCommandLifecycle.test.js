@@ -365,7 +365,7 @@ test('多物流商 session 與額外欄位流程拒絕重放並完成匯入', as
     setDefaultHttpClient(createHttpClient({ transport: async request => {
         if (request.url.endsWith('/carrier/available')) return { data: carriers };
         if (request.url.endsWith('/carrier/detect')) {
-            return { data: { carriers: detection === 'multiple' ? ['carrier-1', 'carrier-extra'] : ['carrier-extra'] } };
+            return { data: { carriers: detection === 'multiple' ? ['carrier-1', 'carrier-extra'] : [detection] } };
         }
         if (request.url.endsWith('/package/import')) {
             sequence += 1;
@@ -390,7 +390,7 @@ test('多物流商 session 與額外欄位流程拒絕重放並完成匯入', as
     await command.componentHandlers.package_panel_select_carrier(interaction, context);
     assert.equal(interaction.calls.at(-1)[0], 'followUp');
 
-    detection = 'extra';
+    detection = 'carrier-extra';
     interaction.setFields({ trackingNumber: 'EXTRA123', note: '' });
     interaction.customId = 'package_panel_add_modal:detached';
     interaction.deferred = false;
@@ -407,10 +407,36 @@ test('多物流商 session 與額外欄位流程拒絕重放並完成匯入', as
     interaction.customId = modal.data.custom_id;
     interaction.setFields({ identity: '1234' });
     await command.modalSubmitHandlers.package_panel_extra_fields_modal(interaction, context);
+    assert.equal(interaction.calls.at(-1)[0], 'followUp');
     assert.match(readPackageCard(interaction.calls.at(-1)[1]).text.join('\n'), /已匯入/);
 
+    for (const mode of ['carrier-1', 'multiple']) {
+        detection = mode;
+        const add = createInteraction();
+        add.setFields({ trackingNumber: mode === 'multiple' ? 'MANUAL123' : 'AUTO123' });
+        add.customId = 'package_panel_add_modal:detached';
+        await command.modalSubmitHandlers.package_panel_add_modal(add, context);
+        assert.deepEqual(add.calls[0], ['deferReply', { flags: MessageFlags.Ephemeral }]);
+        if (mode === 'multiple') {
+            add.customId = readPackageCard(add.calls.at(-1)[1]).rows[0].components[0].custom_id;
+            add.message.id = 'private-choice';
+            add.values = ['0'];
+            await command.componentHandlers.package_panel_select_carrier(add, context);
+        }
+        const published = add.calls.filter(([method]) => method === 'followUp');
+        assert.equal(published.length, 1);
+        const panel = readPackageCard(published[0][1]);
+        assert.match(JSON.stringify(panel.rows), new RegExp(`session-package-${sequence}`));
+        const [method, success] = add.calls.at(-2);
+        assert.equal(method, 'editReply');
+        assert.equal(success.components.length, 1);
+        assert.deepEqual(success.components[0].toJSON().components.map(item => item.content), [
+            `### ${localConfig.emoji.success} ┃ 操作成功`, '已加入追蹤。'
+        ]);
+    }
+
     const repository = createPackageTrackingRepository(store.packageTracking);
-    assert.equal((await repository.listPackages({ ownerID: interaction.user.id })).length, 2);
+    assert.equal((await repository.listPackages({ ownerID: interaction.user.id })).length, 4);
 });
 
 test('Track.TW view helpers 正規化歷史、按鈕與本機 snapshot', () => {
