@@ -1,5 +1,4 @@
 const path = require('path');
-const fs = require('fs');
 const {
     SlashCommandBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle,
     ContainerBuilder, MediaGalleryBuilder, MediaGalleryItemBuilder, MessageFlags,
@@ -105,7 +104,6 @@ const command = {
             };
             
         } else if (subcommand === '伺服器狀態資訊') {
-            let ServerStatusIcon = null;
             try {
                 // 優先使用「選擇預設伺服器」，若未選擇則使用「輸入伺服器位址」
                 const serverIP = interaction.options.getString('選擇預設伺服器') || interaction.options.getString('輸入伺服器位址');
@@ -120,7 +118,6 @@ const command = {
                 
                 const serverStatus = await getServerStatus(serverIP, context.http);
                 const { ServerStatusMOTD, ServerStatusPlayersOnline, ServerStatusOnline, ServerStatusVersionName, ServerStatusVersionProtocol, ServerStatusHostname, ServerStatusIP, ServerStatusPlayersList, ServerStatusDiagnostic } = serverStatus;
-                ServerStatusIcon = serverStatus.ServerStatusIcon;
 
                 if (ServerStatusDiagnostic) {
                     sendLog(
@@ -130,17 +127,8 @@ const command = {
                     );
                 }
         
-                // 檢查 ServerStatusIcon 是否存在
-                let iconPath = ServerStatusIcon;
-                if (!iconPath || !fs.existsSync(iconPath)) {
-                    // 使用預設圖標
-                    iconPath = path.join(PROJECT_ROOT, 'assets', 'minecraft', 'default_icon.png');
-                    if (!fs.existsSync(iconPath)) {
-                        throw new Error('預設圖標文件不存在！');
-                    }
-                }
-
-                const iconFileName = path.basename(iconPath);
+                const icon = serverStatus.ServerStatusIcon ?? path.join(PROJECT_ROOT, 'assets', 'minecraft', 'default_icon.png');
+                const iconFileName = serverStatus.ServerStatusIcon ? 'server_icon.png' : 'default_icon.png';
                 const title = `### ${EMBED_EMOJI} ┃ 伺服器狀態 - ${escapeMarkdown(serverIP)}`;
                 const details = [
                     `**遊戲版本**：${escapeMarkdown(ServerStatusVersionName)}`,
@@ -172,7 +160,7 @@ const command = {
                     flags: MessageFlags.IsComponentsV2,
                     components: [card],
                     allowedMentions: { parse: [] },
-                    files: [{ attachment: iconPath, name: iconFileName }, ...extraFiles]
+                    files: [{ attachment: icon, name: iconFileName }, ...extraFiles]
                 });
             } catch (error) {
                 // 如果伺服器不是 Minecraft 伺服器或無法連接
@@ -180,11 +168,6 @@ const command = {
                 // 第三方診斷與 Discord 錯誤可能包含完整位址、編碼 URL 或回覆內容。
                 const safeError = new Error('無法完成 Minecraft 伺服器狀態查詢。', { cause: error });
                 return errorReply(interaction, safeError, { context: '查詢 Minecraft 伺服器狀態' });
-            } finally {
-                // 如果是臨時文件（ServerStatusIcon），則刪除
-                if (ServerStatusIcon && fs.existsSync(ServerStatusIcon)) {
-                    fs.unlinkSync(ServerStatusIcon);
-                }
             }
         }
     }
