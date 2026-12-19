@@ -12,10 +12,11 @@ const { createTwitchStreamRepository } = require('../../../util/twitchStreamRepo
 function createTwitchStreamFeature(config, {
     checkStreamStatusImpl = null,
     logTools = createLogTools(config),
-    httpClient = http,
+    httpClient: injectedHttp,
     repositoryFactory = createTwitchStreamRepository
 } = {}) {
 const { sendLog } = logTools;
+let httpClient = injectedHttp ?? http;
 const STREAM_CONFIG = config.commands.stream || {};
 const EMBED_COLOR = config.embed.color.default;
 const TOKEN_REFRESH_MARGIN_MS = 60_000;
@@ -416,6 +417,7 @@ function createMemoryRepository() {
 }
 
 const initializer = async (client, context = {}) => {
+    httpClient = injectedHttp ?? context.http ?? http;
     repository = context.store?.twitchStream
         ? repositoryFactory(context.store.twitchStream)
         : createMemoryRepository();

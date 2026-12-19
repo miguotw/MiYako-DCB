@@ -107,15 +107,15 @@ async function processOutbox(client, repository, signal) {
     if (errors.length) throw new AggregateError(errors, '物流通知 outbox 有工作失敗。');
 }
 
-async function archiveStalePackage(client, repository, record) {
-    await changePackageState(record.userPackageID, 'archive');
+async function archiveStalePackage(client, repository, record, http) {
+    await changePackageState(record.userPackageID, 'archive', http);
     await repository.updatePackage(record.userID, record.userPackageID, { status: 'archived' });
     sendLog(client, `📦 已自動封存長時間無更新的包裹：${record.trackingNumber}`, 'INFO', null, {
         sensitiveValues: [record.trackingNumber]
     });
 }
 
-async function checkPackages(client, signal, repository) {
+async function checkPackages(client, signal, repository, http) {
     const packageConfig = getPackageTrackingConfig();
     const activeRecords = await repository.listPackages({ status: 'active' });
     const now = Date.now();
@@ -124,7 +124,7 @@ async function checkPackages(client, signal, repository) {
     for (const record of activeRecords) {
         if (signal?.aborted) return;
         try {
-            const packageData = await trackingPackage(record.userPackageID, { signal });
+            const packageData = await trackingPackage(record.userPackageID, { signal, http });
             const signature = createHistorySignature(packageData);
             const observed = record.observedHistorySignature || record.lastHistorySignature;
 
@@ -138,7 +138,7 @@ async function checkPackages(client, signal, repository) {
 
             const lastHistoryChangedAt = Date.parse(record.lastHistoryChangedAt || record.createdAt || 0);
             if (lastHistoryChangedAt && now - lastHistoryChangedAt >= packageConfig.archiveAfter) {
-                await archiveStalePackage(client, repository, record);
+                await archiveStalePackage(client, repository, record, http);
             }
         } catch (error) {
             errors.push(error);
@@ -175,7 +175,7 @@ const initializer = (client, context = {}) => {
         intervalMs: packageConfig.checkInterval,
         timeoutMs: Math.min(packageConfig.checkInterval, 10 * 60 * 1000),
         immediate: false,
-        run: ({ signal }) => checkPackages(client, signal, repository)
+        run: ({ signal }) => checkPackages(client, signal, repository, context.http)
     });
     sendLog(client, `✅ 物流追蹤監聽已啟動，每 ${Math.round(packageConfig.checkInterval / 60000)} 分鐘檢查一次。`);
     return async () => {

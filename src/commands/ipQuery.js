@@ -53,7 +53,7 @@ const command = {
                 .setDescription('輸入 IPv4 或 IPv6 位址')
                 .setRequired(true)),
 
-    async execute(interaction, _context) {
+    async execute(interaction, context = {}) {
         const address = interaction.options.getString('位址').trim();
         if (!net.isIP(address)) {
             return validationReply(interaction, '請輸入有效的 IPv4 或 IPv6 位址。', { ephemeral: true });
@@ -78,7 +78,7 @@ const command = {
             );
 
             // 使用 ip-api.com 查詢位址資訊
-            const { IPInfoMobile, IPInfoHosting, IPInfoProxy, IPInfoCountry, IPInfoCity, IPInfoISP, IPInfoAS } = await getIPInfo(address);
+            const { IPInfoMobile, IPInfoHosting, IPInfoProxy, IPInfoCountry, IPInfoCity, IPInfoISP, IPInfoAS } = await getIPInfo(address, context.http);
 
             const details = [
                 `**是行動網路**：${IPInfoMobile}`,
