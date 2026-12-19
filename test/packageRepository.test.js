@@ -203,3 +203,32 @@ test('物流更新通知不提及使用者，成功送出後提交 locator 並�
     assert.equal(updated.lastHistorySignature, 'new');
     assert.equal(updated.lastNotificationMessageID, 'new-message');
 });
+
+test('owner 掃描限制讀取、保留順序，遇到取消或壞檔不再開下一批', async () => {
+    const ids = Array.from({ length: 21 }, (_, i) => String(i));
+    const controller = new AbortController();
+    let active = 0;
+    let peak = 0;
+    let calls = 0;
+    let mode = 'normal';
+    const repository = createPackageTrackingRepository({
+        listKeys: async () => ids,
+        async read(id) {
+            calls++;
+            peak = Math.max(peak, ++active);
+            await new Promise(resolve => setImmediate(resolve));
+            active--;
+            if (mode === 'cancel') controller.abort();
+            if (mode === 'error' && id === '1') throw new Error('blocked');
+            return { packages: [{ userID: id }] };
+        }
+    });
+    assert.deepEqual((await repository.listPackages()).map(item => item.userID), ids);
+    assert.equal(peak, 8);
+    for (mode of ['error', 'cancel']) {
+        calls = 0;
+        await assert.rejects(repository.listPackages({ signal: controller.signal }), mode === 'error' ? /blocked/ : /abort/i);
+        assert.equal(calls, 8);
+        assert.equal(active, 0);
+    }
+});

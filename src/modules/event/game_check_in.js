@@ -235,7 +235,7 @@ function createGameCheckInDeadlineCoordinator(config, {
             await repository.completePlatform(identity, result);
             pendingResults.delete(id);
         }
-        const due = await repository.listDuePlatforms(date, scheduledAt);
+        const due = await repository.listDuePlatforms(date, scheduledAt, signal);
         if (!due.length) return repository.finalizeReady(date);
         const grouped = new Map();
         for (const candidate of due) {
@@ -343,7 +343,7 @@ function createGameCheckInDeadlineCoordinator(config, {
             throwIfAborted(signal);
             await confirm(userID, id);
         }
-        for (const due of await repository.listDueOutbox()) {
+        for (const due of await repository.listDueOutbox(signal)) {
             throwIfAborted(signal);
             if (pendingDeliveries.has(due.id)) continue;
             const item = await repository.prepareOutboxDelivery(due.userID, due.id);

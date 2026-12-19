@@ -138,3 +138,27 @@ test('臨時語音暫時性 fetch 錯誤會保存 retry 並重新排程', async 
     assert.equal(scheduled.length, 1);
     await stop();
 });
+
+test('冷卻到期自動回收，但仍在送出的回覆不可重入，stop 清除剩餘期限', async t => {
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 10000 });
+    const config = structuredClone(loadConfig());
+    Object.assign(config.modules.keywords, { enable: false, cooldown: 1000 });
+    const init = createKeywordInitializer(config);
+    const stop = init(new (require('node:events').EventEmitter)());
+    const { respond, cooldownCount } = init._test;
+    let release;
+    const message = { channel: { id: 'slow', send: () => new Promise(resolve => { release = resolve; }) } };
+    const first = respond(message, 'group', { message: ['slow'] });
+    t.mock.timers.tick(500);
+    for (let id = 0; id < 1000; id++) await respond({ channel: { id } }, 'group', {});
+    t.mock.timers.tick(500);
+    assert.equal(cooldownCount(), 1000);
+    assert.equal(await respond(message, 'group', {}), false);
+    release();
+    await first;
+    t.mock.timers.tick(500);
+    assert.equal(cooldownCount(), 0);
+    assert.equal(await respond(message, 'group', {}), true);
+    stop();
+    assert.equal(cooldownCount(), 0);
+});

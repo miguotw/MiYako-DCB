@@ -1,5 +1,7 @@
 'use strict';
 
+const { scanOwners } = require('./ownerScan');
+
 const crypto = require('node:crypto');
 
 function normalizeOwnerStore(value) {
@@ -27,14 +29,17 @@ function createPackageTrackingRepository(jsonRepository, { maxActivePackages = 2
 
     async function listOwnerIDs() { return jsonRepository.listKeys(); }
 
-    async function listPackages({ ownerID, status = 'all' } = {}) {
-        const stores = ownerID
-            ? [[String(ownerID), await readOwner(ownerID)]]
-            : await Promise.all((await listOwnerIDs()).map(async id => [id, await readOwner(id)]));
-        return stores.flatMap(([, store]) => store.packages).filter(record =>
-            (status === 'all' || record.status === status)
-            && (!ownerID || String(record.userID) === String(ownerID))
-        );
+    async function listPackages({ ownerID, status = 'all', signal } = {}) {
+        const ids = ownerID ? [String(ownerID)] : await listOwnerIDs();
+        const records = [];
+        for await (const [, store] of scanOwners(ids, readOwner, signal)) {
+            for (const record of store.packages) {
+                if (status !== 'all' && record.status !== status) continue;
+                if (ownerID && String(record.userID) !== String(ownerID)) continue;
+                records.push(record);
+            }
+        }
+        return records;
     }
 
     async function getPackage(ownerID, packageID) {
@@ -219,10 +224,9 @@ function createPackageTrackingRepository(jsonRepository, { maxActivePackages = 2
         return item;
     }
 
-    async function listDueOutbox(now = Date.now()) {
+    async function listDueOutbox(now = Date.now(), signal) {
         const result = [];
-        for (const ownerID of await listOwnerIDs()) {
-            const store = await readOwner(ownerID);
+        for await (const [ownerID, store] of scanOwners(await listOwnerIDs(), readOwner, signal)) {
             for (const item of store.outbox) {
                 if (Date.parse(item.nextAttemptAt || 0) <= now) result.push({ ownerID, ...item });
             }
