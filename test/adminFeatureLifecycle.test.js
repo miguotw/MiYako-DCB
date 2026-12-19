@@ -82,6 +82,26 @@ function createInteraction({ values = {}, channel, publicChannel, sourceMessage,
 
 muteConsole();
 
+async function confirmPreview(command, interaction, context, expected) {
+    const [method, payload] = interaction.calls.at(-1);
+    assert.equal(method, 'editReply');
+    assert.deepEqual(interaction.calls[0], ['deferReply', { ephemeral: true }]);
+    assert.deepEqual(payload.allowedMentions, { parse: [] });
+    const [card, row] = payload.components.map(item => item.toJSON());
+    assert.match(card.components.map(item => item.content).join('\n'), expected);
+    assert.equal(card.components.find(item => item.items).items.length, 10);
+    const [disabled, confirm, cancel] = row.components;
+    assert.equal(disabled.disabled, true);
+    assert.equal(confirm.label, '確認發布');
+    assert.equal(cancel.label, '取消');
+    const button = {
+        ...interaction, ...createInteractionReplies([]), customId: confirm.custom_id,
+        async update() { this.replied = true; }
+    };
+    await command.buttonHandlers[button.customId.split(':')[0]](button, context);
+    return button.calls.at(-1)[1].components[0].toJSON().components[0].content;
+}
+
 test('資料收集建立、白名單提交、管理面板同步與人工刪除', async t => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'miyako-data-command-'));
     t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -109,6 +129,10 @@ test('資料收集建立、白名單提交、管理面板同步與人工刪除',
     const command = createDataCollectionCommand(loadConfig(), { scheduleCollection: record => { scheduled = record; } });
     const create = createInteraction({ values, channel: adminChannel, publicChannel, sourceMessage });
     await command.execute(create, context);
+    assert.equal(scheduled, null);
+    assert.deepEqual(await createDataCollectionRepository(store.dataCollection).list(), []);
+    assert.equal(await publicChannel.messages.fetch('public-channel-message-1'), null);
+    assert.match(await confirmPreview(command, create, context, /姓名、聯絡方式.*白名單.*通知對象.*12345678901234567/s), /操作成功/);
     assert.ok(scheduled?.id);
 
     const repository = createDataCollectionRepository(store.dataCollection);
@@ -202,18 +226,24 @@ test('抽選建立後參與按鈕可加入及取消，結果更新同一則 Disc
     const command = createRaffleCommand(loadConfig(), { scheduleRaffle: record => { scheduled = record; } });
     const failing = createInteraction({ values, channel: adminChannel, publicChannel, sourceMessage });
     let writes = 0;
-    await command.execute(failing, { store: { raffle: {
+    const failingContext = { store: { raffle: {
         async update(...args) {
             if (++writes === 2) throw new Error('disk');
             return store.raffle.update(...args);
         }
-    } } });
+    } } };
+    await command.execute(failing, failingContext);
+    assert.equal(writes, 0);
+    assert.match(await confirmPreview(command, failing, failingContext, /白名單.*黑名單/s), /系統錯誤/);
     assert.equal(writes, 3);
     assert.equal(scheduled, null);
     assert.equal(await publicChannel.messages.fetch('raffle-channel-message-1'), null);
     assert.deepEqual(await createRaffleRepository(store.raffle).list(), []);
     const create = createInteraction({ values, channel: adminChannel, publicChannel, sourceMessage });
     await command.execute(create, context);
+    assert.equal(scheduled, null);
+    assert.deepEqual(await createRaffleRepository(store.raffle).list(), []);
+    assert.match(await confirmPreview(command, create, context, /抽選人數.*2 位.*自動抽選.*開啟/s), /操作成功/);
     assert.ok(scheduled?.id);
 
     const repository = createRaffleRepository(store.raffle);

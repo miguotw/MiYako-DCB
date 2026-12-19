@@ -219,6 +219,9 @@ test('物流、音樂新舊 ID 保持 exact，動態 ID 保留 prefix 與權限'
         ['modal', 'music_request_modal:next', 'exact', 'public'],
         ['select', 'music_queue_remove', 'prefix', 'public'],
         ['button', 'raffle_join', 'prefix', 'public'],
+        ['button', 'announcement_preview', 'prefix', 'admin'],
+        ['button', 'raffle_preview', 'prefix', 'admin'],
+        ['button', 'data_collection_preview', 'prefix', 'admin'],
         ['select', 'twitch_stream_remove', 'prefix', 'admin'],
         ['button', 'global_announcement_cancel', 'prefix', 'provider']
     ]) {

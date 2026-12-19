@@ -1,3 +1,4 @@
+const { createAdminPreview, userSummary } = require('../../../util/adminPreview');
 const {
     ActionRowBuilder, ChannelType, ModalBuilder, PermissionFlagsBits, SlashCommandBuilder,
     TextInputBuilder, TextInputStyle
@@ -95,7 +96,41 @@ function canManageCollection(interaction, record) {
 
 function privateReply(interaction) { return interaction.inGuild(); }
 
+async function publish(interaction, context, publicChannel, draft) {
+    let record = null;
+    let publicMessage = null;
+    const mentionMessages = [];
+    try {
+        record = await repository(context).create(interaction.guildId, draft);
+        for (const batch of publicMentionBatches(record).slice(0, -1)) {
+            mentionMessages.push(await publicChannel.send({
+                content: batch.content,
+                allowedMentions: { parse: [], users: batch.userIDs, roles: batch.roleIDs }
+            }));
+        }
+        publicMessage = await publicChannel.send(createPublicPanelPayload(record));
+        record = await repository(context).update(interaction.guildId, record.id, current => {
+            current.publicMessageID = publicMessage.id;
+            current.publicMentionMessageIDs = mentionMessages.map(message => message.id);
+        });
+        await syncAdminPanels(interaction.client, record, repository(context));
+        scheduleCollection(await repository(context).get(interaction.guildId, record.id));
+        return `已在 ${publicChannel} 建立資料收集面板。\n唯一 ID：\`${record.id}\``;
+    } catch (error) {
+        if (publicMessage) await publicMessage.delete().catch(() => {});
+        for (const message of mentionMessages) await message.delete().catch(() => {});
+        if (record) {
+            await deleteAdminPanels(interaction.client, await repository(context).get(interaction.guildId, record.id) || record);
+            await repository(context).remove(interaction.guildId, record.id);
+        }
+        throw error;
+    }
+}
+
+const preview = createAdminPreview(config, 'data_collection_preview', '資料收集', publish);
+
 const command = {
+    buttonHandlers: preview.buttonHandlers,
     data: new SlashCommandBuilder().setName('資料收集').setDescription('建立資料收集面板')
         .addStringOption(opt => opt.setName('訊息id或連結').setDescription('作為介紹內文的訊息 ID 或連結').setRequired(true))
         .addChannelOption(opt => opt.setName('選擇頻道').setDescription('發送資料收集消息的頻道').addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement).setRequired(true))
@@ -111,12 +146,9 @@ const command = {
         .addStringOption(opt => opt.setName('資料4').setDescription('第四個資料欄位的標題').setMinLength(1).setMaxLength(TITLE_MAX_LENGTH))
         .addStringOption(opt => opt.setName('資料5').setDescription('第五個資料欄位的標題').setMinLength(1).setMaxLength(TITLE_MAX_LENGTH)),
 
-    async execute(interaction, context) {
+    async execute(interaction, _context) {
         await interaction.deferReply({ ephemeral: true });
         sendLog(interaction.client, `💾 ${interaction.user.tag} 執行了指令：${getAdminCommandPath('資料收集')}`);
-        let record = null;
-        let publicMessage = null;
-        const mentionMessages = [];
         try {
             const source = await fetchSourceMessage(interaction, interaction.options.getString('訊息id或連結', true));
             if (!source.content.trim()) return validationReply(interaction, '來源訊息沒有可作為介紹的文字內容。');
@@ -139,7 +171,7 @@ const command = {
                 return validationReply(interaction, '無法建立管理面板頻道；若選擇私信我，請確認 Bot 可以私訊您。');
             }
 
-            record = await repository(context).create(interaction.guildId, {
+            const draft = {
                 creatorID: interaction.user.id,
                 sourceChannelID: source.channelId,
                 sourceMessageID: source.id,
@@ -154,33 +186,21 @@ const command = {
                 whitelistMentionTargets: whitelistTargets,
                 fieldLabels,
                 adminSyncPending: true
+            };
+            await preview.show(interaction, {
+                channel: publicChannel, draft, deadline, disabledLabel: '提交資料',
+                targets: publicMentionBatches(draft).map(batch => batch.content).join(' '),
+                details: [
+                    `**管理面板**：${adminPanelTarget === 'dm' ? '私訊' : `<#${adminChannel.id}>`}`,
+                    `**收集欄位**：${fieldLabels.join('、')}`,
+                    `**白名單**：${userSummary(whitelistUserIDs)}`
+                ]
             });
-            for (const batch of publicMentionBatches(record).slice(0, -1)) {
-                mentionMessages.push(await publicChannel.send({
-                    content: batch.content,
-                    allowedMentions: { parse: [], users: batch.userIDs, roles: batch.roleIDs }
-                }));
-            }
-            publicMessage = await publicChannel.send(createPublicPanelPayload(record));
-            record = await repository(context).update(interaction.guildId, record.id, current => {
-                current.publicMessageID = publicMessage.id;
-                current.publicMentionMessageIDs = mentionMessages.map(message => message.id);
-            });
-            await syncAdminPanels(interaction.client, record, repository(context));
-            scheduleCollection(await repository(context).get(interaction.guildId, record.id));
-            return infoReply(interaction, `已在 ${publicChannel} 建立資料收集面板。\n唯一 ID：\`${record.id}\``);
         } catch (error) {
-            if (publicMessage) await publicMessage.delete().catch(() => {});
-            for (const message of mentionMessages) await message.delete().catch(() => {});
-            if (record) {
-                await deleteAdminPanels(interaction.client, await repository(context).get(interaction.guildId, record.id) || record);
-                await repository(context).remove(interaction.guildId, record.id);
-            }
+            if (error.isValidationError) return validationReply(interaction, error.message);
             return errorReply(interaction, error, { context: '建立資料收集面板' });
         }
     },
-
-    buttonHandlers: {},
 
     modalSubmitHandlers: {},
 

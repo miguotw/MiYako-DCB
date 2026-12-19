@@ -1,3 +1,4 @@
+const { createAdminPreview, userSummary } = require('../../../util/adminPreview');
 const { ChannelType, PermissionFlagsBits, SlashCommandBuilder } = require('discord.js');
 const { createCommandPolicy } = require('../../../core/commandPolicy');
 const { createReplyTools } = require('../../../core/Reply');
@@ -6,7 +7,7 @@ const { createRaffleRepository } = require('../../../util/raffleRepository');
 const { createRaffleViews } = require('../../../util/raffleViews');
 const { missingDiscordResource } = require('../../../util/discordResource');
 const {
-    fetchSourceMessage, findImageURLs, parseDeadline: parseDeadlineInput, parseMentionTargets, resolveMentionedUsers
+    fetchSourceMessage, findImageURLs, prepareRoleMention, parseDeadline: parseDeadlineInput, parseMentionTargets, resolveMentionedUsers
 } = require('../../../util/discordCommandInput');
 
 function createCommand(config, { scheduleRaffle = () => {} } = {}) {
@@ -28,7 +29,30 @@ function parseDeadline(value, timezoneOffset = config.log.timezone) {
     return parseDeadlineInput(value, timezoneOffset);
 }
 
+async function publish(interaction, context, channel, draft) {
+    const raffle = await repository(context).create(interaction.guildId, draft);
+    let message;
+    try {
+        message = await channel.send(createRafflePayload(raffle));
+        await repository(context).update(interaction.guildId, raffle.id, current => { current.messageID = message.id; });
+        scheduleRaffle({ ...raffle, messageID: message.id });
+    } catch (error) {
+        if (message) {
+            try { await message.delete().catch(missingDiscordResource); }
+            catch (cleanupError) {
+                throw new AggregateError([error, cleanupError], `抽選建立失敗，公告 ${message.id} 未能撤回，請管理員確認。`);
+            }
+        }
+        await repository(context).remove(interaction.guildId, raffle.id);
+        throw error;
+    }
+    return `已在 ${channel} 建立抽選。\n> 抽選 ID：\`${raffle.id}\``;
+}
+
+const preview = createAdminPreview(config, 'raffle_preview', '抽選', publish);
+
 const command = {
+    buttonHandlers: preview.buttonHandlers,
     data: new SlashCommandBuilder()
         .setName('抽選系統')
         .setDescription('建立與管理抽選')
@@ -43,7 +67,7 @@ const command = {
         .addStringOption(opt => opt.setName('白名單').setDescription('使用 @用戶 或 @身分組；白名單用戶無須參與抽選').setMaxLength(6000))
         .addStringOption(opt => opt.setName('黑名單').setDescription('使用 @用戶 或 @身分組；黑名單用戶不可參與抽選').setMaxLength(6000)),
 
-    async execute(interaction, context) {
+    async execute(interaction, _context) {
         if (!interaction.inGuild() || !interaction.memberPermissions?.has(PermissionFlagsBits.Administrator)) {
             return validationReply(interaction, '此指令僅限伺服器管理員使用。', { ephemeral: true });
         }
@@ -70,7 +94,7 @@ const command = {
 
             const imageURLs = findImageURLs(source);
             const role = interaction.options.getRole('提及身分組');
-            const raffle = await repository(context).create(interaction.guildId, {
+            const draft = {
                 creatorID: interaction.user.id,
                 sourceChannelID: source.channelId,
                 sourceMessageID: source.id,
@@ -85,24 +109,20 @@ const command = {
                 autoDraw: interaction.options.getBoolean('自動抽選', true),
                 whitelistUserIDs,
                 blacklistUserIDs
+            };
+            const { mention } = prepareRoleMention(draft.roleID, interaction.guildId, draft.description);
+            await preview.show(interaction, {
+                channel, draft, deadline: entryDeadline, disabledLabel: '參加/取消抽選',
+                details: [
+                    `**提及身分組**：${mention || '無'}`,
+                    `**抽選人數**：${winnerCount} 位`,
+                    `**自動抽選**：${draft.autoDraw ? '開啟' : '關閉'}`,
+                    `**白名單**：${userSummary(whitelistUserIDs)}`,
+                    `**黑名單**：${userSummary(blacklistUserIDs)}`
+                ]
             });
-            let message;
-            try {
-                message = await channel.send(createRafflePayload(raffle));
-                await repository(context).update(interaction.guildId, raffle.id, current => { current.messageID = message.id; });
-                scheduleRaffle({ ...raffle, messageID: message.id });
-            } catch (error) {
-                if (message) {
-                    try { await message.delete().catch(missingDiscordResource); }
-                    catch (cleanupError) {
-                        throw new AggregateError([error, cleanupError], `抽選建立失敗，公告 ${message.id} 未能撤回，請管理員確認。`);
-                    }
-                }
-                await repository(context).remove(interaction.guildId, raffle.id);
-                throw error;
-            }
-            return infoReply(interaction, `已在 ${channel} 建立抽選。\n> 抽選 ID：\`${raffle.id}\``);
         } catch (error) {
+            if (error.isValidationError) return validationReply(interaction, error.message);
             return errorReply(interaction, error, { context: '建立抽選' });
         }
     },
