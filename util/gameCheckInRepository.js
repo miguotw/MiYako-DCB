@@ -1,5 +1,7 @@
 'use strict';
 
+const { scanOwners } = require('./ownerScan');
+
 const crypto = require('node:crypto');
 const {
     CREDENTIAL_FORMAT,
@@ -458,12 +460,11 @@ function createGameCheckInRepository(jsonRepository, {
         }
     }
 
-    async function listDuePlatforms(date, scheduledAt) {
+    async function listDuePlatforms(date, scheduledAt, signal) {
         const currentTime = now();
         if (currentTime < scheduledAt) return [];
         const due = [];
-        for (const userID of await listUserIDs()) {
-            const store = await readUser(userID);
+        for await (const [userID, store] of scanOwners(await listUserIDs(), readUser, signal)) {
             for (const platform of participatingPlatforms(store, date)) {
                 const credential = store.credentials[platform];
                 const state = store.daily?.date === date ? store.daily.platforms[platform] : null;
@@ -495,11 +496,10 @@ function createGameCheckInRepository(jsonRepository, {
         return earliest;
     }
 
-    async function listDueOutbox() {
+    async function listDueOutbox(signal) {
         const items = [];
         const currentTime = now();
-        for (const userID of await listUserIDs()) {
-            const store = await readUser(userID);
+        for await (const [userID, store] of scanOwners(await listUserIDs(), readUser, signal)) {
             for (const item of store.outbox) {
                 if (Date.parse(item.nextAttemptAt || 0) <= currentTime) items.push({ ...item, userID });
             }

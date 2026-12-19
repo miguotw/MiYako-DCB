@@ -79,7 +79,7 @@ async function processOutbox(client, repository, signal) {
         try { await commitReceipt(client, repository, id); }
         catch (error) { errors.push(error); }
     }
-    for (const item of await repository.listDueOutbox()) {
+    for (const item of await repository.listDueOutbox(Date.now(), signal)) {
         if (signal?.aborted) return;
         if (pendingReceipts.has(item.id)) continue;
         try {
@@ -117,7 +117,7 @@ async function archiveStalePackage(client, repository, record, http) {
 
 async function checkPackages(client, signal, repository, http) {
     const packageConfig = getPackageTrackingConfig();
-    const activeRecords = await repository.listPackages({ status: 'active' });
+    const activeRecords = await repository.listPackages({ status: 'active', signal });
     const now = Date.now();
     const errors = [];
 
