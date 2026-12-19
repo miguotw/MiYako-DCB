@@ -1,0 +1,152 @@
+# MiYako-DCB 全專案審查與重構路線圖
+
+審查基準為本機 `pre-release` 的 `cc1a70f`（`4.0.0-rc.2`）。本文件是待辦與驗收計畫，沒有授權部署、資料遷移或功能變更。
+
+**先保護快照、日誌與使用者輸入，再整理背景工作的生命週期，最後按量測結果決定效能改造。** 目前沒有足夠證據支持重寫核心、替換 JSON 儲存、引入新框架或整批移除舊面板。
+
+## 1. 範圍與判讀
+
+- `src/features/index.js` 註冊 24 個 feature。基準版的 `core/`、`src/`、`util/` 合計 93 個受追蹤 JS 檔、13,785 行，另有入口、部署與驗證腳本、37 個測試檔。規模只用來定位，不作拆檔目標。
+- 由入口、設定、manifest、Router 追到 command、事件、外部服務、repository 和測試，交叉搜尋日誌、提及、例外、計時器、狀態表、重試和關機路徑。重點路徑有逐段檢查，未逐行證明所有分支正確。
+- 審查時另有 `refactor/package-tracking-views` 未提交試點，將 9 個函式從 `src/commands/packageTracking.js` 搬到 `util/packageTrackingViews.js`。試點已獨立保存於本機 stash `8b507c89`，後續整合須保留 A4。兩份未追蹤 AI Chat 草稿不納入現行功能。
+- 前一輪基準和試點均通過 `npm run check`，試點另通過 28 項定向測試及 smoke。本輪只做靜態審查、隔離式故障重現與文件驗證。未連線 Discord、第三方 API、讀取部署設定或正式資料，未做線上負載、依賴漏洞或實機驗收。
+- **重現**表示用假依賴觀察到結果。**確認**表示原始碼可直接確認該行為，不代表正式環境已發生事故。**驗證**表示有具體風險，先補測，若現有保障已足夠便結案。**整理**表示可維護性改善。**量測**表示需先取得數據。
+
+## 2. 執行順序
+
+| 順序 | 範圍 | 啟動條件與交付結果 |
+| --- | --- | --- |
+| 0 | 基準與分支 | 保留試點差異，記錄測試與現有行為。獨立修復不夾帶搬檔 |
+| 1 | A1–A5 可靠性、隱私與輸入 | A1 優先。A2–A4 可獨立交付。A5 先確認日誌需求。每項以失敗案例開工 |
+| 2 | B1–B5 取消、清理與補償 | B1 接 A1。B2、B3 分別驗證 deadline 和一般互動。完成後再調整背景併發 |
+| 3 | C1–C6 模組邊界 | C1 接 A4，C2 接 B1，C3 接 B4，C4 接 B5。每次只搬一個責任並比對輸出 |
+| 4 | D1–D4 容量與效能 | 可提早採集基準。只有重現瓶頸才調整，變更後重跑同一批資料 |
+| 5 | E1–E4 整合與發布準備 | 測試與文件隨各批更新，最後驗收整合版本。發布另行決定 |
+
+A1–A4 已在 `fix/pre-release-reliability` 完成本機修復。A5 暫時維持原樣。恢復新功能開發前，確認新功能所依賴的 B 類風險。
+
+## 3. A 批次 · 優先修復
+
+### A1　音樂快照前次寫入失敗使後續等待停滯〔已修復〕
+
+- `src/commands/music.js` 的 `snapshotWriter.flush` 遇到進行中寫入時只在成功的 `.then` 繼續處理 dirty。舊版寫入失敗只拒絕該版以前的等待者。新的 immediate 請求沒有另設計時器。
+- Node 22.12.0，清除外部設定覆寫，預載 `test/setupConfig.js`，使用 command 的 `_test.snapshotWriter` 與記憶體 fake store。同一 guild 連續兩次 immediate，先讓第一筆懸置，第二筆排入後拒絕第一筆。350 ms 後 write 只呼叫一次，第二筆仍 pending。手動 `flushAll()` 後才發生第二次寫入並完成。未寫正式快照。
+- 修復目標為前一筆成功或失敗後都能繼續處理較新版本。保留單一寫入、合併最新值及各 revision 的錯誤歸屬，避免無限重試同一筆。
+- 在 `test/musicLifecycle.test.js` 用可控 Promise 覆蓋成功、拒絕、刪除快照、跨 guild、連續三版及 shutdown。無需第三次操作，所有等待者都完成或明確失敗，舊值不能覆蓋新值。
+
+### A2　Minecraft 查詢位址進入日誌〔已修復〕
+
+- `src/commands/minecraft.js` 的 INFO、WARN 直接插入 serverIP。`core/sendLog.js` 依呼叫端傳入的 sensitiveValues 遮罩，`src/commands/ipQuery.js` 已有範例。`util/getServerStatus.js` 的診斷資料另含原始值、正規化位址與 URL，需追蹤實際輸出路徑。
+- 優先移除日誌內不必要的位址，必要診斷套用遮罩。保留使用者查詢結果。用假 HTTP、終端與日誌頻道攔截成功、未回應、錯誤三條路徑，檢查主機名、IP、含埠及 URL 編碼形式。驗證錯誤不產生事件 ID，未知錯誤只記一次。參照 `test/logger.test.js`、`test/ipQuerySecurity.test.js`。
+
+### A3　關鍵字回覆缺少提及限制〔已修復〕
+
+- `src/modules/event/keywords.js` 使用 `message.channel.send(response)`，response 取自設定。落點未指定 allowedMentions，`core/runtime.js` 建立 client 時只傳 intents。實際通知取決於內容與權限。
+- 比照成員通知預設禁止解析提及。測試一般字串、角色、使用者與全體提及，確認頻道名單、同組並發、反應及冷卻行為不變。保留公告與 Twitch 原有明確白名單。
+
+### A4　物流備註新增與編輯統一上限 100 字〔已修復〕
+
+- 基準版 `src/commands/packageTracking.js` 的新增與編輯欄位允許 200 字，`createNoteModal` 只預填前 100 字。`handleNoteModalSubmit` 以提交值覆寫資料。開啟表單本身不寫入，直接送出可能丟失尾段。試點中預填邏輯已移至 `util/packageTrackingViews.js`。
+- 新增與編輯共用 100 字上限，表單與提交端一致。超過上限時提示縮短，不截斷寫入。保留既有 trim、owner 與 active 限制。
+- 超過 100 字的既有備註保留原文，表單提示重新輸入，取消或提交空白均不覆寫。只有使用者明確送出符合上限的非空內容才覆寫。
+- 於 `test/packageCommandLifecycle.test.js` 驗證新增與編輯的空值、100 字原樣重送、101 字拒絕、Emoji 邊界及舊 200 字備註取消後仍完整。整合試點時同步核對兩個表單。
+
+### A5　訊息日誌的內容範圍〔暫緩，維持原樣〕
+
+`src/modules/logger/message.js` 在相應開關啟用時記錄建立、更新前後及刪除內容。`core/sendLog.js` 先輸出至終端再截短 Discord 版本。先確認哪些事件確實需要原文、存取對象和保留期限。評估僅記摘要或讓原文獨立選用。不得直接取消既有稽核功能。測試關閉開關、缺少作者或內容、長文與敏感樣本。若新增設定，同步 strict schema、範例與 README。
+
+## 4. B 批次 · 背景工作與資料一致性
+
+### B1　關機與音樂清理〔確認＋驗證〕
+
+- **規範差異**：AGENTS.md 寫成先中止 HTTP、停止排程和程序，再保存快照。`core/runtime.js`、`util/musicPlayer.js` 及 `test/runtime.test.js` 明確先凍結並保存，避免取消程序引發 Idle 換曲。後續應先校正規範，勿直接依舊文字調換程式。
+- 保留實際順序：Router 停收 → musicPrepare → HTTP abort → scheduler → process → 等待啟動中 feature → 反序停止 → musicPlayers → Router detach → destroy。後段 shutdownAllPlayers 再次呼叫 prepare。先追蹤兩次快照的版本與用途，再判斷是否可合併。
+- `cleanupState` 直接呼叫 persistSnapshot 清空快照，該處未接收拒絕。測試儲存失敗能否阻斷後續 player、timer、連線清理。驗收包含失敗仍釋放資源、無未處理拒絕、重複關機、啟動回滾和 20 秒總期限。
+
+### B2　已完成 deadline 的登記回收〔確認＋量測〕
+
+`src/modules/event/raffle.js` 與 `src/modules/event/data_collection.js` 將 handle 存入 Map，stop 才整批清空。`core/scheduler.js` 的成功 deadline 解除 armed，jobs 登記仍保留至 stop。這與持續觸發計時器是不同問題。
+
+先以 fake clock 執行大量一次性任務，觀察完成後的登記數和 shutdown 耗時。若要回收，需在真正終態且沒有 reschedule 時才釋放兩層引用。不可在 run 內等待自身 stop。以 `test/scheduler.test.js`、`test/deadlineFeatures.test.js` 覆蓋執行中改期、退避、取消、stuck、重啟不重抽、管理面板待同步和重複停止。
+
+### B3　長時間互動與取消〔確認＋驗證〕
+
+`core/router.js` 的 close 停止接收新互動。`src/commands/admin/messageDelete.js` 逐則刪除間隔一秒，未檢查 signal，批次成功數採請求筆數。`src/commands/globalAnnouncement.js` 的 worker 已在每個目標前檢查取消。
+
+先用 fake Discord 在第二次刪除前關機，確認是否仍發出新刪除。釐清批次結果、部分成功與中途失敗的回覆。先做命令端取消及可中斷等待，需要時再評估 Router 追蹤進行中的互動。避免先等待依賴 root abort 的工作而造成關機互等。測試 14 天邊界、部分失敗、私密回覆與權限。
+
+### B4　遠端成功、本機紀錄失敗〔驗證〕
+
+| 流程與位置 | 故障注入 | 驗收與界線 |
+| --- | --- | --- |
+| 物流 `src/modules/event/package_tracking.js` | send 成功，markOutboxDelivered 失敗或 signature 已更新，再重啟 | 分開驗證送出失敗和提交失敗。保留原 locator 到成功提交，過時通知走補償。記錄無法判定是否送達的時間窗 |
+| Twitch `src/modules/event/twitch_stream.js` | notifyTargets 已把 message 加入陣列，saveNotification 才失敗 | 同時測部分頻道失敗、下一輪補缺、編輯重存與重啟。已發送但未保存的目標不能直接當成未發送。保留 OAuth 更新與角色白名單 |
+| 簽到 `src/modules/event/game_check_in.js`、`util/gameCheckInRepository.js` | 平台成功後持久化失敗、通知失敗、換憑證或跨日 | 區分平台操作、結果提交及通知重試。舊 revision 不覆寫新憑證，重送通知不重做簽到 |
+| 資料收集、抽選的 command 與 deadline | 公告送出後寫入失敗、重建時回滾失敗、同步面板暫時不可用 | 缺失與暫時錯誤分開。保留既有 winners、截止時間、白名單與補償順序，不將 Discord I/O 放進 JSON mutex |
+
+每個功能先驗證既有補償，再決定是否要改狀態模型。不承諾跨 Discord 與 JSON 的原子提交。若需更動持久格式，另列相容與人工復原方案。
+
+### B5　錯誤分類與重試責任〔整理＋驗證〕
+
+- 對照 `src/modules/event/raffle.js` 的 fetchMessage，盤點 `src/commands/gameCheckIn.js`、`src/commands/music.js`、`src/commands/admin/dataCollection.js` 中把 fetch 失敗轉成 null 或忽略 edit 失敗的位置。區分確定不存在、權限、暫時故障與取消。裝飾性更新可降級，必要同步需留下可重試狀態。
+- `src/modules/event/temporary_voice.js` 建立失敗後的清理也需測部分失敗。保留 generation、重新加入取消刪除、鎖與 stop 等待。禁止以通用 catch 將暫時故障判成已刪除。
+- 用 `test/featureConcurrency.test.js`、`test/twitchPhase3.test.js`、`test/gameCheckInFeature.test.js`、`test/scheduledJobs.test.js` 和各功能測試確認重試只有一個負責者，背景錯誤可追查，互動未知錯誤只經 errorReply 記錄。
+
+## 5. C 批次 · 拆分與共用能力
+
+| 編號 | 目前責任與建議邊界 | 驗收 |
+| --- | --- | --- |
+| C1 物流試點 | 命令保留 interaction、ack、owner 驗證與 session。先驗收 9 個 view 函式。再檢視 `util/getPackageTracking.js` 的 API、payload、record 建構及命令內 importAndStorePackage | 比對 V2 與既有訊息、detached、候選 25/26/50、分頁、額外欄位和重放。reservation 與 outbox 不跟搬檔一起改 |
+| C2 音樂 | `src/commands/music.js` 先隔離 snapshotWriter，再拆面板與操作。其後才檢視 `util/musicPlayer.js` 的播放、直播恢復及 timer，與 `util/ytDlpManager.js` 的更新、抽取、快取 | 分別驗證舊面板、同 guild 操作、跨 guild 隔離、generation、直播不持久化敏感 URL、快取引用與重啟恢復 |
+| C3 遊戲簽到 | `src/commands/gameCheckIn.js` 的 guide、modal、設定選單可移至既有 `util/gameCheckInViews.js`。再按平台檢視 `util/gameCheckInAdapters.js`，保留共用 catalog、codec 與 repository 交易邊界 | 逐平台 fake 回應、憑證無效、換綁、取消、批次與私密性。維持舊資料可讀，不改密文格式 |
+| C4 面板共用 | 比對 `util/dataCollectionViews.js`、`util/raffleViews.js`、簽到及物流的旗標、字數與停用元件。只抽取相同規則，先用兩個呼叫端證明需求 | 保留標題層級、舊訊息編輯、私密旗標、allowedMentions 與 customId。不得順便升級正式面板 |
+| C5 依賴生命週期 | `core/runtime.js` 設置預設 HTTP，`src/modules/event/music_dependencies.js` 設置程序管理器，ytDlpManager 仍有直接 spawn 後備路徑。先列呼叫者，辨別正式與測試用途，再逐步注入 | 同程序依序建兩個 fake runtime，確認舊 signal、HTTP、程序與播放器狀態不串用。確認 timeout、輸出上限、程序樹停止後才考慮移除後備 |
+| C6 路由與 listener | `src/features/factory.js` 集中管理 PREFIX_ROUTES、EXACT_VARIANTS，且以 listener 差集補清理。為新舊 ID 加入對照測試，逐步讓 initializer 明確回傳 cleanup | `test/manifest.test.js`、`test/router.test.js`、`test/eventLifecycle.test.js` 驗證 public/admin/provider、空 payload、衝突、停用後零殘留、部分啟動失敗與外部 listener 保留 |
+
+## 6. D 批次 · 量測後才優化
+
+以下是建議實驗，尚無正式環境耗時或記憶體基準。在相同 Node 版本以固定假資料重複執行，記錄筆數、冷暖啟動、中位數、p95、峰值並發、記憶體和取消時間。若差異落在測量波動內，保留較簡單的實作。
+
+| 編號 | 觀察 | 實驗與決策 |
+| --- | --- | --- |
+| D1 owner 掃描 | `util/packageTrackingRepository.js` 全域 listPackages 一次 Promise.all 讀取所有 owner，listDueOutbox 則逐一讀取。簽到多個流程逐一讀取使用者 | 以 10、100、1,000 個暫存 owner 比較讀取數、同時開檔、輪詢耗時與取消延遲。先試有限並發，再考慮合併同輪讀取。保留 owner 隔離、壞檔封鎖與最新狀態複查 |
+| D2 檔案與事件迴圈 | `util/getServerStatus.js` 同步建立圖示檔，Minecraft 命令同步檢查與刪除。yt-dlp 亦有同步 metadata 存取 | 假圖示並行查詢，量測事件迴圈延遲、失敗後暫存殘留與附件大小。評估有大小上限的 Buffer 或非同步 I/O，保留預設圖示與清理 |
+| D3 長期狀態 | 關鍵字 cooldown 非零時過期鍵留至停止，音樂 writer 保留每個 guild 的 entry。IP 查詢已有清理模式 | fake clock 模擬大量短期頻道和 guild。觀察閒置後鍵數、等待者、timer。只回收無進行中工作的項目，不用新永久輪詢器 |
+| D4 背景更新 | 音樂進度以 setInterval 觸發，面板已有 editSingleFlight。Twitch 以 allSettled 更新直播，簽到已有分批 | 模擬慢 Discord、限流、取消及多 guild。記錄實際 edit 次數、重疊數、落後時間與 shutdown。確認瓶頸後才合併更新或調整併發，保留最後狀態與既有退避 |
+
+## 7. E 批次 · 整合與驗收
+
+### E1　功能覆蓋清單
+
+| feature（共 24） | 主要驗收點 |
+| --- | --- |
+| about、hitokoto、ipQuery、minecraft、ping、unixTimestamp | 選填資訊、外部字串長度、IP 限流與遮罩、圖示 fallback、回覆延遲、時間邊界。沒有證據要求統一改寫簡單指令 |
+| announcement、globalAnnouncement、messageDelete、userInfo | 管理員與 provider 不互通，確認 token、逾時、取消、部分送達、權限與私密回覆 |
+| music、packageTracking、gameCheckIn | A1、A4、B1、B4、C1–C3，含舊面板與重啟 |
+| dataCollection、raffle、temporaryVoice、twitchStream | B2、B4、B5，含重複事件、補償與重啟 |
+| keywords、memberLifecycle、presence | 冷卻、提及、缺少系統頻道、啟停後排程與 listener 數量 |
+| memberLogger、messageLogger、roleLogger、voiceLogger | 開關、缺失欄位、隱私、遮罩、停止後不重複記錄 |
+
+### E2　核心與交付工具
+
+- `index.js`、runtime、scheduler、`core/processManager.js` 維持單程序與可取消工作。HTTP 保留 GET-only retry、Retry-After、timeout 及 abort，不能讓非冪等寫入自動重送。
+- `core/config.js`、`core/storeRegistry.js`、`core/jsonRepository.js` 保留 strict YAML、設定檔 0600、資料目錄 0700、檔案 0600、同步 updater、atomic write、blocked marker 及 quarantine。用暫存 fixture 測試損壞、並發、rollback，不讀或遷移 legacy assets。
+- `core/commandCatalog.js`、`core/commandPolicy.js`、`scripts/commandDeployment.js` 以 fake REST 比對 enabled catalog、admin 聚合與 global/guild scope。禁止以實際 deploy 或 undeploy 驗證。
+- `.github/workflows/ci.yml` 使用鎖定安裝與完整檢查。`scripts/verifyCoverage.js` 目前只探索 test 直屬的 .test.js。若未來測試分目錄，先同步更新發現方式與 npm test，確認未漏跑。`test/requireAll.test.js` 已在完整測試集合中，入口或載入變更仍依專案規範獨立執行 smoke。
+- 保留現有 npm peer 與 override 策略。依賴更新另開任務，核對 lockfile，執行 `npm ci`、`npm ls --depth=0` 和可連線時的 `npm audit`，不自動套用大版本更新。
+
+### E3　分批驗收與回退
+
+1. 開工先確認分支、基準和未交付差異。獨立修復由 main 建立，依賴已整合 V2 或新測試工具時由 pre-release 建立。試點留原分支。每批記錄對應編號、重現條件、修改範圍、測試結果和待驗收項。
+2. Node 22.12.0，清除外部 MIYAKO_CONFIG_DIR 覆寫，保留 fixture preload。單功能執行受影響完整測試檔和修改檔 ESLint。跨功能、核心、高風險及整合前執行 `npm run check`。全部 production 的 line/function/branch 至少 80/80/70%，config、Router、Reply、JSON repository 各自 line 至少 90%。所有批次檢查差異與新檔空白。
+3. 經授權的測試 Bot 才做客戶端驗收。逐項核對舊面板、新面板、按鈕權限、逾時、私密結果和實際通知。未實測項目保持待驗收。
+4. 若出現資料遺失、重複通知、權限擴張、殘留工作或驗證退化，停止整合該批，保留可重現案例。以獨立提交為回退單位，不覆寫使用者工作樹，不自動還原 runtime 資料。涉及持久格式時須先設計向後相容與復原演練。
+
+### E4　既有追蹤文件與範圍
+
+- [BUGS.md](BUGS.md) 的 BUG-001 是 Minecraft Hero 圖問題，根因待確認，與 A2 及 D2 分開驗收。
+- [FEATURES.md](FEATURES.md) 的 FEAT-001 私密預覽、FEAT-002 新物流面板可見性屬功能變更。後續可沿用重構成果，不能在搬移函式時改變發布或隱私語意。
+- [Discord Components V2](DISCORD-COMPONENTS-V2.md) 保留遷移與客戶端驗收紀錄。移除舊格式前先盤點仍需編輯的歷史訊息及回退方式。
+- [測試簡化](TEST-SIMPLIFICATION.md) 作為測試粒度參考。保留資料、權限、生命週期及必要呈現斷言，避免以整段文案快照取代行為測試。
+
+**目前狀態**：A1–A4 的四份測試檔在修復前有 4 項失敗，修復後 32 項全數通過。`npm run check` 通過。A5 暫緩，C1 試點未整合。尚未合併、部署或實機驗收。
