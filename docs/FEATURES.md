@@ -8,7 +8,7 @@
 | A2 | FEAT-003 Minecraft 玩家資訊卡 | `feat/minecraft-player-info` | 指令定向 21 項通過 | 通過 |
 | B1 | FEAT-001 管理面板私密預覽 | `feat/admin-preview` | 完整檢查與 smoke 通過 | 通過 |
 | C1 | FEAT-004 音樂頻道頭貼 | `feat/music-channel-avatar` | 完整檢查與 smoke 通過 | 通過 |
-| C2 | FEAT-005 音樂並行點播 | `feat/music-concurrent-requests` | 完整檢查與 smoke 通過 | 待多人實測 |
+| C2 | FEAT-005 音樂並行點播 | `feat/music-concurrent-requests` | 完整檢查與 smoke 通過 | 通過 |
 
 ## FEAT-001｜管理公告、抽選與資料收集面板先私密預覽再發布
 
@@ -66,7 +66,7 @@
 
 ## FEAT-005｜開放設定單一伺服器的音樂點播並行上限
 
-- 狀態：已通過自動化測試，待多人實測並行點播、入列順序、插播與取消後名額釋放。
+- 狀態：自動化測試通過，依使用者確認列為驗收通過。
 - 需求：將每個伺服器同時進行的點播準備流程上限由固定 1 筆改為可設定，預設 2 筆，讓不同使用者可以同時點播。
 - 完成條件：
   - 在 `configCommands.yml` 新增 `music.maxConcurrentPreparationsPerGuild`，接受 1～10 的整數。舊設定未填寫時採用預設值 2。
