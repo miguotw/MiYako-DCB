@@ -1,10 +1,15 @@
 const path = require('path');
 const fs = require('fs');
-const { SlashCommandBuilder, EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } = require('discord.js');
+const {
+    SlashCommandBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle,
+    ContainerBuilder, MediaGalleryBuilder, MediaGalleryItemBuilder, MessageFlags,
+    SectionBuilder, SeparatorBuilder, TextDisplayBuilder, ThumbnailBuilder, escapeMarkdown
+} = require('discord.js');
 const { createLogTools } = require('../../core/sendLog');
 const { createReplyTools } = require('../../core/Reply');
 const { PROJECT_ROOT } = require('../../core/config');
 const { getServerStatus } = require('../../util/getServerStatus');
+const { MAX_MESSAGE_TEXT_LENGTH, addTextDisplaysWithOverflow } = require('../../util/textDisplay');
 
 // 導入設定檔內容
 function createCommand(config) {
@@ -64,15 +69,16 @@ const command = {
                 const Minotar_Avatar = `https://minotar.net/avatar/${playerName}/64.png`;
                 const Minotar_Download = `https://minotar.net/download/${playerName}`;
             
-                // 創建嵌入訊息
-                const embed = new EmbedBuilder()
-                    .setColor(EMBED_COLOR)
-                    .setTitle(`${EMBED_EMOJI} ┃ 玩家外觀 - ${playerName}`)
-                    .setThumbnail(Minotar_Avatar)
-                    .setImage(Starlight_Skin)
-                    .setFooter({ text: '使用 Minotar 與 StarLight Skins API' });
-
-                // 創建下載按鈕
+                const header = new SectionBuilder()
+                    .addTextDisplayComponents(
+                        new TextDisplayBuilder().setContent(`### ${EMBED_EMOJI} ┃ 玩家外觀 - ${escapeMarkdown(playerName)}`)
+                    )
+                    .setThumbnailAccessory(
+                        new ThumbnailBuilder().setURL(Minotar_Avatar).setDescription(`${playerName} 的頭像`)
+                    );
+                const gallery = new MediaGalleryBuilder().addItems(
+                    new MediaGalleryItemBuilder().setURL(Starlight_Skin).setDescription(`${playerName} 的全身外觀`)
+                );
                 const row = new ActionRowBuilder()
                     .addComponents(
                         new ButtonBuilder()
@@ -81,7 +87,17 @@ const command = {
                             .setURL(Minotar_Download)
                     );
 
-                await interaction.editReply({ embeds: [embed], components: [row] });
+                const card = new ContainerBuilder()
+                    .setAccentColor(EMBED_COLOR)
+                    .addSectionComponents(header)
+                    .addMediaGalleryComponents(gallery)
+                    .addTextDisplayComponents(new TextDisplayBuilder().setContent('-# 使用 Minotar 與 StarLight Skins API'));
+
+                await interaction.editReply({
+                    flags: MessageFlags.IsComponentsV2,
+                    components: [card, row],
+                    allowedMentions: { parse: [] }
+                });
 
             } catch (error) {
                 // 錯誤處理
@@ -96,13 +112,12 @@ const command = {
         
                 // 沒有填入必要參數時的回應
                 if (!serverIP) {
-                    return validationReply(interaction, '**請選擇預設伺服器或手動輸入伺服器 IP 位址！**');
+                    return validationReply(interaction, '請選擇預設伺服器或手動輸入伺服器 IP 位址！');
                 }
         
                 // 發送執行指令的摘要到 sendLog
                 sendLog(interaction.client, `💾 ${interaction.user.tag} 執行了指令：/麥塊 伺服器位址(${serverIP})`, "INFO");
                 
-                // 使用 mcstatus.io API 獲取伺服器狀態
                 const serverStatus = await getServerStatus(serverIP);
                 const { ServerStatusMOTD, ServerStatusPlayersOnline, ServerStatusOnline, ServerStatusVersionName, ServerStatusVersionProtocol, ServerStatusHostname, ServerStatusIP, ServerStatusPlayersList, ServerStatusDiagnostic } = serverStatus;
                 ServerStatusIcon = serverStatus.ServerStatusIcon;
@@ -115,21 +130,6 @@ const command = {
                     );
                 }
         
-                // 創建嵌入訊息
-                const embed = new EmbedBuilder()
-                    .setColor(EMBED_COLOR)
-                    .setTitle(`${EMBED_EMOJI} ┃ 伺服器狀態 - ${serverIP}`)
-                    .setDescription(ServerStatusMOTD)
-                    .addFields(
-                        { name: '遊戲版本', value: ServerStatusVersionName, inline: true },
-                        { name: '協定版本', value: ServerStatusVersionProtocol, inline: true },
-                        { name: '線上模式', value: ServerStatusOnline, inline: true },
-                        { name: '玩家在線', value: ServerStatusPlayersOnline, inline: true },
-                        { name: '主機名稱', value: ServerStatusHostname, inline: true },
-                        { name: '真實位址', value: `||${ServerStatusIP}||`, inline: true },
-                        { name: '線上玩家', value: ServerStatusPlayersList, inline: false }
-                    );
-
                 // 檢查 ServerStatusIcon 是否存在
                 let iconPath = ServerStatusIcon;
                 if (!iconPath || !fs.existsSync(iconPath)) {
@@ -140,19 +140,43 @@ const command = {
                     }
                 }
 
-                // 設置縮略圖並發送文件
                 const iconFileName = path.basename(iconPath);
-                embed.setThumbnail(`attachment://${iconFileName}`);
-                await interaction.editReply({ 
-                    embeds: [embed], 
-                    files: [{
-                        attachment: iconPath,
-                        name: iconFileName // 確保文件名正確
-                    }]
+                const title = `### ${EMBED_EMOJI} ┃ 伺服器狀態 - ${escapeMarkdown(serverIP)}`;
+                const details = [
+                    `**遊戲版本**：${escapeMarkdown(ServerStatusVersionName)}`,
+                    `**協定版本**：${ServerStatusVersionProtocol}`,
+                    `**線上模式**：${ServerStatusOnline}`,
+                    `**主機名稱**：${escapeMarkdown(ServerStatusHostname)}`,
+                    `**真實位址**：||${escapeMarkdown(ServerStatusIP)}||`,
+                    `**玩家在線**：${ServerStatusPlayersOnline}`
+                ];
+                const players = `**線上玩家**：${ServerStatusPlayersList}`;
+                const source = '-# 使用 mcsrvstat.us API';
+                const reservedLength = details.reduce((length, detail) => length + detail.length, title.length + source.length);
+                const fitsInline = reservedLength + ServerStatusMOTD.length + players.length <= MAX_MESSAGE_TEXT_LENGTH;
+                const header = new SectionBuilder()
+                    .addTextDisplayComponents(new TextDisplayBuilder().setContent(title))
+                    .setThumbnailAccessory(new ThumbnailBuilder().setURL(`attachment://${iconFileName}`).setDescription('Minecraft 伺服器圖示'));
+                if (fitsInline) header.addTextDisplayComponents(new TextDisplayBuilder().setContent(ServerStatusMOTD));
+
+                const card = new ContainerBuilder()
+                    .setAccentColor(EMBED_COLOR)
+                    .addSectionComponents(header)
+                    .addSeparatorComponents(new SeparatorBuilder())
+                    .addTextDisplayComponents(...details.map(detail => new TextDisplayBuilder().setContent(detail)));
+                const extraFiles = fitsInline
+                    ? addTextDisplaysWithOverflow(card, [players], reservedLength + ServerStatusMOTD.length, 'minecraft-status.txt')
+                    : addTextDisplaysWithOverflow(card, [ServerStatusMOTD, players], reservedLength, 'minecraft-status.txt');
+                card.addTextDisplayComponents(new TextDisplayBuilder().setContent(source));
+                await interaction.editReply({
+                    flags: MessageFlags.IsComponentsV2,
+                    components: [card],
+                    allowedMentions: { parse: [] },
+                    files: [{ attachment: iconPath, name: iconFileName }, ...extraFiles]
                 });
             } catch (error) {
                 // 如果伺服器不是 Minecraft 伺服器或無法連接
-                if (error.publicMessage) return validationReply(interaction, `**${error.publicMessage}**`);
+                if (error.publicMessage) return validationReply(interaction, error.publicMessage);
                 return errorReply(interaction, error, { context: '查詢 Minecraft 伺服器狀態' });
             } finally {
                 // 如果是臨時文件（ServerStatusIcon），則刪除

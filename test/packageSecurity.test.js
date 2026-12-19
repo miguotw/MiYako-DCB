@@ -1,5 +1,6 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const { MessageFlags } = require('discord.js');
 const { loadConfig } = require('../core/config');
 const config = loadConfig();
 const command = require('../src/commands/packageTracking').createCommand(config);
@@ -63,7 +64,7 @@ test('非 owner 與舊按鈕在 acknowledgement 前只收到私密驗證回覆',
         };
         await command.buttonHandlers.package_panel_refresh(interaction);
         assert.equal(calls[0][0], 'reply');
-        assert.equal(calls[0][1].flags, 64);
+        assert.equal(calls[0][1].flags, MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral);
         assert.equal(calls.some(([method]) => ['deferUpdate', 'update', 'editReply'].includes(method)), false);
     }
 });

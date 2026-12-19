@@ -1,6 +1,21 @@
-const { SlashCommandBuilder, EmbedBuilder, ModalBuilder, TextInputBuilder, ActionRowBuilder, TextInputStyle } = require('discord.js');
+const {
+    SlashCommandBuilder, ContainerBuilder, MessageFlags, SeparatorBuilder, TextDisplayBuilder,
+    ModalBuilder, TextInputBuilder, ActionRowBuilder, TextInputStyle
+} = require('discord.js');
 const { createLogTools } = require('../../core/sendLog');
 const { createReplyTools } = require('../../core/Reply');
+
+const TIMESTAMP_FORMATS = [
+    ['t', '時間 (不含秒數)'],
+    ['T', '時間 (包含秒數)'],
+    ['d', '短日期'],
+    ['D', '長日期'],
+    ['f', '長日期與時間'],
+    ['F', '長日期、星期與時間'],
+    ['s', '短日期與時間 (不含秒數)'],
+    ['S', '短日期與時間 (包含秒數)'],
+    ['R', '相對時間']
+];
 
 // 導入設定檔內容
 function createCommand(config) {
@@ -10,6 +25,26 @@ const configCommands = config.commands;
 const EMBED_COLOR = config.embed.color.default;
 const EMBED_EMOJI = configCommands.unixTimestamp.emoji;
 const TIMEZONE = config.log.timezone;
+
+function createTimestampReply(label, timestampSeconds) {
+    const card = new ContainerBuilder()
+        .setAccentColor(EMBED_COLOR)
+        .addTextDisplayComponents(
+            new TextDisplayBuilder().setContent(`### ${EMBED_EMOJI} ┃ 時間戳 - ${label}`)
+        );
+    for (const [index, [style, name]] of TIMESTAMP_FORMATS.entries()) {
+        if (index > 0) card.addSeparatorComponents(new SeparatorBuilder());
+        const formatted = `<t:${timestampSeconds}:${style}>`;
+        card.addTextDisplayComponents(
+            new TextDisplayBuilder().setContent(`**${name}** ${formatted}\n\`\`\`\n${formatted}\n\`\`\``)
+        );
+    }
+    return {
+        flags: MessageFlags.IsComponentsV2,
+        components: [card],
+        allowedMentions: { parse: [] }
+    };
+}
 
 const command = {
     data: new SlashCommandBuilder()
@@ -34,18 +69,8 @@ const command = {
             const now = new Date();
             const timestampSeconds = Math.floor(now.getTime() / 1000);
 
-            const embed = new EmbedBuilder()
-                .setColor(EMBED_COLOR)
-                .setTitle(`${EMBED_EMOJI} ┃ 時間戳 - 現在時間`)
-                .setDescription(`<t:${timestampSeconds}>`)
-                .addFields({
-                    name: '桌面端可直接從下方複製語法',
-                    value: `\`\`\`\n<t:${timestampSeconds}>\n\`\`\``,
-                    inline: false
-                });
-
             sendLog(interaction.client, `🕒 ${interaction.user.tag} 執行了指令：/時間戳 現在時間`, "INFO");
-            await interaction.editReply({ embeds: [embed] });
+            await interaction.editReply(createTimestampReply('現在時間', timestampSeconds));
         }
 
         else if (subcommand === '指定時間') {
@@ -103,21 +128,21 @@ command.modalSubmitHandlers = {
             
             // 驗證日期格式 YYYY-MM-DD
             if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
-                return validationReply(interaction, '**日期格式錯誤，請使用 YYYY-MM-DD，例如：2020-03-24**');
+                return validationReply(interaction, '日期格式錯誤，請使用 YYYY-MM-DD，例如：2020-03-24');
             }
             // 驗證時間格式 HH:MM:SS
             if (!/^\d{2}:\d{2}:\d{2}$/.test(time)) {
-                return validationReply(interaction, '**時間格式錯誤，請使用 HH:MM:SS，例如：23:59:59**');
+                return validationReply(interaction, '時間格式錯誤，請使用 HH:MM:SS，例如：23:59:59');
             }
             // 驗證時區格式（允許 +8、-5、8、-08、+08）
             if (timezoneInput && !/^([+-]?\d{1,2})$/.test(timezoneInput)) {
-                return validationReply(interaction, '**時區格式錯誤，請輸入類似 +8、-5**');
+                return validationReply(interaction, '時區格式錯誤，請輸入類似 +8、-5');
             }
 
             // 檢查時區範圍（-12 ~ +14）
             const timezoneNum = parseInt(timezoneInput, 10);
             if (timezoneNum < -12 || timezoneNum > 14) {
-                return validationReply(interaction, '**時區超出範圍，請輸入 -12 ~ +14 之間的數字**');
+                return validationReply(interaction, '時區超出範圍，請輸入 -12 ~ +14 之間的數字');
             }
             
             // 組合日期和時間
@@ -132,17 +157,7 @@ command.modalSubmitHandlers = {
             const utcTimestamp = inputDate.getTime() - (timezoneOffset * 60 * 60 * 1000);
             const timestampSeconds = Math.floor(utcTimestamp / 1000);
 
-            const embed = new EmbedBuilder()
-                .setColor(EMBED_COLOR)
-                .setTitle(`${EMBED_EMOJI} ┃ 時間戳 - 指定時間`)
-                .setDescription(`<t:${timestampSeconds}>`)
-                .addFields({
-                    name: '桌面端可直接從下方複製語法',
-                    value: `\`\`\`\n<t:${timestampSeconds}>\n\`\`\``,
-                    inline: false
-                });
-
-            await interaction.reply({ embeds: [embed],ephemeral: false});
+            await interaction.reply(createTimestampReply('指定時間', timestampSeconds));
 
         } catch (error) {
             return errorReply(interaction, error, { context: '解析時間戳表單' });

@@ -1,12 +1,18 @@
 /**
- * Track.TW API adapter 與共用 Embed builder；JSON 存取由 packageTrackingRepository 負責。
+ * Track.TW API adapter 與共用物流卡片；JSON 存取由 packageTrackingRepository 負責。
  */
 const { http } = require('../core/http');
 const {
     ActionRowBuilder,
     ButtonBuilder,
     ButtonStyle,
-    EmbedBuilder
+    ContainerBuilder,
+    EmbedBuilder,
+    MessageFlags,
+    SeparatorBuilder,
+    TextDisplayBuilder,
+    escapeMarkdown,
+    time
 } = require('discord.js');
 function createPackageTrackingTools(config) {
 const configCommands = config.commands;
@@ -214,10 +220,10 @@ function createHistorySignature(packageData) {
 }
 
 function formatHistoryTime(history) {
-    if (!history) return '未知';
-    if (Number(history.time) > 0) return `<t:${history.time}:F>`;
-    if (history.created_at) return `<t:${Math.floor(Date.parse(history.created_at) / 1000)}:F>`;
-    return '未知';
+    const seconds = Number(history.time);
+    if (Number.isSafeInteger(seconds) && seconds > 0) return time(seconds, 'F');
+    const createdAt = Date.parse(history.created_at);
+    return Number.isFinite(createdAt) ? time(Math.floor(createdAt / 1000), 'F') : '未知';
 }
 
 function sanitizeHistoryText(text) {
@@ -236,9 +242,12 @@ function formatHistoryStatusText(text) {
         : text;
 }
 
-function formatHistoryLine(history) {
+function formatHistoryLine(history, legacy) {
     if (!history) return '尚無貨態資料';
-    return `${formatHistoryStatusText(sanitizeHistoryText(history.status))} | ${formatHistoryTime(history)}`.slice(0, 1024);
+    const status = formatHistoryStatusText(sanitizeHistoryText(history.status));
+    const timestamp = ` | ${formatHistoryTime(history)}`;
+    if (legacy) return `${status}${timestamp}`.slice(0, 1024);
+    return `${escapeMarkdown(status).slice(0, 1024 - timestamp.length)}${timestamp}`;
 }
 
 function getSortedHistories(packageData) {
@@ -255,6 +264,7 @@ function getSortedHistories(packageData) {
 function formatRecordStatus(status) {
     if (status === 'active') return '追蹤中';
     if (status === 'archived') return '已封存';
+    if (status === 'deleted') return '已刪除';
     return status || '未知';
 }
 
@@ -268,56 +278,76 @@ function getArchiveHintFooter() {
 
 // 顯示格式 ------------------------------------------------------------------
 
-function createPackageTitle(record) {
+function createPackageTitle(record, legacy) {
     const prefix = `${EMBED_EMOJI} ┃ 物流追蹤 - `;
     const suffix = record.status === 'archived' ? '（已封存）' : '';
     const note = String(record.note || '').trim() || '無備註';
-    return `${prefix}${note.slice(0, MAX_EMBED_TITLE_LENGTH - prefix.length - suffix.length)}${suffix}`;
+    const limitedNote = note.slice(0, MAX_EMBED_TITLE_LENGTH - prefix.length - suffix.length);
+    return `${prefix}${legacy ? limitedNote : escapeMarkdown(limitedNote)}${suffix}`;
 }
 
-function formatTrackingNumber(trackingNumber) {
-    return `||\`${trackingNumber}\`||`;
+function formatTrackingNumber(trackingNumber, legacy) {
+    const number = legacy ? trackingNumber : String(trackingNumber).replace(/[\r\n]+/g, ' ').slice(0, 1020);
+    if (!legacy && /[\x60|]/.test(number)) {
+        const escaped = escapeMarkdown(number, { spoiler: false }).replaceAll('|', '\\|');
+        return `||${escaped.slice(0, 1020).replace(/\\+$/, '')}||`;
+    }
+    return `||\`${number}\`||`;
 }
 
-function createPackageEmbed(record, packageData) {
-    const latestHistory = getLatestHistory(packageData);
-    const historyLines = getSortedHistories(packageData)
-        .slice(1, 11)
-        .map(history => `- ${formatHistoryLine(history)}`);
-    const carrierName = packageData?.carrier?.name || record.carrierName || '未知物流';
-    const trackingNumber = packageData?.tracking_number || record.trackingNumber;
-    return new EmbedBuilder()
-        .setColor(EMBED_COLOR)
-        .setTitle(createPackageTitle(record))
-        .addFields(
-            { name: '物流商', value: carrierName || '未知', inline: true },
-            { name: '物流單號', value: formatTrackingNumber(trackingNumber), inline: true },
-            { name: '追蹤狀態', value: formatRecordStatus(record.status), inline: true },
-            { name: '最新貨態', value: formatHistoryLine(latestHistory), inline: false },
-            { name: '歷史貨態', value: historyLines.length ? historyLines.join('\n').slice(0, 1024) : '- 尚無貨態資料', inline: false }
-        )
-        .setFooter({ text: getArchiveHintFooter() })
-        .setTimestamp();
-}
-
-function createStoredPackageEmbed(record) {
-    if (record.lastPackageData) {
-        return createPackageEmbed(record, record.lastPackageData);
+function createPackagePayload({ title, description, fields = [], footer, timestamp }, rows, { legacy = false } = {}) {
+    const allowedMentions = { parse: [] };
+    if (legacy) {
+        const embed = new EmbedBuilder().setColor(EMBED_COLOR).setTitle(title).addFields(fields);
+        if (description) embed.setDescription(description);
+        if (footer) embed.setFooter({ text: footer });
+        if (timestamp) embed.setTimestamp(timestamp);
+        return { embeds: [embed], components: rows, allowedMentions };
     }
 
-    return new EmbedBuilder()
-        .setColor(EMBED_COLOR)
-        .setTitle(createPackageTitle(record))
-        .setDescription('尚無本機貨態快照。')
-        .addFields(
-            { name: '物流商', value: record.carrierName || '未知', inline: true },
-            { name: '物流單號', value: formatTrackingNumber(record.trackingNumber), inline: true },
-            { name: '追蹤狀態', value: formatRecordStatus(record.status), inline: true },
-            { name: '最新貨態', value: '尚無本機貨態快照', inline: false },
-            { name: '歷史貨態', value: '- 尚無本機貨態快照', inline: false }
-        )
-        .setFooter({ text: getArchiveHintFooter() })
-        .setTimestamp();
+    const card = new ContainerBuilder()
+        .setAccentColor(EMBED_COLOR)
+        .addTextDisplayComponents(new TextDisplayBuilder().setContent(`### ${title}`));
+    if (description) card.addTextDisplayComponents(new TextDisplayBuilder().setContent(description));
+    const summary = fields.filter(field => field.inline).map(field => `**${field.name}**：${field.value}`);
+    if (summary.length) card.addTextDisplayComponents(new TextDisplayBuilder().setContent(summary.join('\n')));
+    const details = fields.filter(field => !field.inline);
+    if (details.length) card.addSeparatorComponents(new SeparatorBuilder().setDivider(true));
+    for (const { name, value } of details) {
+        card.addTextDisplayComponents(new TextDisplayBuilder().setContent(`**${name}**\n${value}`));
+    }
+    if (timestamp) {
+        const metadata = footer ? `${footer} ・ ${time(timestamp, 'S')}` : time(timestamp, 'S');
+        card.addTextDisplayComponents(new TextDisplayBuilder().setContent(`-# ${metadata}`));
+    }
+    return { flags: MessageFlags.IsComponentsV2, components: [card, ...rows], allowedMentions };
+}
+
+function createPackageDetailsPayload(record, rows, { legacy = false, packageData = record.lastPackageData } = {}) {
+    const deleted = record.status === 'deleted';
+    const carrier = packageData?.carrier?.name || record.carrierName || (packageData ? '未知物流' : '未知');
+    const trackingNumber = packageData?.tracking_number || record.trackingNumber;
+    const fields = [
+        { name: '物流商', value: legacy ? carrier : escapeMarkdown(String(carrier)).slice(0, 250), inline: true },
+        { name: '物流單號', value: formatTrackingNumber(trackingNumber, legacy), inline: true },
+        { name: '追蹤狀態', value: formatRecordStatus(record.status), inline: true }
+    ];
+    if (!deleted) {
+        const histories = getSortedHistories(packageData);
+        const historyLines = histories.slice(1, 11).map(history => `- ${formatHistoryLine(history, legacy)}`);
+        const emptyHistory = packageData ? '尚無貨態資料' : '尚無本機貨態快照';
+        fields.push(
+            { name: '最新貨態', value: histories.length ? formatHistoryLine(histories[0], legacy) : emptyHistory, inline: false },
+            { name: '歷史貨態', value: historyLines.join('\n').slice(0, 1024) || `- ${emptyHistory}`, inline: false }
+        );
+    }
+    return createPackagePayload({
+        title: createPackageTitle(record, legacy),
+        description: !deleted && !packageData ? '尚無本機貨態快照。' : undefined,
+        fields,
+        footer: deleted ? undefined : getArchiveHintFooter(),
+        timestamp: new Date()
+    }, rows, { legacy });
 }
 
 /** 將 Discord interaction、carrier 與首份 API 快照正規化成可落盤 record。 */
@@ -353,10 +383,8 @@ return {
     findCarrier,
     getLatestHistory,
     createHistorySignature,
-    createPackageTitle,
-    formatTrackingNumber,
-    createPackageEmbed,
-    createStoredPackageEmbed,
+    createPackagePayload,
+    createPackageDetailsPayload,
     createAddPackageButton,
     createAddPackageRow,
     createPackageNotificationActionsRows,

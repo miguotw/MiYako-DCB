@@ -36,6 +36,10 @@ log:
 #-------------------------------
 # 嵌入介面通用設定：
 embed:
+
+  # 共用成功、驗證及系統錯誤卡片是否顯示側邊色
+  showStatusAccentColor: false
+
   color:
     default: 0xf8b840
     success: 0x2F3136

@@ -1,5 +1,5 @@
 const {
-    ActionRowBuilder, ChannelType, EmbedBuilder, ModalBuilder, PermissionFlagsBits, SlashCommandBuilder,
+    ActionRowBuilder, ChannelType, ModalBuilder, PermissionFlagsBits, SlashCommandBuilder,
     TextInputBuilder, TextInputStyle
 } = require('discord.js');
 const { createCommandPolicy } = require('../../../core/commandPolicy');
@@ -8,7 +8,7 @@ const { createLogTools } = require('../../../core/sendLog');
 const { createDataCollectionRepository } = require('../../../util/dataCollectionRepository');
 const { createDataCollectionViews } = require('../../../util/dataCollectionViews');
 const {
-    fetchSourceMessage, parseDeadline: parseDeadlineInput,
+    fetchSourceMessage, findImageURLs, parseDeadline: parseDeadlineInput,
     parseMentionTargets: parseMentionTargetsInput, resolveMentionedUsers
 } = require('../../../util/discordCommandInput');
 
@@ -17,7 +17,7 @@ const { getAdminCommandPath } = createCommandPolicy(config);
 const { errorReply, infoReply, validationReply } = createReplyTools(config);
 const { sendLog } = createLogTools(config);
 const {
-    createMentionBatches, createPublicEmbed, deleteAdminPanels, submitRow, syncAdminPanels
+    publicMentionBatches, createPublicPanelPayload, createSubmissionCopyPayload, deleteAdminPanels, syncAdminPanels
 } = createDataCollectionViews(config);
 const configCommands = config.commands;
 const repositories = new WeakMap();
@@ -83,7 +83,7 @@ function createSubmitModal(record, userID) {
 async function disablePublicPanel(client, record) {
     const channel = await client.channels.fetch(record.publicChannelID).catch(() => null);
     const message = await channel?.messages?.fetch(record.publicMessageID).catch(() => null);
-    if (message) await message.edit({ components: submitRow(record, true) }).catch(() => {});
+    if (message) await message.edit(createPublicPanelPayload(record, { message, disabled: true })).catch(() => {});
 }
 
 function canManageCollection(interaction, record) {
@@ -118,24 +118,24 @@ const command = {
         const mentionMessages = [];
         try {
             const source = await fetchSourceMessage(interaction, interaction.options.getString('訊息id或連結', true));
-            if (!source.content.trim()) return validationReply(interaction, '**來源訊息沒有可作為介紹的文字內容。**');
-            if (source.content.length > 4096) return validationReply(interaction, '**來源訊息超過 Embed 介紹內文的 4096 字元上限。**');
+            if (!source.content.trim()) return validationReply(interaction, '來源訊息沒有可作為介紹的文字內容。');
+            if (source.content.length > 4096) return validationReply(interaction, '來源訊息的介紹內文最多可使用 4096 字元。');
             const publicChannel = interaction.options.getChannel('選擇頻道', true);
-            if (!publicChannel.isTextBased() || typeof publicChannel.send !== 'function') return validationReply(interaction, '**請選擇可發送訊息的文字頻道。**');
-            if (!interaction.channel?.isTextBased() || typeof interaction.channel.send !== 'function') return validationReply(interaction, '**目前頻道無法建立管理面板。**');
+            if (!publicChannel.isTextBased() || typeof publicChannel.send !== 'function') return validationReply(interaction, '請選擇可發送訊息的文字頻道。');
+            if (!interaction.channel?.isTextBased() || typeof interaction.channel.send !== 'function') return validationReply(interaction, '目前頻道無法建立管理面板。');
             const deadline = parseDeadline(interaction.options.getString('截止時間', true));
-            if (!deadline || deadline <= Math.floor(Date.now() / 1000)) return validationReply(interaction, '**截止時間格式錯誤或已過期，請使用 yyyy-mm-dd hh:mm。**');
+            if (!deadline || deadline <= Math.floor(Date.now() / 1000)) return validationReply(interaction, '截止時間格式錯誤或已過期，請使用 yyyy-mm-dd hh:mm。');
             const whitelist = await buildWhitelist(interaction, interaction.options.getString('白名單', true));
             const whitelistTargets = whitelist.targets;
             const whitelistUserIDs = whitelist.userIDs;
             const fieldLabels = [1, 2, 3, 4, 5].map(index => interaction.options.getString(`資料${index}`)?.trim()).filter(Boolean);
-            const image = source.attachments.find(attachment => attachment.contentType?.startsWith('image/'));
+            const imageURLs = findImageURLs(source);
             const adminPanelTarget = interaction.options.getString('管理面板', true);
             const adminChannel = adminPanelTarget === 'dm'
                 ? await interaction.user.createDM()
                 : interaction.channel;
             if (!adminChannel?.isTextBased() || typeof adminChannel.send !== 'function') {
-                return validationReply(interaction, '**無法建立管理面板頻道；若選擇私信我，請確認 Bot 可以私訊您。**');
+                return validationReply(interaction, '無法建立管理面板頻道；若選擇私信我，請確認 Bot 可以私訊您。');
             }
 
             record = await repository(context).create(interaction.guildId, {
@@ -146,34 +146,28 @@ const command = {
                 adminChannelID: adminChannel.id,
                 adminPanelTarget,
                 description: source.content,
-                imageURL: image?.url || null,
+                imageURL: imageURLs[0] || null,
+                imageURLs,
                 deadline,
                 whitelistUserIDs,
                 whitelistMentionTargets: whitelistTargets,
                 fieldLabels,
                 adminSyncPending: true
             });
-            const mentionBatches = createMentionBatches(whitelistTargets);
-            for (const batch of mentionBatches.slice(0, -1)) {
+            for (const batch of publicMentionBatches(record).slice(0, -1)) {
                 mentionMessages.push(await publicChannel.send({
                     content: batch.content,
-                    allowedMentions: { users: batch.userIDs, roles: batch.roleIDs }
+                    allowedMentions: { parse: [], users: batch.userIDs, roles: batch.roleIDs }
                 }));
             }
-            const finalBatch = mentionBatches[mentionBatches.length - 1];
-            publicMessage = await publicChannel.send({
-                content: finalBatch.content,
-                embeds: [createPublicEmbed(record)],
-                components: submitRow(record),
-                allowedMentions: { users: finalBatch.userIDs, roles: finalBatch.roleIDs }
-            });
+            publicMessage = await publicChannel.send(createPublicPanelPayload(record));
             record = await repository(context).update(interaction.guildId, record.id, current => {
                 current.publicMessageID = publicMessage.id;
                 current.publicMentionMessageIDs = mentionMessages.map(message => message.id);
             });
             await syncAdminPanels(interaction.client, record, repository(context));
             scheduleCollection(await repository(context).get(interaction.guildId, record.id));
-            return infoReply(interaction, `**已在 ${publicChannel} 建立資料收集面板。**\n唯一 ID：\`${record.id}\``);
+            return infoReply(interaction, `已在 ${publicChannel} 建立資料收集面板。\n唯一 ID：\`${record.id}\``);
         } catch (error) {
             if (publicMessage) await publicMessage.delete().catch(() => {});
             for (const message of mentionMessages) await message.delete().catch(() => {});
@@ -193,8 +187,8 @@ const command = {
         data_collection_delete: async (interaction, context) => {
             const collectionID = interaction.customId.split(':')[1];
             const record = await repository(context).find(collectionID);
-            if (!record) return validationReply(interaction, '**找不到這筆資料收集。**', { ephemeral: privateReply(interaction) });
-            if (!canManageCollection(interaction, record)) return validationReply(interaction, '**只有資料收集建立者或伺服器管理員可以刪除資料。**', { ephemeral: privateReply(interaction) });
+            if (!record) return validationReply(interaction, '找不到這筆資料收集。', { ephemeral: privateReply(interaction) });
+            if (!canManageCollection(interaction, record)) return validationReply(interaction, '只有資料收集建立者或伺服器管理員可以刪除資料。', { ephemeral: privateReply(interaction) });
             const modal = new ModalBuilder().setCustomId(`data_collection_delete_modal:${collectionID}`).setTitle('確認刪除資料收集')
                 .addComponents(new ActionRowBuilder().addComponents(
                     new TextInputBuilder().setCustomId('confirmation').setLabel('輸入 y 以刪除所有收集資料')
@@ -205,9 +199,9 @@ const command = {
         data_collection_submit: async (interaction, context) => {
             const collectionID = interaction.customId.split(':')[1];
             const record = await repository(context).get(interaction.guildId, collectionID);
-            if (!record) return validationReply(interaction, '**找不到這筆資料收集。**', { ephemeral: true });
-            if (record.status !== 'open' || Math.floor(Date.now() / 1000) >= record.deadline) return validationReply(interaction, '**資料提交已截止。**', { ephemeral: true });
-            if (!record.whitelistUserIDs.includes(interaction.user.id)) return validationReply(interaction, '**您不在本次資料收集的白名單中。**', { ephemeral: true });
+            if (!record) return validationReply(interaction, '找不到這筆資料收集。', { ephemeral: true });
+            if (record.status !== 'open' || Math.floor(Date.now() / 1000) >= record.deadline) return validationReply(interaction, '資料提交已截止。', { ephemeral: true });
+            if (!record.whitelistUserIDs.includes(interaction.user.id)) return validationReply(interaction, '您不在本次資料收集的白名單中。', { ephemeral: true });
             return interaction.showModal(createSubmitModal(record, interaction.user.id));
         }
     },
@@ -217,17 +211,17 @@ const command = {
             const collectionID = interaction.customId.split(':')[1];
             await interaction.deferReply({ ephemeral: privateReply(interaction) });
             if (interaction.fields.getTextInputValue('confirmation').trim().toLowerCase() !== 'y') {
-                return validationReply(interaction, '**確認文字不正確，未刪除資料。**');
+                return validationReply(interaction, '確認文字不正確，未刪除資料。');
             }
             return withCollectionLock(collectionID, async () => {
                 const record = await repository(context).find(collectionID);
-                if (!record) return validationReply(interaction, '**找不到這筆資料收集。**');
-                if (!canManageCollection(interaction, record)) return validationReply(interaction, '**只有資料收集建立者或伺服器管理員可以刪除資料。**');
+                if (!record) return validationReply(interaction, '找不到這筆資料收集。');
+                if (!canManageCollection(interaction, record)) return validationReply(interaction, '只有資料收集建立者或伺服器管理員可以刪除資料。');
                 await disablePublicPanel(interaction.client, record);
                 await deleteAdminPanels(interaction.client, record);
                 await repository(context).remove(record.guildID, collectionID);
                 sendLog(interaction.client, `💾 ${interaction.user.tag} 刪除資料收集 ${collectionID} 及全部提交資料。`);
-                return infoReply(interaction, '**已停用公開面板並刪除所有收集資料。**');
+                return infoReply(interaction, '已停用公開面板並刪除所有收集資料。');
             });
         },
         data_collection_modal: async (interaction, context) => {
@@ -235,11 +229,11 @@ const command = {
             await interaction.deferReply({ ephemeral: true });
             return withCollectionLock(collectionID, async () => {
                 let record = await repository(context).get(interaction.guildId, collectionID);
-                if (!record) return validationReply(interaction, '**找不到這筆資料收集。**');
-                if (record.status !== 'open' || Math.floor(Date.now() / 1000) >= record.deadline) return validationReply(interaction, '**資料提交已截止。**');
-                if (!record.whitelistUserIDs.includes(interaction.user.id)) return validationReply(interaction, '**您不在本次資料收集的白名單中。**');
+                if (!record) return validationReply(interaction, '找不到這筆資料收集。');
+                if (record.status !== 'open' || Math.floor(Date.now() / 1000) >= record.deadline) return validationReply(interaction, '資料提交已截止。');
+                if (!record.whitelistUserIDs.includes(interaction.user.id)) return validationReply(interaction, '您不在本次資料收集的白名單中。');
                 const values = record.fieldLabels.map((_, index) => interaction.fields.getTextInputValue(`data_${index + 1}`).trim());
-                if (values.some(value => !value)) return validationReply(interaction, '**所有資料欄位皆為必填。**');
+                if (values.some(value => !value)) return validationReply(interaction, '所有資料欄位皆為必填。');
                 const previous = record.submissions?.[interaction.user.id];
                 const now = new Date().toISOString();
                 record = await repository(context).update(interaction.guildId, collectionID, current => {
@@ -254,14 +248,11 @@ const command = {
                     scheduleCollection(record);
                 }
 
-                const copy = new EmbedBuilder().setColor(config.embed.color.default).setTitle('📝 ┃ 您提交的資料副本（BETA）')
-                    .addFields(record.fieldLabels.map((label, index) => ({ name: label, value: values[index] })))
-                    .setFooter({ text: record.id })
-                    .setTimestamp();
-                const dmSent = await interaction.user.send({ embeds: [copy] }).then(() => true).catch(() => false);
+                const dmSent = await interaction.user.send(createSubmissionCopyPayload(record, values))
+                    .then(() => true).catch(() => false);
                 return infoReply(interaction, dmSent
-                    ? `**資料已${previous ? '更新' : '提交'}，副本已透過私訊寄送給您。**`
-                    : `**資料已${previous ? '更新' : '提交'}，但副本寄送失敗。**\n可能原因包含關閉伺服器成員私訊、封鎖 Bot，或 Discord 隱私設定限制。`, [], true);
+                    ? `資料已${previous ? '更新' : '提交'}，副本已透過私訊寄送給您。`
+                    : `資料已${previous ? '更新' : '提交'}，但副本寄送失敗。\n可能原因包含關閉伺服器成員私訊、封鎖 Bot，或 Discord 隱私設定限制。`, [], true);
             });
         }
     }

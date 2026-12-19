@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
-const { ChannelType, Collection } = require('discord.js');
+const { ButtonStyle, ChannelType, Collection, ComponentType, MessageFlags } = require('discord.js');
 const { loadConfig } = require('../core/config');
 const { createHttpClient, setDefaultHttpClient } = require('../core/http');
 const { createStoreRegistry } = require('../core/storeRegistry');
@@ -106,18 +106,36 @@ test.after(() => {
 test('一般查詢指令完整執行成功與驗證路徑', async () => {
     const context = {
         router: { commandNames: ['延遲', '一言'] },
-        signal: new AbortController().signal,
-        http: { get: async () => ({ data: { hitokoto: '测试句子', from: '测试出处' } }) }
+        signal: new AbortController().signal
     };
 
-    await require('../src/commands/about').createCommand(config)
-        .execute(createInteraction({ '顯示伺服器唯一編號': true }), context);
-    await require('../src/commands/ping').createCommand(config)
-        .execute(createInteraction(), context);
-    const hitokoto = createInteraction();
-    await require('../src/commands/hitokoto').createCommand(config).execute(hitokoto, context);
-    assert.equal(hitokoto.replies.at(-1)[0], 'editReply');
-
+    const about = require('../src/commands/about').createCommand(config);
+    for (const showID of [true, false]) {
+        const interaction = createInteraction({ '顯示伺服器唯一編號': showID });
+        await about.execute(interaction, context);
+        const [header, separator, provider, repository, commands, guildList] = getV2Card(interaction);
+        assert.equal(header.accessory.media.url, 'https://example.test/bot.png');
+        const [title, introduction] = header.components.map(component => component.content);
+        assert.match(title, /^### .*關於MiYako/);
+        assert.equal(introduction, config.commands.about.introduce);
+        assert.equal(separator.type, ComponentType.Separator);
+        assert.equal(provider.content, `**服務提供者**\n<@${config.commands.about.provider}>`);
+        assert.equal(repository.content, `**儲存庫**\n[前往 GitHub 儲存庫](${config.commands.about.repository})`);
+        assert.equal(commands.content, '共有 2 條指令\n`延遲` | `一言`');
+        const guildLine = showID ? '- 測試站 `111111111111111111`' : '- 測試站';
+        assert.equal(guildList.content, `在 1 個伺服器服務 12 位成員\n${guildLine}`);
+    }
+    const longAbout = createInteraction({ '顯示伺服器唯一編號': true });
+    const intro = `${'介'.repeat(3999)}🌟${'紹'.repeat(95)}`;
+    await require('../src/commands/about').createCommand({
+        ...config, commands: { ...config.commands, about: { ...config.commands.about, introduce: intro } }
+    }).execute(longAbout, context);
+    const longCard = getV2Card(longAbout);
+    const [longFile] = longAbout.replies[0][1].files;
+    assert.equal(longCard.at(-1).file.url, `attachment://${longFile.name}`);
+    const fullText = longFile.attachment.toString('utf8');
+    assert.ok(fullText.startsWith(intro));
+    assert.ok(fullText.endsWith('- 測試站 `111111111111111111`'));
     const invalidIP = createInteraction({ '位址': 'example.com', userID: 'ip-invalid' });
     await require('../src/commands/ipQuery').createCommand(config).execute(invalidIP, context);
     assert.equal(invalidIP.replies.at(-1)[0], 'reply');
@@ -127,20 +145,143 @@ test('一般查詢指令完整執行成功與驗證路徑', async () => {
     }) }));
     const validIP = createInteraction({ '位址': '203.0.113.10', userID: 'ip-valid' });
     await require('../src/commands/ipQuery').createCommand(config).execute(validIP, context);
-    assert.equal(validIP.replies.at(-1)[0], 'editReply');
+    const [title, ...details] = getTextCard(validIP);
+    assert.equal(details.pop(), '-# 使用 ip-api.com API');
+    assert.match(title, /203\.0\.113\.10/);
+    assert.deepEqual(details, [
+        '**是行動網路**：否',
+        '**是託管服務**：否',
+        '**是代理服務**：是',
+        '**服務供應商**：ISP',
+        '**地理位置**：TW, Taipei',
+        '**自治系統**：AS1'
+    ]);
 });
 
-test('Minecraft 玩家與伺服器指令使用 fake transport，且預設圖示不依賴 CWD', async () => {
+function getV2Card(interaction, expectedMethod = 'editReply') {
+    assert.equal(interaction.replies.length, 1);
+    const [method, payload] = interaction.replies[0];
+    assert.equal(method, expectedMethod);
+    assert.equal(payload.flags, MessageFlags.IsComponentsV2);
+    assert.equal(payload.embeds, undefined);
+    assert.equal(payload.content, undefined);
+    assert.deepEqual(payload.allowedMentions, { parse: [] });
+    assert.equal(payload.components.length, 1);
+    const card = payload.components[0].toJSON();
+    assert.equal(card.type, ComponentType.Container);
+    assert.equal(card.accent_color, config.embed.color.default);
+    return card.components;
+}
+
+function getTextCard(interaction, expectedMethod) {
+    return getV2Card(interaction, expectedMethod).map(component => {
+        assert.equal(component.type, ComponentType.TextDisplay);
+        return component.content;
+    });
+}
+
+test('延遲以私密 Components V2 回覆顯示延遲與時間戳', async t => {
+    const interaction = createInteraction();
+    const deferReply = t.mock.method(interaction, 'deferReply');
+    await require('../src/commands/ping').createCommand(config).execute(interaction, {});
+
+    assert.deepEqual(deferReply.mock.calls.map(call => call.arguments), [[{ flags: MessageFlags.Ephemeral }]]);
+    const [title, latency, timestamp] = getTextCard(interaction);
+    assert.equal(title, `### ${config.commands.ping.emoji} ┃ 乓！`);
+    assert.match(latency, /^機器人延遲：\d+ ms$/);
+    assert.match(timestamp, /^-# <t:\d+:S>$/);
+});
+
+test('一言以公開 Components V2 回覆顯示繁體短句、來源與 API 說明', async t => {
+    const command = require('../src/commands/hitokoto').createCommand(config);
+    const signal = new AbortController().signal;
+
+    for (const [from, expectedSource] of [['测试出处', '測試出處'], ['', '未知']]) {
+        const interaction = createInteraction();
+        const deferReply = t.mock.method(interaction, 'deferReply');
+        await command.execute(interaction, {
+            signal,
+            http: { get: async (_url, options) => {
+                assert.equal(options.signal, signal);
+                return { data: { hitokoto: '**测试句子** @everyone', from } };
+            } }
+        });
+
+        assert.deepEqual(deferReply.mock.calls.map(call => call.arguments), [[]]);
+        assert.deepEqual(getTextCard(interaction), [
+            `### ${config.commands.hitokoto.emoji} ┃ 一言`,
+            '\\*\\*測試句子\\*\\* @everyone',
+            `-# ${expectedSource} ・ 使用 Hitokoto 語句 API`
+        ]);
+    }
+});
+
+test('一言 API 失敗時使用共用錯誤回覆', async () => {
+    const interaction = createInteraction();
+    await require('../src/commands/hitokoto').createCommand(config).execute(interaction, {
+        http: { get: async () => { throw new Error('一言 API 無法連線'); } }
+    });
+
+    assert.equal(interaction.replies.length, 1);
+    const [method, payload] = interaction.replies[0];
+    assert.equal(method, 'editReply');
+    assert.match(payload.components[0].toJSON().components[1].content, /一言 API 無法連線.*\n> .*\n> ```\n> [0-9a-f-]{36}\n> ```$/);
+});
+
+test('Minecraft 玩家外觀以 Components V2 顯示頭像、全身圖、來源和下載按鈕', async () => {
     const command = require('../src/commands/minecraft').createCommand(config);
     const player = createInteraction({ subcommand: '玩家外觀資訊', '玩家名稱': 'Steve' });
     await command.execute(player, {});
-    assert.equal(player.replies.at(-1)[0], 'editReply');
+    assert.equal(player.replies.length, 1);
+    const [method, payload] = player.replies[0];
+    assert.equal(method, 'editReply');
+    assert.equal(payload.flags, MessageFlags.IsComponentsV2);
+    assert.equal(payload.embeds, undefined);
+    assert.equal(payload.content, undefined);
+    assert.deepEqual(payload.allowedMentions, { parse: [] });
+    const components = payload.components.map(component => component.toJSON());
+    assert.deepEqual(components.map(component => component.type), [ComponentType.Container, ComponentType.ActionRow]);
+    const [card, row] = components;
+    assert.equal(card.accent_color, config.embed.color.default);
+    assert.deepEqual(card.components.map(component => component.type), [
+        ComponentType.Section, ComponentType.MediaGallery, ComponentType.TextDisplay
+    ]);
+    const [header, gallery, source] = card.components;
+    assert.match(header.components[0].content, /^### .*玩家外觀 - Steve$/);
+    assert.equal(header.accessory.type, ComponentType.Thumbnail);
+    assert.equal(header.accessory.media.url, 'https://minotar.net/avatar/Steve/64.png');
+    assert.equal(gallery.items.length, 1);
+    assert.equal(gallery.items[0].media.url, 'https://starlightskins.lunareclipse.studio/render/default/Steve/full');
+    assert.match(source.content, /使用 Minotar 與 StarLight Skins API/);
+    assert.equal(row.components.length, 1);
+    const [download] = row.components;
+    assert.equal(download.style, ButtonStyle.Link);
+    assert.equal(download.label, '下載 Steve 的外觀');
+    assert.equal(download.url, 'https://minotar.net/download/Steve');
+});
 
+test('Minecraft 玩家外觀回覆失敗時使用共用錯誤回覆', async () => {
+    const command = require('../src/commands/minecraft').createCommand(config);
+    const player = createInteraction({ subcommand: '玩家外觀資訊', '玩家名稱': 'Steve' });
+    const editReply = player.editReply.bind(player);
+    player.editReply = async payload => {
+        if (!payload.embeds) throw new Error('Discord 回覆失敗');
+        return editReply(payload);
+    };
+    await command.execute(player, {});
+    const [method, payload] = player.replies[0];
+    assert.equal(method, 'editReply');
+    assert.match(payload.components[0].toJSON().components[1].content, /Discord 回覆失敗/);
+});
+
+test('Minecraft 伺服器指令使用 fake transport，且預設圖示不依賴 CWD', async () => {
+    const command = require('../src/commands/minecraft').createCommand(config);
+    let serverMOTD = 'Hello';
     setDefaultHttpClient(createHttpClient({ transport: async request => {
-        assert.match(request.url, /mcsrvstat/);
+        assert.equal(request.url, 'https://api.mcsrvstat.us/2/mc.example.test');
         return { data: {
             online: true, hostname: 'mc.example.test', ip: '203.0.113.20', port: 25565,
-            version: '1.21', protocol: 767, motd: { clean: ['Hello'] },
+            version: '1.21', protocol: 767, motd: { clean: [serverMOTD] },
             players: { online: 1, max: 20, list: ['Test_Player'] }
         } };
     } }));
@@ -149,18 +290,56 @@ test('Minecraft 玩家與伺服器指令使用 fake transport，且預設圖示�
     process.chdir(os.tmpdir());
     try { await command.execute(server, {}); }
     finally { process.chdir(originalCwd); }
-    assert.equal(server.replies.at(-1)[0], 'editReply');
+    const [header, separator, ...body] = getV2Card(server);
+    const source = body.pop();
+    const players = body.pop();
+    const [icon] = server.replies[0][1].files;
+    assert.equal(icon.name, 'default_icon.png');
+    assert.ok(path.isAbsolute(icon.attachment));
+    assert.equal(header.accessory.media.url, `attachment://${icon.name}`);
+    assert.equal(separator.type, ComponentType.Separator);
+    assert.equal(header.components.length, 2);
+    const [title, motd] = header.components.map(component => component.content);
+    assert.match(title, /伺服器狀態 - mc\.example\.test/);
+    assert.equal(motd, 'Hello');
+    assert.equal(players.type, ComponentType.TextDisplay);
+    assert.equal(players.content, '**線上玩家**：Test\\_Player\n-# 一次僅顯示最多 12 位玩家');
+    assert.equal(source.type, ComponentType.TextDisplay);
+    assert.equal(source.content, '-# 使用 mcsrvstat.us API');
+    assert.deepEqual(body.map(detail => {
+        assert.equal(detail.type, ComponentType.TextDisplay);
+        return detail.content;
+    }), [
+        '**遊戲版本**：1.21',
+        '**協定版本**：767',
+        '**線上模式**：是',
+        '**主機名稱**：mc.example.test',
+        '**真實位址**：||203.0.113.20:25565||',
+        '**玩家在線**：1 / 20'
+    ]);
+
+    serverMOTD = '服'.repeat(4096);
+    const longStatus = createInteraction({ subcommand: '伺服器狀態資訊', '輸入伺服器位址': 'mc.example.test' });
+    await command.execute(longStatus, {});
+    const longStatusCard = getV2Card(longStatus);
+    const [longStatusIcon, statusFile] = longStatus.replies[0][1].files;
+    assert.equal(longStatusCard[0].accessory.media.url, `attachment://${longStatusIcon.name}`);
+    assert.equal(longStatusCard[0].components.length, 1);
+    assert.equal(longStatusCard.at(-2).file.url, `attachment://${statusFile.name}`);
+    assert.deepEqual(longStatusCard.at(-1), source);
+    assert.ok(statusFile.attachment.toString('utf8').startsWith(serverMOTD));
 
     const missing = createInteraction({ subcommand: '伺服器狀態資訊' });
     await command.execute(missing, {});
     assert.equal(missing.replies.at(-1)[0], 'editReply');
+    assert.match(missing.replies.at(-1)[1].components[0].toJSON().components[1].content, /請選擇預設伺服器/);
 });
 
 test('時間戳指令涵蓋立即回覆、Modal 與輸入驗證', async () => {
     const command = require('../src/commands/unixTimestamp').createCommand(config);
     const now = createInteraction({ subcommand: '現在時間' });
     await command.execute(now, {});
-    assert.equal(now.replies.at(-1)[0], 'editReply');
+    const nowCard = getV2Card(now);
 
     const specified = createInteraction({ subcommand: '指定時間' });
     await command.execute(specified, {});
@@ -170,7 +349,28 @@ test('時間戳指令涵蓋立即回覆、Modal 與輸入驗證', async () => {
     const modal = createInteraction();
     modal.fields = { getTextInputValue: id => values[id] };
     await command.modalSubmitHandlers.unixTimestamp_modal(modal);
-    assert.equal(modal.replies.at(-1)[0], 'reply');
+    const specifiedCard = getV2Card(modal, 'reply');
+    const expectedSeconds = Date.parse('2026-07-14T12:34:56') / 1000 - 8 * 60 * 60;
+    const nowSeconds = nowCard[1].content.match(/<t:(\d+):t>/)?.[1];
+    assert.ok(nowSeconds);
+    const expectedFormats = [
+        ['t', '時間 (不含秒數)'], ['T', '時間 (包含秒數)'], ['d', '短日期'], ['D', '長日期'],
+        ['f', '長日期與時間'], ['F', '長日期、星期與時間'],
+        ['s', '短日期與時間 (不含秒數)'], ['S', '短日期與時間 (包含秒數)'], ['R', '相對時間']
+    ];
+    for (const [label, card, seconds] of [['現在時間', nowCard, nowSeconds], ['指定時間', specifiedCard, expectedSeconds]]) {
+        const [title, ...body] = card;
+        assert.equal(title.type, ComponentType.TextDisplay);
+        assert.ok(title.content.endsWith(`時間戳 - ${label}`));
+        assert.equal(body.length, 17);
+        for (const [index, [style, name]] of expectedFormats.entries()) {
+            const format = body[index * 2];
+            if (index > 0) assert.equal(body[index * 2 - 1].type, ComponentType.Separator);
+            assert.equal(format.type, ComponentType.TextDisplay);
+            const formatted = `<t:${seconds}:${style}>`;
+            assert.deepEqual(format.content.split('\n'), [`**${name}** ${formatted}`, '```', formatted, '```']);
+        }
+    }
 
     for (const invalid of [
         { dateInput: '14/07/2026', timeInput: '12:34:56', timezoneInput: '+8' },
@@ -185,18 +385,34 @@ test('時間戳指令涵蓋立即回覆、Modal 與輸入驗證', async () => {
     }
 });
 
-test('管理查詢、公告與近期訊息刪除皆完成 Discord 生命週期', async () => {
+test('管理查詢與近期訊息刪除皆完成 Discord 生命週期', async () => {
     const selectedUser = { id: '222222222222222222' };
     const userInfo = createInteraction({ '用戶': selectedUser, '用戶Member': { displayName: 'Guild Name' } });
     await require('../src/commands/admin/userInfo').createCommand(config).execute(userInfo, {});
-    assert.equal(userInfo.replies.at(-1)[0], 'editReply');
+    const card = getV2Card(userInfo);
+    assert.equal(card.length, 8);
+    const [header, separator, id, bot, created, avatar, banner, gallery] = card;
+    assert.equal(header.components.length, 3);
+    const [title, nickname, name] = header.components;
+    assert.match(title.content, /Guild Name/);
+    assert.equal(nickname.content, '**暱稱**：Guild Name');
+    assert.equal(name.content, '**名稱**：`target_user`');
+    assert.equal(id.content, '**用戶 ID**：||222222222222222222||');
+    assert.equal(header.accessory.media.url, 'https://example.test/avatar.png');
+    assert.equal(separator.type, ComponentType.Separator);
+    assert.equal(bot.content, '**是機器人**：否');
+    assert.equal(created.content, '**建立時間**：<t:1600000000:S> (<t:1600000000:R>)');
+    assert.equal(avatar.content, '**大頭貼**：[開啟原圖](https://example.test/avatar.png)');
+    assert.equal(banner.content, '**背景圖**：[開啟原圖](https://example.test/banner.png)');
+    assert.equal(gallery.items[0].media.url, 'https://example.test/banner.png');
 
-    const target = createInteraction().channel;
-    const announcement = createInteraction({
-        '訊息id或連結': '34567890123456789', '選擇頻道': target, '選擇身分組': { id: '333333333333333333', toString: () => '<@&333333333333333333>' }
-    });
-    await require('../src/commands/admin/announcement').createCommand(config).execute(announcement, {});
-    assert.equal(announcement.replies.at(-1)[0], 'editReply');
+    const noBanner = createInteraction({ '用戶': selectedUser });
+    const fetchUser = noBanner.client.users.fetch;
+    noBanner.client.users.fetch = async id => ({ ...await fetchUser(id), bannerURL: () => null });
+    await require('../src/commands/admin/userInfo').createCommand(config).execute(noBanner, {});
+    const noBannerCard = getV2Card(noBanner);
+    assert.equal(noBannerCard.length, 7);
+    assert.equal(noBannerCard.at(-1).content, '**背景圖**：未設定');
 
     const messages = new Collection([
         ['a', { id: 'a', createdTimestamp: Date.now(), delete: async () => {} }],
@@ -210,6 +426,72 @@ test('管理查詢、公告與近期訊息刪除皆完成 Discord 生命週期',
     const deletion = createInteraction({ '數量': 2, currentChannel });
     await require('../src/commands/admin/messageDelete').createCommand(config).execute(deletion, {});
     assert.equal(deletion.replies.at(-1)[0], 'editReply');
+});
+
+test('管理公告依序發送來源圖片，僅明確選擇所有人時允許群體通知', async () => {
+    const command = require('../src/commands/admin/announcement').createCommand(config);
+    const roleId = '333333333333333333';
+    const guildId = '111111111111111111';
+    const selectedRole = { id: roleId, toString: () => `<@&${roleId}>` };
+    const everyoneRole = { id: guildId, toString: () => '@everyone' };
+    const body = `來源內容 @everyone @here <@222222222222222222> <@&444444444444444444> <@&${guildId}>`;
+    const images = ['https://example.test/image.png', 'https://example.test/image.webp'];
+    const pdf = ['pdf', { url: 'https://example.test/notice.pdf', contentType: 'application/pdf' }];
+    const target = createInteraction().channel;
+    const sent = [];
+    target.send = async payload => sent.push(payload);
+
+    for (const [role, expectedMentions] of [
+        [selectedRole, { parse: [], roles: [roleId] }],
+        [null, { parse: [] }],
+        [everyoneRole, { parse: ['everyone'] }]
+    ]) {
+        const interaction = createInteraction({
+            '訊息id或連結': '34567890123456789', '選擇頻道': target, '選擇身分組': role
+        });
+        const attachments = new Collection([pdf]);
+        if (role !== everyoneRole) {
+            for (const url of images) attachments.set(url, { url });
+        }
+        interaction.channel.messages.fetch = async () => ({ content: body, attachments });
+        interaction.deferReply = async options => {
+            assert.deepEqual(options, { ephemeral: true });
+            interaction.deferred = true;
+        };
+        await command.execute(interaction, {});
+        const payload = sent.at(-1);
+        assert.equal(payload.flags, MessageFlags.IsComponentsV2);
+        assert.equal(payload.content, undefined);
+        assert.equal(payload.embeds, undefined);
+        assert.deepEqual(payload.allowedMentions, expectedMentions);
+        const components = payload.components.map(component => component.toJSON());
+        assert.equal(components.length, 1);
+        const card = components.at(-1);
+        assert.equal(card.type, ComponentType.Container);
+        assert.equal(card.accent_color, config.embed.color.default);
+        assert.equal(card.components[0].content, `### ${config.commands.announcement.emoji} ┃ 公告`);
+        const expectedBody = role === everyoneRole ? body.replace('@everyone @here', '@\u200beveryone @\u200bhere') : body;
+        assert.equal(card.components[1].content, expectedBody);
+        const footer = card.components.at(-1).content;
+        assert.equal(footer.replace(/<t:\d+:f>$/, ''), role ? `-# ${role} ・ ` : '-# ');
+        const gallery = card.components.find(item => item.type === ComponentType.MediaGallery);
+        if (role === everyoneRole) {
+            assert.equal(gallery, undefined);
+        } else {
+            assert.equal(gallery.type, ComponentType.MediaGallery);
+            assert.deepEqual(gallery.items.map(item => item.media.url), images);
+        }
+        const [method, status] = interaction.replies.at(-1);
+        assert.equal(method, 'editReply');
+        assert.match(status.components[0].toJSON().components[1].content, /公告已發送/);
+    }
+
+    const invalidTarget = createInteraction({
+        '選擇頻道': { ...target, type: ChannelType.GuildVoice }
+    });
+    await command.execute(invalidTarget, {});
+    assert.match(invalidTarget.replies.at(-1)[1].components[0].toJSON().components[1].content, /一般文字頻道/);
+    assert.equal(sent.length, 3);
 });
 
 test('臨時語音移除使用已設定頻道下拉選單，並拒絕過期選項', async t => {
@@ -244,14 +526,17 @@ test('臨時語音移除使用已設定頻道下拉選單，並拒絕過期選�
     remove.values = [voiceChannel.id];
     await temporaryVoice.componentHandlers.temporary_voice_remove_select(remove, context);
     assert.equal(remove.replies.at(-1)[0], 'update');
-    assert.deepEqual(remove.replies.at(-1)[1].components, []);
+    const result = remove.replies.at(-1)[1];
+    assert.deepEqual(result.embeds, []);
+    assert.equal(result.components.length, 1);
+    assert.match(result.components[0].toJSON().components[1].content, /已移除入口/);
 
     await temporaryVoice.componentHandlers.temporary_voice_remove_select(remove, context);
-    assert.match(remove.replies.at(-1)[1].embeds[0].data.description, /已不存在/);
+    assert.match(remove.replies.at(-1)[1].components[0].toJSON().components[1].content, /已不存在/);
 
     const empty = createInteraction({ subcommand: '移除', guildChannels });
     await temporaryVoice.execute(empty, context);
-    assert.match(empty.replies.at(-1)[1].embeds[0].data.description, /目前沒有已設定/);
+    assert.match(empty.replies.at(-1)[1].components[0].toJSON().components[1].content, /目前沒有已設定/);
 });
 
 test('臨時語音移除選單每頁最多 25 筆並可切換頁面', async t => {

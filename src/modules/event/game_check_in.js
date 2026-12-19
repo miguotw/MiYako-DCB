@@ -2,7 +2,6 @@
 
 const crypto = require('node:crypto');
 const { setTimeout: setTimeoutPromise } = require('node:timers/promises');
-const { EmbedBuilder } = require('discord.js');
 const { createLogTools } = require('../../../core/sendLog');
 const { createGameCheckInAdapters } = require('../../../util/gameCheckInAdapters');
 const { createGameCheckInCredentialCodec } = require('../../../util/gameCheckInCredentialCodec');
@@ -14,24 +13,24 @@ const {
     scheduledEpoch
 } = require('../../../util/gameCheckInSchedule');
 const {
-    createGameCheckInPanelBanner,
-    createGameCheckInPanelEmbed,
-    createGameCheckInPanelRow
+    createCheckInPayload,
+    createPanelPayload,
+    disabledPanelPayload
 } = require('../../../util/gameCheckInViews');
 
 const USER_BATCH_SIZE = 2;
 const COORDINATOR_TIMEOUT_MS = 6 * 60 * 60 * 1000;
-const EMBED_FIELD_VALUE_LIMIT = 1024;
+const RESULT_TEXT_LIMIT = 4000;
 
 function inlineCode(value) {
     return `\`${String(value).replace(/`/g, 'ˋ')}\``;
 }
 
-function truncateFieldValue(value) {
+function truncateFieldValue(value, limit) {
     const text = String(value);
-    if (text.length <= EMBED_FIELD_VALUE_LIMIT) return text;
+    if (text.length <= limit) return text;
     const suffix = '\n…（結果過長，已截斷）';
-    return `${text.slice(0, EMBED_FIELD_VALUE_LIMIT - suffix.length)}${suffix}`;
+    return `${text.slice(0, limit - suffix.length)}${suffix}`;
 }
 
 function conciseReason(outcome) {
@@ -49,7 +48,7 @@ function gameList(items) {
     return [...new Set(items.map(item => item.label))].map(inlineCode).join('、');
 }
 
-function resultEmbed(config, item) {
+function resultPayload(config, item) {
     const emojis = config.commands.gameCheckIn.resultEmojis;
     const groups = { success: [], already: [], skipped: [], failure: [] };
     for (const outcome of item.result?.outcomes || []) {
@@ -62,26 +61,34 @@ function resultEmbed(config, item) {
     }
     const fields = [];
     if (groups.success.length) fields.push({
-        name: `${emojis.success} 簽到成功`, value: truncateFieldValue(gameList(groups.success))
+        name: `${emojis.success} 簽到成功`, value: gameList(groups.success)
     });
     if (groups.already.length) fields.push({
-        name: `${emojis.already} 重複簽到`, value: truncateFieldValue(gameList(groups.already))
+        name: `${emojis.already} 重複簽到`, value: gameList(groups.already)
     });
     if (groups.skipped.length) fields.push({
-        name: `${emojis.skipped} 未綁定遊戲`, value: truncateFieldValue(gameList(groups.skipped))
+        name: `${emojis.skipped} 未綁定遊戲`, value: gameList(groups.skipped)
     });
     if (groups.failure.length) {
         const failures = [...new Set(groups.failure
             .map(item => `${inlineCode(item.label)} ${conciseReason(item)}`))]
             .join('\n');
-        fields.push({ name: `${emojis.error} 錯誤`, value: truncateFieldValue(failures) });
+        fields.push({ name: `${emojis.error} 錯誤`, value: failures });
     }
-    const embed = new EmbedBuilder()
-        .setColor(config.embed.color.default)
-        .setTitle(`${config.commands.gameCheckIn.emoji} ┃ 遊戲自動簽到 - 結果`);
-    if (fields.length) embed.addFields(fields);
-    else embed.setDescription('本次沒有可顯示的簽到結果。');
-    return embed;
+    const title = `${config.commands.gameCheckIn.emoji} ┃ 遊戲自動簽到 - 結果`;
+    if (fields.length) {
+        // 同一則訊息的標題與各組結果共用文字上限。
+        const headings = fields.map(field => `**${field.name}**\n`).join('');
+        const available = RESULT_TEXT_LIMIT - `### ${title}`.length - headings.length;
+        const limit = Math.min(1024, Math.floor(available / fields.length));
+        for (const field of fields) field.value = truncateFieldValue(field.value, limit);
+    }
+    return createCheckInPayload({
+        color: config.embed.color.default,
+        title,
+        description: fields.length ? undefined : '本次沒有可顯示的簽到結果。',
+        fields
+    });
 }
 
 function isPermanentDiscordDmError(error) {
@@ -272,7 +279,7 @@ function createGameCheckInDeadlineCoordinator(config, {
     async function disablePanel(panel, message = null) {
         try {
             const target = message || await fetchPanelMessage(panel);
-            if (target) await target.edit({ components: [createGameCheckInPanelRow(true)] });
+            if (target) await target.edit(disabledPanelPayload(target));
         } catch (error) {
             sendLog(context.client, '⚠️ 停用被取代的遊戲自動簽到面板失敗。', 'WARN', error);
         }
@@ -298,11 +305,7 @@ function createGameCheckInDeadlineCoordinator(config, {
                     await disablePanel(panel, message);
                     continue;
                 }
-                await message.edit({
-                    embeds: [createGameCheckInPanelEmbed(config, nextTriggerAt)],
-                    components: [createGameCheckInPanelRow()],
-                    files: [createGameCheckInPanelBanner()]
-                });
+                await message.edit(createPanelPayload(config, nextTriggerAt, message));
                 if (typeof repository.isCurrentPanel === 'function'
                     && !await repository.isCurrentPanel(scope, panel.messageID)) {
                     await disablePanel(panel, message);
@@ -319,7 +322,7 @@ function createGameCheckInDeadlineCoordinator(config, {
             if (!item) continue;
             try {
                 const user = await context.client.users.fetch(String(due.userID));
-                await user.send({ embeds: [resultEmbed(config, item)], allowedMentions: { parse: [] } });
+                await user.send(resultPayload(config, item));
                 await repository.markOutboxDelivered(due.userID, due.id);
             } catch (error) {
                 const permanent = isPermanentDiscordDmError(error);
@@ -411,7 +414,7 @@ module.exports = {
     dateKeyAt,
     isPermanentDiscordDmError,
     nextDateKey,
-    resultEmbed,
+    resultPayload,
     runInUserBatches,
     scheduledEpoch
 };

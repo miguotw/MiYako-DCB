@@ -1,6 +1,8 @@
 const DEFAULT_REQUEST_TIMEOUT_MS = 15000;
 const DISCORD_HOST_PATTERN = /^(?:canary\.|ptb\.)?discord(?:app)?\.com$/i;
 const SNOWFLAKE_PATTERN = /^\d{17,20}$/;
+const MAX_GALLERY_IMAGES = 10;
+const IMAGE_EXTENSION = /\.(?:apng|avif|gif|jpe?g|png|webp)(?:$|[?#])/i;
 
 function commandInputError(message) {
     return Object.assign(new Error(message), {
@@ -101,6 +103,25 @@ async function fetchSourceMessage(interaction, input) {
     return interaction.channel.messages.fetch(normalizedInput);
 }
 
+function isImageAttachment(attachment) {
+    if (!attachment?.url) return false;
+    if (String(attachment.contentType || '').toLowerCase().startsWith('image/')) return true;
+    return IMAGE_EXTENSION.test(String(attachment.url));
+}
+
+/** 依來源附件順序取出一個 Media Gallery 可容納的圖片。 */
+function findImageURLs(message) {
+    const attachments = message?.attachments;
+    if (typeof attachments?.values !== 'function') return [];
+    const urls = [];
+    for (const attachment of attachments.values()) {
+        if (!isImageAttachment(attachment)) continue;
+        urls.push(attachment.url);
+        if (urls.length === MAX_GALLERY_IMAGES) break;
+    }
+    return urls;
+}
+
 /**
  * 將用戶／身分組提及展開為真人成員 ID。
  * 身分組需要先完整抓取成員快取，因此部署時必須啟用 Server Members Intent。
@@ -133,7 +154,20 @@ async function resolveMentionedUsers(interaction, targets, fieldName) {
     return [...userIDs];
 }
 
+function prepareRoleMention(roleId, guildId, content) {
+    if (!roleId) return { mention: '', content, allowedMentions: { parse: [] } };
+    if (roleId === guildId) {
+        // everyone 解析也涵蓋 @here，只讓面板外的提及觸發通知。
+        return {
+            mention: '@everyone',
+            content: content.replace(/@(everyone|here)\b/g, '@\u200b$1'),
+            allowedMentions: { parse: ['everyone'] }
+        };
+    }
+    return { mention: `<@&${roleId}>`, content, allowedMentions: { parse: [], roles: [roleId] } };
+}
+
 module.exports = {
-    commandInputError, fetchSourceMessage, parseDeadline, parseMentionTargets,
-    parseMessageLink, resolveMentionedUsers, withTimeout
+    commandInputError, fetchSourceMessage, findImageURLs, parseDeadline, parseMentionTargets,
+    parseMessageLink, prepareRoleMention, resolveMentionedUsers, withTimeout
 };
