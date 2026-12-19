@@ -311,6 +311,44 @@ test('封存包裹刪除選單完整分頁，遠端失敗時保留本機資料',
     assert.equal((await repository.getPackage(interaction.user.id, 'archived-0')).status, 'archived');
 });
 
+test('物流商候選跨選單保留全域索引，只允許選取前 50 筆', async () => {
+    const config = structuredClone(loadConfig());
+    config.commands.packageTracking.trackTwToken = 'test-track-token';
+    for (const [count, sizes] of [[25, [25]], [26, [25, 1]], [50, [25, 25]], [51, [25, 25]]]) {
+        const carriers = Array.from({ length: count }, (_, index) => ({
+            id: String(index), name: `物流商${index + 1}`, requirements: [{ key: 'identity' }]
+        }));
+        setDefaultHttpClient(createHttpClient({ transport: async request => {
+            if (request.url.endsWith('/carrier/available')) return { data: carriers };
+            if (request.url.endsWith('/carrier/detect')) return { data: { carriers: carriers.map(item => item.id) } };
+            throw new Error('選擇物流商不應送出匯入請求');
+        } }));
+        const command = createCommand(config);
+        const interaction = createInteraction();
+        interaction.customId = 'package_panel_add_modal';
+        await command.modalSubmitHandlers.package_panel_add_modal(interaction, {});
+        const card = readPackageCard(interaction.calls.at(-1)[1]);
+        const menus = card.rows.map(row => row.components[0]).filter(component => component.options);
+        assert.deepEqual(menus.map(menu => menu.options.length), sizes);
+        const menu = menus.at(-1);
+        const last = menu.options.at(-1);
+        assert.equal(last.value, String(Math.min(count, 50) - 1));
+        interaction.customId = menu.custom_id;
+        const route = menu.custom_id.split(':')[0];
+        assert.equal(route, count > 25 ? 'package_panel_select_carrier_2' : 'package_panel_select_carrier');
+        if (count > 50) {
+            interaction.values = ['50'];
+            await command.componentHandlers[route](interaction, {});
+            assert.equal(interaction.calls.at(-1)[0], 'followUp');
+            assert.ok(interaction.calls.at(-1)[1].flags & MessageFlags.Ephemeral);
+        }
+        interaction.values = [last.value];
+        await command.componentHandlers[route](interaction, {});
+        const next = readPackageCard(interaction.calls.at(-1)[1]);
+        assert.ok(next.text.join('\n').includes(`**${last.label}**`));
+    }
+});
+
 test('多物流商 session 與額外欄位流程拒絕重放並完成匯入', async t => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'miyako-package-session-command-'));
     t.after(() => fs.rmSync(root, { recursive: true, force: true }));

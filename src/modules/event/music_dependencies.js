@@ -5,14 +5,13 @@
  */
 const { Events } = require('discord.js');
 const { createLogTools } = require('../../../core/sendLog');
-const { ffmpegPath, ensureYtDlp, checkFfmpeg, setProcessManager } = require('../../../util/ytDlpManager');
+const { ffmpegPath, ensureYtDlp, checkFfmpeg } = require('../../../util/ytDlpManager');
 
 function createInitializer(config, { musicCommand } = {}) {
 const { sendLog } = createLogTools(config);
 const configCommands = config.commands;
 
 const initializer = async (client, context = {}) => {
-    if (context.processManager) setProcessManager(context.processManager);
     const voiceListener = (oldState, newState) => {
         const { handleVoiceStateUpdate } = require('../../../util/musicPlayer');
         handleVoiceStateUpdate(oldState, newState);
@@ -22,11 +21,12 @@ const initializer = async (client, context = {}) => {
     const music = configCommands.music || {};
     const options = {
         updateHours: Number(music.ytDlpUpdateHours) || 24,
+        http: context.http, processManager: context.processManager,
         signal: context.signal
     };
     // yt-dlp 可自行下載/更新；ffmpeg-static 必須已由 npm 正確安裝。
     try {
-        await checkFfmpeg();
+        await checkFfmpeg(options);
         sendLog(client, `✅ ffmpeg-static 音樂播放依賴檢查完成：${ffmpegPath}`);
     } catch (error) {
         sendLog(client, '⚠️ ffmpeg-static 不可用，音樂播放將無法使用。', 'WARN', error);

@@ -207,3 +207,22 @@ test('全部管理指令停用時不建立 admin aggregate', () => {
     });
     assert.equal(catalog.commands.some(command => command.name === config.startup.adminCommandName), false);
 });
+
+test('物流、音樂新舊 ID 保持 exact，動態 ID 保留 prefix 與權限', () => {
+    const routes = createFeatureManifests(loadConfig()).flatMap(feature => feature.interactions);
+    for (const [kind, id, match, access] of [
+        ['button', 'package_panel_add', 'exact', 'public'],
+        ['button', 'package_panel_add:detached', 'exact', 'public'],
+        ['modal', 'package_panel_add_modal', 'exact', 'public'],
+        ['modal', 'package_panel_add_modal:detached', 'exact', 'public'],
+        ['modal', 'music_request_modal', 'exact', 'public'],
+        ['modal', 'music_request_modal:next', 'exact', 'public'],
+        ['select', 'music_queue_remove', 'prefix', 'public'],
+        ['button', 'raffle_join', 'prefix', 'public'],
+        ['select', 'twitch_stream_remove', 'prefix', 'admin'],
+        ['button', 'global_announcement_cancel', 'prefix', 'provider']
+    ]) {
+        const matches = routes.filter(route => route.kind === kind && route.id === id);
+        assert.deepEqual(matches.map(route => [route.match, route.access]), [[match, access]], id);
+    }
+});

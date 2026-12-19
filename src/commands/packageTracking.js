@@ -5,19 +5,15 @@
  * 本次程序的暫態選擇；正式包裹資料由 owner-scoped repository 非同步寫入 runtime。
  * 暫態資料不跨重啟，遺失時使用者只需重新執行新增或選取流程。
  */
+const { isV2Panel } = require('../../util/discordPanel');
 const {
     SlashCommandBuilder,
-    ActionRowBuilder,
-    ButtonBuilder,
-    ButtonStyle,
-    ModalBuilder,
-    StringSelectMenuBuilder,
-    StringSelectMenuOptionBuilder,
-    TextInputBuilder,
-    TextInputStyle,
     MessageFlags,
     escapeMarkdown
 } = require('discord.js');
+const {
+    createPackageTrackingViews, MAX_SELECT_OPTIONS, MAX_CARRIER_SELECT_OPTIONS, MAX_NOTE_LENGTH
+} = require('../../util/packageTrackingViews');
 const { createLogTools } = require('../../core/sendLog');
 const { createReplyTools } = require('../../core/Reply');
 const { createPackageTrackingTools } = require('../../util/getPackageTracking');
@@ -27,6 +23,7 @@ const { createPackageSessionManager } = require('../../util/packageSessionManage
 function createCommand(config) {
 const { sendLog } = createLogTools(config);
 const { errorReply, validationReply } = createReplyTools(config);
+const tools = createPackageTrackingTools(config);
 const {
     getAvailableCarriers,
     detectCarrier,
@@ -36,18 +33,27 @@ const {
     findCarrier,
     createPackagePayload,
     createPackageDetailsPayload,
-    createAddPackageButton,
     createPackageNotificationActionsRows,
     withAddPackageRow,
     createPackageRecord,
     createHistorySignature
-} = createPackageTrackingTools(config);
+} = tools;
 
 const configCommands = config.commands;
 const EMBED_EMOJI = configCommands.packageTracking?.emoji || '📦';
-const MAX_SELECT_OPTIONS = 25;
-const MAX_NOTE_LENGTH = 100;
-const MAX_CARRIER_SELECT_OPTIONS = MAX_SELECT_OPTIONS * 2;
+const {
+    createPanelRows,
+    createPackageAddModal,
+    createNoteModal,
+    createCarrierChoiceView,
+    createCarrierChoiceRows,
+    createPackageSelectRow,
+    createArchivedDeletePayload,
+    createDeleteConfirmationModal,
+    createArchivedActionsRows,
+    createExtraFieldsRows,
+    createExtraFieldsModal
+} = createPackageTrackingViews(EMBED_EMOJI, tools);
 const repositoryCache = new WeakMap();
 const sessions = createPackageSessionManager();
 const DEFERRED_UPDATE = Symbol('packageDeferredUpdate');
@@ -84,7 +90,7 @@ async function deferPrivatePackageReply(interaction) {
 }
 
 function isLegacyPackageMessage(interaction) {
-    return interaction.message?.flags?.has(MessageFlags.IsComponentsV2) !== true;
+    return !isV2Panel(interaction.message);
 }
 
 function editsLegacyPackageMessage(interaction) {
@@ -129,195 +135,9 @@ function getUserRecordByID(context, userID, userPackageID) {
     return getRepository(context).getPackage(userID, userPackageID);
 }
 
-function createPanelRows() {
-    return [
-        new ActionRowBuilder().addComponents(
-            createAddPackageButton(),
-            new ButtonBuilder()
-                .setCustomId('package_panel_active')
-                .setLabel('追蹤中包裹')
-                .setStyle(ButtonStyle.Secondary),
-            new ButtonBuilder()
-                .setCustomId('package_panel_archived')
-                .setLabel('已封存包裹')
-                .setStyle(ButtonStyle.Secondary),
-            new ButtonBuilder()
-                .setCustomId('package_panel_delete_archived')
-                .setLabel('刪除包裹')
-                .setStyle(ButtonStyle.Danger)
-        )
-    ];
-}
-
 function isDetachedAddFlow(interaction) {
     // detached 新增流程會另開一則回覆承載後續 edit，避免覆蓋目前的包裹狀態訊息。
     return interaction.customId.endsWith(':detached');
-}
-
-function createPackageAddModal(detached = false) {
-    return new ModalBuilder()
-        .setCustomId(detached ? 'package_panel_add_modal:detached' : 'package_panel_add_modal')
-        .setTitle('新增物流追蹤')
-        .addComponents(
-            new ActionRowBuilder().addComponents(
-                new TextInputBuilder()
-                    .setCustomId('trackingNumber')
-                    .setLabel('物流追蹤單號')
-                    .setStyle(TextInputStyle.Short)
-                    .setRequired(true)
-            ),
-            new ActionRowBuilder().addComponents(
-                new TextInputBuilder()
-                    .setCustomId('note')
-                    .setLabel('備註')
-                    .setStyle(TextInputStyle.Short)
-                    .setMaxLength(MAX_NOTE_LENGTH)
-                    .setRequired(false)
-            )
-        );
-}
-
-function createNoteModal(record) {
-    const needsReplacement = record.note?.length > MAX_NOTE_LENGTH;
-    const noteInput = new TextInputBuilder()
-        .setCustomId('note')
-        .setLabel(needsReplacement ? `原備註超過 ${MAX_NOTE_LENGTH} 字，請輸入新備註或取消保留原文` : '備註')
-        .setStyle(TextInputStyle.Short)
-        .setMaxLength(MAX_NOTE_LENGTH)
-        .setRequired(needsReplacement);
-
-    if (record.note && !needsReplacement) {
-        noteInput.setValue(record.note);
-    }
-
-    return new ModalBuilder()
-        .setCustomId(`package_panel_note_modal:${record.userPackageID}`)
-        .setTitle('修改包裹備註')
-        .addComponents(
-            new ActionRowBuilder().addComponents(
-                noteInput
-            )
-        );
-}
-
-function createCarrierChoiceView(carrierIDs) {
-    const shownCount = Math.min(carrierIDs.length, MAX_CARRIER_SELECT_OPTIONS);
-    const description = [
-        '偵測到多個可能的物流商，請從下方選單選擇。',
-        carrierIDs.length > MAX_CARRIER_SELECT_OPTIONS
-            ? `\n僅顯示前 ${shownCount} 個候選項目，若沒有正確物流商，請重新檢查單號後再試。`
-            : carrierIDs.length > MAX_SELECT_OPTIONS
-                ? '\n候選項目較多，已分成兩個選單顯示。'
-                : ''
-    ].join('');
-
-    return { title: `${EMBED_EMOJI} ┃ 物流追蹤 - 選擇物流商`, description };
-}
-
-function createCarrierChoiceRows(carrierIDs, carriers, sessionID) {
-    const shownCarrierIDs = carrierIDs.slice(0, MAX_CARRIER_SELECT_OPTIONS);
-    const chunks = [
-        shownCarrierIDs.slice(0, MAX_SELECT_OPTIONS),
-        shownCarrierIDs.slice(MAX_SELECT_OPTIONS, MAX_CARRIER_SELECT_OPTIONS)
-    ].filter(chunk => chunk.length);
-
-    return chunks.map((chunk, chunkIndex) => {
-        const offset = chunkIndex * MAX_SELECT_OPTIONS;
-        const menu = new StringSelectMenuBuilder()
-            .setCustomId(`${chunkIndex === 0 ? 'package_panel_select_carrier' : 'package_panel_select_carrier_2'}:${sessionID}`)
-            .setPlaceholder(chunkIndex === 0 ? '選擇物流商' : '選擇物流商（26-50）')
-            .addOptions(
-                chunk.map((carrierID, index) => {
-                    const carrierIndex = offset + index;
-                    const carrier = findCarrier(carriers, carrierID);
-                    const name = carrier?.name || `物流商 ${carrierIndex + 1}`;
-                    return new StringSelectMenuOptionBuilder()
-                        .setLabel(name.slice(0, 100))
-                        .setDescription('選擇此物流商')
-                        .setValue(String(carrierIndex));
-                })
-            );
-
-        return new ActionRowBuilder().addComponents(menu);
-    });
-}
-
-function createPackageSelectRow(records, customId, placeholder) {
-    const menu = new StringSelectMenuBuilder()
-        .setCustomId(customId)
-        .setPlaceholder(placeholder)
-        .setMinValues(1)
-        .setMaxValues(1)
-        .addOptions(
-            records.slice(0, MAX_SELECT_OPTIONS).map(record =>
-                new StringSelectMenuOptionBuilder()
-                    .setLabel((record.note || '無備註').slice(0, 100))
-                    .setDescription((record.carrierName || '未知物流').slice(0, 100))
-                    .setValue(record.userPackageID.slice(0, 100))
-            )
-        );
-
-    return new ActionRowBuilder().addComponents(menu);
-}
-
-function createArchivedDeletePayload(records, requestedPage = 0, options) {
-    const totalPages = Math.max(1, Math.ceil(records.length / MAX_SELECT_OPTIONS));
-    const page = Math.min(Math.max(Number(requestedPage) || 0, 0), totalPages - 1);
-    const pageRecords = records.slice(page * MAX_SELECT_OPTIONS, (page + 1) * MAX_SELECT_OPTIONS);
-    const components = [createPackageSelectRow(
-        pageRecords,
-        'package_panel_delete_archived_select',
-        '選擇要刪除的已封存包裹'
-    )];
-    if (totalPages > 1) {
-        components.push(new ActionRowBuilder().addComponents(
-            new ButtonBuilder()
-                .setCustomId(`package_panel_delete_archived_page:${page - 1}`)
-                .setLabel('上一頁')
-                .setStyle(ButtonStyle.Secondary)
-                .setDisabled(page === 0),
-            new ButtonBuilder()
-                .setCustomId(`package_panel_delete_archived_page:${page + 1}`)
-                .setLabel('下一頁')
-                .setStyle(ButtonStyle.Secondary)
-                .setDisabled(page === totalPages - 1)
-        ));
-    }
-    return createPackagePayload({
-        title: `${EMBED_EMOJI} ┃ 物流追蹤 - 刪除已封存包裹`,
-        description: `請選擇要刪除的包裹。選取後仍需輸入 y 確認。\n頁數：${page + 1} / ${totalPages}`
-    }, components, options);
-}
-
-function createDeleteConfirmationModal(record) {
-    return new ModalBuilder()
-        .setCustomId(`package_panel_delete_confirm:${record.userPackageID}`)
-        .setTitle('確認刪除已封存包裹')
-        .addComponents(new ActionRowBuilder().addComponents(
-            new TextInputBuilder()
-                .setCustomId('confirmation')
-                .setLabel('輸入 y 以永久刪除這筆物流追蹤')
-                .setPlaceholder(`${record.note || '無備註'}｜${record.carrierName || '未知物流'}`.slice(0, 100))
-                .setStyle(TextInputStyle.Short)
-                .setRequired(true)
-                .setMaxLength(1)
-        ));
-}
-
-/** 建立已封存包裹操作列；喚醒與刪除都必須綁定不可省略的 package ID。 */
-function createArchivedActionsRows(record) {
-    return withAddPackageRow([
-        new ActionRowBuilder().addComponents(
-            new ButtonBuilder()
-                .setCustomId(`package_panel_wake:${record.userPackageID}`)
-                .setLabel('恢復追蹤')
-                .setStyle(ButtonStyle.Primary),
-            new ButtonBuilder()
-                .setCustomId(`package_panel_delete:${record.userPackageID}`)
-                .setLabel('刪除包裹')
-                .setStyle(ButtonStyle.Danger)
-        )
-    ], 'package_panel_add:detached');
 }
 
 // Track.TW 新增流程 ---------------------------------------------------------
@@ -327,9 +147,9 @@ function getImportResultID(importResult, trackingNumber) {
     return importResult[trackingNumber] || Object.values(importResult)[0];
 }
 
-async function resolveCarrier(trackingNumber) {
-    const carriers = await getAvailableCarriers();
-    const carrierIDs = await detectCarrier([trackingNumber]);
+async function resolveCarrier(trackingNumber, http) {
+    const carriers = await getAvailableCarriers(http);
+    const carrierIDs = await detectCarrier([trackingNumber], http);
 
     if (!carrierIDs.length) {
         const error = new Error('無法自動識別物流商，請重新檢查物流單號或稍後再次嘗試。');
@@ -362,11 +182,11 @@ async function importAndStorePackage(interaction, pending, extraFields, context)
     let userPackageID = null;
     let committed = false;
     try {
-        const importResult = await importPackage(pending.carrier.id, pending.trackingNumber, pending.note, extraFields);
+        const importResult = await importPackage(pending.carrier.id, pending.trackingNumber, pending.note, extraFields, context.http);
         userPackageID = getImportResultID(importResult, pending.trackingNumber);
         if (!userPackageID) throw new Error('Track.TW 未回傳 user_package_id。');
 
-        const packageData = await trackingPackage(userPackageID);
+        const packageData = await trackingPackage(userPackageID, context);
         const record = createPackageRecord({
             interaction,
             carrier: pending.carrier,
@@ -389,7 +209,7 @@ async function importAndStorePackage(interaction, pending, extraFields, context)
         if (!committed) {
             await repository.releaseReservation(interaction.user.id, reservation.id).catch(() => {});
             // 遠端匯入已成功但本機 commit 失敗時，盡力移除 Track.TW 的孤兒資料。
-            if (userPackageID) await changePackageState(userPackageID, 'delete').catch(() => {});
+            if (userPackageID) await changePackageState(userPackageID, 'delete', context.http).catch(() => {});
         }
         throw error;
     }
@@ -412,18 +232,11 @@ async function continuePackageImport(interaction, pending, context, sessionID = 
             id = sessions.create({ ...binding, data: { stage: 'extra', pending } }).id;
         }
 
-        const row = new ActionRowBuilder().addComponents(
-            new ButtonBuilder()
-                .setCustomId(`package_panel_extra_fields:${id}`)
-                .setLabel('填寫額外資訊')
-                .setStyle(ButtonStyle.Primary)
-        );
-
         const carrierName = escapeMarkdown(pending.carrier.name || '未知物流').slice(0, 250);
         await editPackageReply(interaction, {
             title: `${EMBED_EMOJI} ┃ 需要補填物流資訊`,
             description: `物流商 **${carrierName}** 需要額外資料才能查詢。\n請點擊下方按鈕填寫。`
-        }, withAddPackageRow([row]));
+        }, createExtraFieldsRows(id));
         return;
     }
 
@@ -455,7 +268,7 @@ async function handleAddModalSubmit(interaction, context) {
     const trackingNumber = interaction.fields.getTextInputValue('trackingNumber').trim();
 
     try {
-        const { carrier, carrierIDs, carriers } = await resolveCarrier(trackingNumber);
+        const { carrier, carrierIDs, carriers } = await resolveCarrier(trackingNumber, context.http);
         const pending = { trackingNumber, note, carrier, detached };
 
         if (!carrier && carrierIDs?.length > 1) {
@@ -537,7 +350,7 @@ async function showDeleteConfirmation(interaction, context, customId = null) {
 }
 
 async function updateActiveRecord(context, record) {
-    const packageData = await trackingPackage(record.userPackageID);
+    const packageData = await trackingPackage(record.userPackageID, context);
     const signature = createHistorySignature(packageData);
     const updates = {
         lastHistorySignature: signature,
@@ -627,7 +440,7 @@ async function handleArchiveSelected(interaction, context) {
     await deferMessageUpdate(interaction);
 
     try {
-        await changePackageState(record.userPackageID, 'archive');
+        await changePackageState(record.userPackageID, 'archive', context.http);
         const updatedRecord = await getRepository(context).updatePackage(record.userID, record.userPackageID, { status: 'archived' }) || record;
         await editPackageDetails(interaction, updatedRecord, createArchivedActionsRows(updatedRecord));
         sendLog(interaction.client, `📦 ${interaction.user.tag} 封存了物流追蹤：${record.trackingNumber}`, 'INFO', null, {
@@ -647,7 +460,7 @@ async function handleDeleteSelected(interaction, context) {
     await deferPrivatePackageReply(interaction);
 
     try {
-        await changePackageState(record.userPackageID, 'delete');
+        await changePackageState(record.userPackageID, 'delete', context.http);
         await getRepository(context).deletePackage(record.userID, record.userPackageID);
         const updatedRecord = { ...record, status: 'deleted' };
         await editPackageDetails(interaction, updatedRecord, [], null);
@@ -669,7 +482,7 @@ async function handleWakeSelected(interaction, context) {
     let remoteWoke = false;
     try {
         reservation = await getRepository(context).reserveWake(record.userID, record.userPackageID);
-        await changePackageState(record.userPackageID, 'inbox');
+        await changePackageState(record.userPackageID, 'inbox', context.http);
         remoteWoke = true;
         const updatedRecord = await getRepository(context).commitWake(
             record.userID, record.userPackageID, reservation.id
@@ -679,7 +492,7 @@ async function handleWakeSelected(interaction, context) {
     } catch (error) {
         if (reservation && !committed) {
             await getRepository(context).releaseReservation(record.userID, reservation.id).catch(() => {});
-            if (remoteWoke) await changePackageState(record.userPackageID, 'archive').catch(() => {});
+            if (remoteWoke) await changePackageState(record.userPackageID, 'archive', context.http).catch(() => {});
         }
         if (error.isValidationError) return replyPackageValidation(interaction, error.message);
         return replyPackageError(interaction, error, '喚醒物流包裹');
@@ -768,22 +581,7 @@ const command = {
             }
             const pending = session.data.pending;
 
-            const modal = new ModalBuilder()
-                .setCustomId(`package_panel_extra_fields_modal:${sessionID}`)
-                .setTitle('補填物流資訊');
-
-            for (const requirement of pending.requirements) {
-                const input = new TextInputBuilder()
-                    .setCustomId(requirement.key)
-                    .setLabel((requirement.desc || requirement.key).slice(0, 45))
-                    .setStyle(TextInputStyle.Short)
-                    .setPlaceholder((requirement.placeholder || '').slice(0, 100))
-                    .setRequired(true);
-
-                modal.addComponents(new ActionRowBuilder().addComponents(input));
-            }
-
-            await interaction.showModal(modal);
+            await interaction.showModal(createExtraFieldsModal(sessionID, pending.requirements));
         },
 
         package_panel_refresh: handleRefreshSelected,

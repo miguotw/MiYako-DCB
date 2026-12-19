@@ -1,3 +1,4 @@
+const { createListenerGroup } = require('../listenerGroup');
 const {
     ContainerBuilder, Events, MessageFlags, SectionBuilder, TextDisplayBuilder,
     ThumbnailBuilder, escapeMarkdown
@@ -43,8 +44,8 @@ async function sendMemberNotice(member, type) {
 }
 
 /** 為加入與離開事件套用相同的錯誤紀錄策略。 */
-function registerMemberEvent(client, event, type, actionName) {
-    client.on(event, async member => {
+function registerMemberEvent(client, on, event, type, actionName) {
+    on(event, async member => {
         try {
             await sendMemberNotice(member, type);
         } catch (error) {
@@ -54,8 +55,10 @@ function registerMemberEvent(client, event, type, actionName) {
 }
 
 const initializer = client => {
-    registerMemberEvent(client, Events.GuildMemberAdd, 'join', '歡迎');
-    registerMemberEvent(client, Events.GuildMemberRemove, 'leave', '離開');
+    const { on, stop } = createListenerGroup(client);
+    registerMemberEvent(client, on, Events.GuildMemberAdd, 'join', '歡迎');
+    registerMemberEvent(client, on, Events.GuildMemberRemove, 'leave', '離開');
+    return stop;
 };
 return initializer;
 }

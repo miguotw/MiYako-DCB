@@ -1,7 +1,7 @@
 const { Client, Events } = require('discord.js');
 const { loadConfig } = require('./config');
 const { buildCommandCatalog, registerCatalog } = require('./commandCatalog');
-const { createHttpClient, setDefaultHttpClient } = require('./http');
+const { createHttpClient } = require('./http');
 const { createLogger } = require('./logger');
 const { createProcessManager } = require('./processManager');
 const { createInteractionRouter } = require('./router');
@@ -49,7 +49,6 @@ function createRuntime({
 } = {}) {
     const controller = new AbortController();
     const http = httpFactory({ signal: controller.signal });
-    setDefaultHttpClient(http);
     // Scheduler 與 process manager 由 runtime 依序顯式停止；不可綁 root signal，
     // 否則 HTTP abort 會讓兩者同時開始關閉而破壞 lifecycle 順序。
     const scheduler = schedulerFactory({ logger });

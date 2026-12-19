@@ -1,11 +1,16 @@
 'use strict';
 
+const { isV2Panel } = require('./discordPanel');
 const path = require('node:path');
 const {
     ActionRowBuilder, ButtonBuilder, ButtonStyle, ContainerBuilder, EmbedBuilder,
+    ModalBuilder, TextInputBuilder, TextInputStyle,
     MediaGalleryBuilder, MediaGalleryItemBuilder, MessageFlags, SeparatorBuilder, TextDisplayBuilder
 } = require('discord.js');
 const { PROJECT_ROOT } = require('../core/config');
+
+const { gamesForPlatform } = require('./gameCheckInCatalog');
+const PLATFORM_NAMES = Object.freeze({ hoyolab: 'HoYoLAB', skport: 'SKPORT' });
 
 const PANEL_BANNER_NAME = 'game-check-in-banner.png';
 const PANEL_BANNER_PATH = path.join(PROJECT_ROOT, 'assets', 'gameCheckIn', 'banner.png');
@@ -45,10 +50,6 @@ function createCheckInPayload({ title, description, color, sections = [], fields
     }
     const flags = MessageFlags.IsComponentsV2 | (ephemeral ? MessageFlags.Ephemeral : 0);
     return { flags, components: [card, ...rows], allowedMentions };
-}
-
-function isV2Panel(message) {
-    return message?.flags?.has(MessageFlags.IsComponentsV2) === true;
 }
 
 function disabledPanelPayload(message) {
@@ -100,7 +101,147 @@ function createGameCheckInPanelRow(disabled = false) {
     );
 }
 
+function createGameCheckInSettingsViews(config) {
+    const color = config.embed.color.default;
+    const emoji = config.commands.gameCheckIn.emoji;
+    const toggleEmojis = config.commands.gameCheckIn.toggleEmojis;
+
+    function createCredentialGuide(record) {
+        const status = platform => record.credentials[platform] ? '已設定' : '未設定（不自動簽到）';
+        return {
+            color,
+            title: `${emoji} ┃ 遊戲自動簽到 - 輸入/更新憑證`,
+            sections: [
+                [
+                    '### 目前設定狀態',
+                    `- HoYoLAB：${status('hoyolab')}`,
+                    `- SKPORT：${status('skport')}`,
+                ].join('\n'),
+                [
+                    '### 憑證取得方式',
+                    '> 1. 請先閱讀下方教學，再選擇對應平台輸入。',
+                    '> 2. 若曾經填寫過憑證，輸入時會覆蓋對應平台舊有憑證，留空時會清除舊有憑證，既有憑證不會重新顯示。',
+                ].join('\n'),
+                [
+                    '### HoYoLAB Cookie 取得方式',
+                    '1. 使用瀏覽器登入 [HoYoLAB](https://www.hoyolab.com/) ，按 F12 開啟開發者工具。',
+                    '2. 到 Application／儲存空間 → Cookies → `https://www.hoyolab.com`。',
+                    '3. 分別找到 `ltoken_v2` 與 `ltuid_v2`，將瀏覽器複製出的完整內容貼到對應欄位。請勿刪除名稱、冒號或雙引號，格式如下：',
+                    '`ltoken_v2`：',
+                    '```',
+                    'ltoken_v2:"v2_xxxxxxxxxx"',
+                    '```',
+                    '`ltuid_v2`：',
+                    '```',
+                    'ltuid_v2:"123456789"',
+                    '```',
+                ].join('\n'),
+                [
+                    '### SKPORT 帳號 Token 取得方式',
+                    '1. 使用瀏覽器登入 [Gryphline](https://user.gryphline.com/) 。',
+                    '2. 使用瀏覽器開啟 https://web-api.gryphline.com/cookie_store/account_token 。',
+                    '3. 全選並複製頁面顯示的所有內容，直接貼到 SKPORT 憑證欄位，不需要自行分離任何欄位。',
+                    '```json',
+                    '{"code":0,"data":{"content":"YourAccountTokenHere"},"msg":""}',
+                    '```'
+                ].join('\n')
+            ]
+        };
+    }
+
+    function createCredentialPlatformRow() {
+        return new ActionRowBuilder().addComponents(
+            new ButtonBuilder()
+                .setCustomId('game_checkin_credentials_hoyolab')
+                .setLabel('輸入／更新 HoYLAB 憑證')
+                .setStyle(ButtonStyle.Primary),
+            new ButtonBuilder()
+                .setCustomId('game_checkin_credentials_skport')
+                .setLabel('輸入／更新 SKPORT 憑證')
+                .setStyle(ButtonStyle.Primary)
+        );
+    }
+
+    function createGameSettingsView() {
+        return {
+            color,
+            title: `${emoji} ┃ 遊戲自動簽到 - 啟用/停用簽到`,
+            description: [
+                    '點選下方按鈕可分別啟用或停用自動簽到。',
+                    '> 已開始或等待重試的遊戲將沿用當日設定，其餘變更可立即生效。',
+                    `> \`${toggleEmojis.enabled} 啟用\` \`${toggleEmojis.disabled} 停用\``
+            ].join('\n')
+        };
+    }
+
+    function createGameSettingsRows(record) {
+        const disabled = new Set(record.disabledGames);
+        return ['hoyolab', 'skport'].map(platform => new ActionRowBuilder().addComponents(
+            gamesForPlatform(platform).map(game => {
+                const enabled = !disabled.has(game.id);
+                return new ButtonBuilder()
+                    .setCustomId(`game_checkin_game_toggle:${game.id}`)
+                    .setLabel(game.name)
+                    .setStyle(enabled ? ButtonStyle.Success : ButtonStyle.Danger);
+            })
+        ));
+    }
+
+    function createCredentialModal(platform) {
+        const isHoyolab = platform === 'hoyolab';
+        const modal = new ModalBuilder()
+            .setCustomId(`game_checkin_credentials_modal:${platform}`)
+            .setTitle(`${PLATFORM_NAMES[platform]} 憑證`);
+        if (isHoyolab) {
+            return modal.addComponents(
+                new ActionRowBuilder().addComponents(
+                    new TextInputBuilder()
+                        .setCustomId('ltoken_v2')
+                        .setLabel('ltoken_v2 完整內容（兩欄皆留空可停用）')
+                        .setPlaceholder('ltoken_v2:"v2_xxxxxxxxxx"')
+                        .setStyle(TextInputStyle.Short)
+                        .setRequired(false)
+                        .setMaxLength(2064)
+                ),
+                new ActionRowBuilder().addComponents(
+                    new TextInputBuilder()
+                        .setCustomId('ltuid_v2')
+                        .setLabel('ltuid_v2 完整內容（兩欄皆留空可停用）')
+                        .setPlaceholder('ltuid_v2:"123456789"')
+                        .setStyle(TextInputStyle.Short)
+                        .setRequired(false)
+                        .setMaxLength(64)
+                )
+            );
+        }
+        return modal.addComponents(new ActionRowBuilder().addComponents(
+            new TextInputBuilder()
+                .setCustomId('credential')
+                .setLabel('網頁完整內容（留空停用）')
+                .setPlaceholder('{"code":0,"data":{"content":"..."},"msg":""}')
+                .setStyle(TextInputStyle.Paragraph)
+                .setRequired(false)
+                .setMaxLength(4000)
+        ));
+    }
+
+    function createSuccessPayload(title, description) {
+        return createCheckInPayload({
+            color: config.embed.showStatusAccentColor ? config.embed.color.success : undefined,
+            title: `${config.emoji.success} ┃ ${title}`,
+            description
+        });
+    }
+
+    return {
+        createCredentialGuide, createCredentialPlatformRow, createCredentialModal,
+        createGameSettingsView, createGameSettingsRows, createSuccessPayload
+    };
+}
+
 module.exports = {
+    PLATFORM_NAMES,
+    createGameCheckInSettingsViews,
     createCheckInPayload,
     createPanelPayload,
     disabledPanelPayload,

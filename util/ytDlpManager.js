@@ -5,7 +5,7 @@ const fs = require('fs');
  * extractor 類錯誤會強制更新 yt-dlp 後重試一次；私人影片、網路或輸入錯誤不重試。
  */
 const path = require('path');
-const { spawn } = require('child_process');
+const { createProcessManager } = require('../core/processManager');
 const crypto = require('crypto');
 const { pipeline } = require('stream/promises');
 const ffmpegPath = require('ffmpeg-static');
@@ -17,8 +17,8 @@ const {
 } = require('./musicHelpers');
 
 const DOWNLOAD_URL = 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux';
-let updatePromise = null;
-let processManager = null;
+const updates = new WeakMap();
+let fallbackManager = null;
 let activeYtDlpProcesses = 0;
 const ytDlpWaiters = [];
 const protectedCachePaths = new Set();
@@ -28,14 +28,14 @@ const MAX_BILIBILI_REDIRECTS = 3;
 const BINARY_PATH = path.join(PROJECT_ROOT, 'runtime', 'bin', 'yt-dlp');
 const CACHE_DIRECTORY = path.join(PROJECT_ROOT, 'runtime', 'cache', 'music');
 
-/** Runtime 注入集中程序管理器，確保 timeout、取消與關機都能終止完整程序樹。 */
+// 保留給獨立測試注入 fake，runtime 透過 options 傳入。
 function setProcessManager(manager) {
     if (manager == null) {
-        processManager = null;
+        fallbackManager = null;
         return;
     }
     if (!manager || typeof manager.run !== 'function') throw new TypeError('processManager 必須提供 run。');
-    processManager = manager;
+    fallbackManager = manager;
 }
 
 /** 所有 yt-dlp 呼叫都忽略主機與使用者設定，避免部署環境偷偷擴大 extractor 或 proxy 行為。 */
@@ -47,68 +47,8 @@ function resolveBinaryPath(overridePath) {
     return overridePath ? path.resolve(String(overridePath)) : BINARY_PATH;
 }
 
-/**
- * 將 spawn 包成 Promise，完整保留 stdout/stderr 供診斷，並以 timeout 強制終止
- * 不回應的子程序。args 必須是陣列，刻意不經 shell 以避免輸入注入。
- */
-function runProcess(command, args, options = {}) {
-    if (processManager) return processManager.run(command, args, options);
-    return new Promise((resolve, reject) => {
-        const {
-            timeout = 30000, onStdout, onStderr, signal,
-            maxStdoutBytes = 8 * 1024 * 1024, maxStderrBytes = 8 * 1024 * 1024,
-            ...spawnOptions
-        } = options;
-        const child = spawn(command, args, {
-            stdio: ['ignore', 'pipe', 'pipe'], ...spawnOptions,
-            ...(process.platform === 'win32' ? {} : { detached: true })
-        });
-        const stdout = [];
-        const stderr = [];
-        let stdoutBytes = 0;
-        let stderrBytes = 0;
-        let cancelError = null;
-        const terminate = error => {
-            cancelError ||= error;
-            try {
-                if (process.platform !== 'win32' && child.pid) process.kill(-child.pid, 'SIGTERM');
-                else child.kill('SIGTERM');
-            } catch {}
-            setTimeout(() => {
-                if (child.exitCode != null) return;
-                try {
-                    if (process.platform !== 'win32' && child.pid) process.kill(-child.pid, 'SIGKILL');
-                    else child.kill('SIGKILL');
-                } catch {}
-            }, 3000).unref?.();
-        };
-        const timeoutTimer = setTimeout(() => {
-            const error = new Error(`${command} 執行逾時。`);
-            error.code = 'ETIMEDOUT';
-            terminate(error);
-        }, timeout);
-        const abort = () => terminate(signal.reason || Object.assign(new Error('外部程序已取消。'), { code: 'ERR_CANCELED' }));
-        signal?.addEventListener('abort', abort, { once: true });
-        child.stdout?.on('data', chunk => {
-            stdoutBytes += chunk.length;
-            if (stdoutBytes > maxStdoutBytes) return terminate(Object.assign(new Error('stdout 超過上限。'), { code: 'MAX_BUFFER' }));
-            stdout.push(chunk); onStdout?.(chunk.toString());
-        });
-        child.stderr?.on('data', chunk => {
-            stderrBytes += chunk.length;
-            if (stderrBytes > maxStderrBytes) return terminate(Object.assign(new Error('stderr 超過上限。'), { code: 'MAX_BUFFER' }));
-            stderr.push(chunk); onStderr?.(chunk.toString());
-        });
-        child.once('error', error => { clearTimeout(timeoutTimer); reject(error); });
-        child.once('close', code => {
-            clearTimeout(timeoutTimer);
-            signal?.removeEventListener('abort', abort);
-            const result = { code, stdout: Buffer.concat(stdout).toString(), stderr: Buffer.concat(stderr).toString() };
-            if (cancelError) return reject(Object.assign(cancelError, result));
-            if (code === 0) resolve(result);
-            else reject(Object.assign(new Error(result.stderr.trim() || `${command} 結束，代碼 ${code}`), result));
-        });
-    });
+function runProcess(command, args, { processManager = fallbackManager, ...options } = {}) {
+    return (processManager ?? createProcessManager()).run(command, args, options);
 }
 
 function resolveYtDlpConcurrencyLimit(value) {
@@ -163,12 +103,12 @@ function getYtDlpConcurrencyStateForTests() {
 }
 
 /** 下載到 `.download` 後才原子 rename，避免未完成檔案被當成可執行檔。 */
-async function downloadBinary(destination, signal) {
+async function downloadBinary(destination, signal, httpClient = http) {
     fs.mkdirSync(path.dirname(destination), { recursive: true });
     if (process.platform !== 'win32') fs.chmodSync(path.dirname(destination), 0o700);
     const temporary = `${destination}.download`;
     try {
-        const response = await http.get(DOWNLOAD_URL, { responseType: 'stream', maxRedirects: 5, signal });
+        const response = await httpClient.get(DOWNLOAD_URL, { responseType: 'stream', maxRedirects: 5, signal });
         await pipeline(response.data, fs.createWriteStream(temporary, { mode: 0o755 }), { signal });
         fs.chmodSync(temporary, 0o755);
         fs.renameSync(temporary, destination);
@@ -207,16 +147,17 @@ function waitForPromiseWithSignal(promise, signal) {
  * 防止多個 guild 在啟動時一起下載或更新同一檔案。
  */
 async function ensureYtDlp(options = {}, force = false) {
-    if (updatePromise) return waitForPromiseWithSignal(updatePromise, options.signal);
-    updatePromise = (async () => {
+    const owner = options.processManager ?? fallbackManager ?? http;
+    if (updates.has(owner)) return waitForPromiseWithSignal(updates.get(owner), options.signal);
+    const updatePromise = (async () => {
         const binaryPath = resolveBinaryPath(options.binaryPath);
-        if (!fs.existsSync(binaryPath)) await downloadBinary(binaryPath, options.signal);
+        if (!fs.existsSync(binaryPath)) await downloadBinary(binaryPath, options.signal, options.http);
         const intervalHours = Math.max(Number(options.updateHours) || 24, 1);
         if (force || shouldCheckUpdate(binaryPath, intervalHours)) {
             try { await runYtDlp(binaryPath, createYtDlpArgs(['-U']), {
                 timeout: 120000,
                 signal: options.signal,
-                maxConcurrentYtDlpProcesses: options.maxConcurrentYtDlpProcesses
+                processManager: options.processManager, maxConcurrentYtDlpProcesses: options.maxConcurrentYtDlpProcesses
             }); }
             catch (error) {
                 // 更新失敗時保留目前可執行版本；實際抽取仍會回報原始錯誤。
@@ -228,7 +169,8 @@ async function ensureYtDlp(options = {}, force = false) {
             }
         }
         return binaryPath;
-    })().finally(() => { updatePromise = null; });
+    })().finally(() => updates.delete(owner));
+    updates.set(owner, updatePromise);
     return waitForPromiseWithSignal(updatePromise, options.signal);
 }
 
@@ -321,7 +263,7 @@ async function extractResolvedTrack(query, requestedBy, options = {}, trackOptio
         const result = await runYtDlp(binaryPath, createYtDlpArgs(['--dump-single-json', '--no-playlist', '--no-warnings', '--socket-timeout', '15', query]), {
             timeout: 45000,
             signal: options.signal,
-            maxConcurrentYtDlpProcesses: options.maxConcurrentYtDlpProcesses
+            processManager: options.processManager, maxConcurrentYtDlpProcesses: options.maxConcurrentYtDlpProcesses
         });
         const data = JSON.parse(result.stdout);
         const item = data.entries?.[0] || data;
@@ -370,7 +312,7 @@ async function extractYouTubePlaylist(input, requestedBy, options = {}, retried 
         ]), {
             timeout: 60000,
             signal: options.signal,
-            maxConcurrentYtDlpProcesses: options.maxConcurrentYtDlpProcesses
+            processManager: options.processManager, maxConcurrentYtDlpProcesses: options.maxConcurrentYtDlpProcesses
         });
         const data = JSON.parse(result.stdout);
         const entries = Array.isArray(data.entries) ? data.entries : [];
@@ -416,7 +358,7 @@ async function extractBilibiliTracks(input, requestedBy, options = {}, retried =
         ]), {
             timeout: 60000,
             signal: options.signal,
-            maxConcurrentYtDlpProcesses: options.maxConcurrentYtDlpProcesses
+            processManager: options.processManager, maxConcurrentYtDlpProcesses: options.maxConcurrentYtDlpProcesses
         });
         const data = JSON.parse(result.stdout);
         if (!Array.isArray(data.entries)) {
@@ -486,6 +428,7 @@ async function refreshLiveTrack(track, options = {}) {
  * 直播長駐程序不使用短期 yt-dlp semaphore，也不設全域播放路數上限。
  */
 async function startLivePipeline(track, options = {}) {
+    const processManager = options.processManager ?? fallbackManager;
     if (track?.playbackType !== 'live') throw new TypeError('startLivePipeline() 只接受 live track。');
     if (!processManager || typeof processManager.spawnStreaming !== 'function') {
         throw new Error('直播播放需要 processManager.spawnStreaming()。');
@@ -648,7 +591,7 @@ async function downloadTrack(track, options = {}, onProgress = null, retried = f
         ]), {
             timeout: 15 * 60 * 1000,
             signal: options.signal,
-            maxConcurrentYtDlpProcesses: options.maxConcurrentYtDlpProcesses,
+            processManager: options.processManager, maxConcurrentYtDlpProcesses: options.maxConcurrentYtDlpProcesses,
             onStderr: output => {
                 const matches = [...output.matchAll(/\[download\]\s+([\d.]+)%/g)];
                 if (matches.length) onProgress?.(Math.min(Number(matches.at(-1)[1]) || 0, 100));
@@ -681,7 +624,7 @@ function deleteTrackFile(track) {
     track.localPath = null;
 }
 
-async function checkFfmpeg() {
+async function checkFfmpeg({ processManager, signal } = {}) {
     if (!ffmpegPath) throw new Error('ffmpeg-static 不支援目前的平台或架構。');
     if (!fs.existsSync(ffmpegPath)) throw new Error(`找不到 ffmpeg-static 執行檔：${ffmpegPath}`);
     try {
@@ -689,8 +632,8 @@ async function checkFfmpeg() {
     } catch {
         throw new Error(`ffmpeg-static 執行檔不可執行：${ffmpegPath}`);
     }
-    const version = await runProcess(ffmpegPath, ['-version'], { timeout: 10000 });
-    const encoders = await runProcess(ffmpegPath, ['-hide_banner', '-encoders'], { timeout: 10000 });
+    const version = await runProcess(ffmpegPath, ['-version'], { timeout: 10000, processManager, signal });
+    const encoders = await runProcess(ffmpegPath, ['-hide_banner', '-encoders'], { timeout: 10000, processManager, signal });
     if (!/\blibopus\b/.test(encoders.stdout)) throw new Error('ffmpeg-static 缺少直播所需的 libopus encoder。');
     return version;
 }

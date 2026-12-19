@@ -8,7 +8,7 @@
 
 - `src/features/index.js` 註冊 24 個 feature。基準版的 `core/`、`src/`、`util/` 合計 93 個受追蹤 JS 檔、13,785 行，另有入口、部署與驗證腳本、37 個測試檔。規模只用來定位，不作拆檔目標。
 - 由入口、設定、manifest、Router 追到 command、事件、外部服務、repository 和測試，交叉搜尋日誌、提及、例外、計時器、狀態表、重試和關機路徑。重點路徑有逐段檢查，未逐行證明所有分支正確。
-- 審查時另有 `refactor/package-tracking-views` 未提交試點，將 9 個函式從 `src/commands/packageTracking.js` 搬到 `util/packageTrackingViews.js`。試點已獨立保存於本機 stash `8b507c89`，後續整合須保留 A4。兩份未追蹤 AI Chat 草稿不納入現行功能。
+- 審查時的物流試點保留於本機 stash `8b507c89`。C1 從已含 A4 和 B 批次的版本重新抽出介面，舊試點不需再套用。兩份未追蹤 AI Chat 草稿不納入現行功能。
 - 前一輪基準和試點均通過 `npm run check`，試點另通過 28 項定向測試及 smoke。本輪只做靜態審查、隔離式故障重現與文件驗證。未連線 Discord、第三方 API、讀取部署設定或正式資料，未做線上負載、依賴漏洞或實機驗收。
 - **重現**表示用假依賴觀察到結果。**確認**表示原始碼可直接確認該行為，不代表正式環境已發生事故。**驗證**表示有具體風險，先補測，若現有保障已足夠便結案。**整理**表示可維護性改善。**量測**表示需先取得數據。
 
@@ -108,6 +108,36 @@ A1–A4 已由使用者確認 Discord 實機驗收通過，修復 `b436e46` 與�
 
 ## 5. C 批次 · 拆分與共用能力
 
+### C1 本機開發紀錄
+
+使用者已確認 B 批次實機必測通過，B4 持續觀察。程式 `0fa2704` 和文件 `61dce96` 經 [修復分支 CI](https://github.com/miguotw/MiYako-DCB/actions/runs/50452789526) 通過後合併至 `pre-release`，[整合分支 CI](https://github.com/miguotw/MiYako-DCB/actions/runs/50452893619) 亦通過。
+
+`refactor/package-tracking-views` 從 `61dce96` 接續開發。物流表單、選單與按鈕移至 `util/packageTrackingViews.js`，指令和背景通知共用的卡片移至 `util/packageTrackingCards.js`。`util/getPackageTracking.js` 保留原有介面，貨態顯示與簽章共用同一個排序函式。指令仍負責回覆、owner 驗證、session、匯入提交與失敗補償。沒有更動 reservation、outbox、路由或資料格式。
+
+本機定向測試 33 項、完整檢查與 smoke 通過。25、26、50、51 個物流商候選及越界選擇已用假 API 驗證。實機待驗收項目如下。
+
+- [ ] 開啟 `/物流追蹤`，確認追蹤中與封存選單可用，重新整理只更新選取的包裹。
+- [ ] 從既有包裹面板按「新增包裹」，確認另開私密流程且原面板不變。遇到多物流商或補填需求時，確認選擇與表單正確。
+- [ ] 新增與編輯的備註上限均為 100 字，取消編輯不改原文。若已有超長舊備註，確認表單提示重新輸入。
+- [ ] 查看封存刪除選單及確認表單後取消，不刪測試資料。若仍有舊版面板，確認原地更新時保留舊格式。
+
+### C2–C6 開發紀錄與統一驗收
+
+C1–C6 以 `61dce96` 為基準，逐批合入 `refactor/module-architecture`。統一在此分支的隔離測試 Bot 驗收。通過前不合入 `pre-release`。測試帳號及頻道請與正式環境分開，回報時省略憑證、單號及個資。
+
+| 批次 | 已完成的邊界 | 實機步驟與預期結果 |
+| --- | --- | --- |
+| C2 | `util/musicSnapshotWriter.js` 管理快照寫入，`util/musicViews.js` 建立面板、序列、進度和表單。播放 generation、直播重試及快取保留原邏輯 | 點播兩首歌、插播、暫停及移除待播歌曲。操作後只更新目前面板。正常關機再啟動，確認序列和進度恢復。另測直播暫停及繼續，應重新接上直播 |
+| C3 | 簽到指引、憑證表單、遊戲設定和成功回覆集中至 `util/gameCheckInViews.js`。保留平台 adapter、密文及交易流程 | 開啟 HoYoLAB 與 SKPORT 表單後取消，原設定不變。切換單一遊戲並重開，設定應保留，另一人看不到私密回覆 |
+| C4 | `util/discordPanel.js` 共用訊息旗標判斷，字數、停用按鈕及私密性仍由各功能決定 | 用測試抽選與資料收集面板參加或提交，結束後按鈕停用。比對可用的新舊面板，舊 Embed 不升級、V2 保留版面、不增加提及 |
+| C5 | HTTP 由 context 傳給查詢、物流、Twitch 和音樂，程序經 process manager，關機釋放 guild 狀態。獨立測試仍可注入預設 fake | 查詢測試 IP、Minecraft 伺服器、重新整理物流並點播。正常關機後重啟再做一次，應無舊取消錯誤、殘留程序或凍結的播放器。Twitch 通知延續 B4 觀察 |
+| C6 | 四種 logger、成員通知與臨時語音明確清理 listener。factory 僅補清同步註冊，跨 await 由 initializer 管理。路由與權限不變 | 用測試成員加入、離開及進出臨時語音，重啟後再測。每個已啟用事件只處理一次。一般成員可用公開按鈕，不能操作管理或服務提供者功能 |
+
+- [ ] C1 依上方物流清單驗收。
+- [ ] C2–C6 逐列記錄通過、失敗或未具備測試條件的項目。測試版本以整合分支提交為準。
+
+### 各項拆分範圍
+
 | 編號 | 目前責任與建議邊界 | 驗收 |
 | --- | --- | --- |
 | C1 物流試點 | 命令保留 interaction、ack、owner 驗證與 session。先驗收 9 個 view 函式。再檢視 `util/getPackageTracking.js` 的 API、payload、record 建構及命令內 importAndStorePackage | 比對 V2 與既有訊息、detached、候選 25/26/50、分頁、額外欄位和重放。reservation 與 outbox 不跟搬檔一起改 |
@@ -163,4 +193,4 @@ A1–A4 已由使用者確認 Discord 實機驗收通過，修復 `b436e46` 與�
 - [Discord Components V2](DISCORD-COMPONENTS-V2.md) 保留遷移與客戶端驗收紀錄。移除舊格式前先盤點仍需編輯的歷史訊息及回退方式。
 - [測試簡化](TEST-SIMPLIFICATION.md) 作為測試粒度參考。保留資料、權限、生命週期及必要呈現斷言，避免以整段文案快照取代行為測試。
 
-**目前狀態**：A1–A4 已整合，A5 暫緩。B1–B5 本機定向測試 127 項、`npm run check` 及 `npm run test:smoke` 通過。使用者確認 B 批次實機必測項目通過，B4 物流、簽到與 Twitch 通知持續觀察。選測與故障模擬不列為已完成的實機驗收。C1 試點未整合。
+**目前狀態**：A1–A4 和 B 批次已整合，A5 暫緩，B4 物流、簽到與 Twitch 通知持續觀察。C1–C6 已完成本機驗證，待短期整合分支統一實機驗收。
