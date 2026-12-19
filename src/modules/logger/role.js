@@ -11,7 +11,9 @@ const initializer = (client) => {
     
     if (configModules.role.enable) {
         on('guildMemberUpdate', async (oldMember, newMember) => {
-            const user = newMember.user;
+            const user = newMember?.user;
+            if (!user?.tag || !oldMember?.roles?.cache || !newMember.roles?.cache) return;
+
             const oldRoles = oldMember.roles.cache.map(role => role.name);
             const newRoles = newMember.roles.cache.map(role => role.name);
 

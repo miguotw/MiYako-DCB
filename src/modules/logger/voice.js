@@ -11,7 +11,8 @@ const initializer = (client) => {
 
     if (configModules.voice.enable) {
         on('voiceStateUpdate', (oldState, newState) => {
-            const user = newState.member.user; // 取得使用者資料
+            const user = newState.member?.user ?? oldState.member?.user;
+            if (!user?.tag) return;
 
             // 使用者加入語音頻道
             if (!oldState.channel && newState.channel) {

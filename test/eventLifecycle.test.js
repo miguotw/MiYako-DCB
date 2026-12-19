@@ -74,6 +74,48 @@ test('logger facade 與四種 Discord logger listener 都可啟動並處理事�
     assert.ok(client.eventNames().length >= 6);
 });
 
+for (const [event, factory, invalid, valid, expected] of loggerCases()) {
+    test(`日誌 ${event} 略過不完整事件，正常事件只記錄一次並可停止`, async () => {
+        const client = new FakeClient();
+        const modules = { ...config.modules, message: { enable: { create: true, update: true, delete: true } } };
+        const stop = factory({ ...config, modules })(client);
+        const [listener] = client.listeners(event);
+        console.log.mock.resetCalls();
+        for (const args of invalid) await listener(...args);
+        assert.equal(console.log.mock.callCount(), 0);
+        await listener(...valid);
+        assert.equal(console.log.mock.callCount(), 1);
+        assert.match(console.log.mock.calls[0].arguments[0], expected);
+        stop();
+        assert.equal(client.listenerCount(event), 0);
+    });
+}
+
+function loggerCases() {
+    const user = { username: 'Alice', tag: 'Alice', bot: false };
+    const channel = { name: 'room', id: '1' };
+    const member = { user, guild: { name: 'Guild' }, roles: { cache: new Collection() } };
+    const message = { author: user, channel, content: 'hello' };
+    const bot = { ...message, author: { ...user, bot: true } };
+    const partial = { ...message, author: null };
+    const edited = { ...message, content: 'edited' };
+    const left = { member: null, channel: null };
+    return [
+        [Events.VoiceStateUpdate, createVoiceLogger, [[{ channel }, left]],
+            [{ member, channel }, left], /Alice 離開了語音頻道「room」/],
+        [Events.MessageCreate, createMessageLogger, [[partial], [bot], [{ ...message, channel: null }]], [message], /Alice .*發送了訊息: hello/],
+        [Events.MessageDelete, createMessageLogger, [[partial], [bot]], [message], /Alice .*刪除了訊息: hello/],
+        [Events.MessageUpdate, createMessageLogger,
+            [[partial, { ...edited, author: null }], [bot, edited], [partial, bot], [message, message], [{ ...message, content: null }, edited]],
+            [partial, edited], /Alice .*編輯了訊息:.*hello.*edited/s],
+        [Events.GuildMemberAdd, createMemberLogger, [[{ ...member, user: null }]], [member], /Alice 已加入/],
+        [Events.GuildMemberRemove, createMemberLogger, [[{ ...member, guild: null }]], [member], /Alice 已離開/],
+        [Events.GuildMemberUpdate, createRoleLogger,
+            [[{}, member], [member, { ...member, roles: {} }], [member, { ...member, user: null }]],
+            [member, member], /Alice 擁有的身分組/]
+    ];
+}
+
 test('member lifecycle 在系統頻道發送加入與離開的 V2 卡片，缺少系統頻道時略過', async () => {
     const client = new FakeClient();
     const emoji = { join: '👋', leave: '🍀' };
