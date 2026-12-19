@@ -134,13 +134,55 @@ npm run undeploy:guild
 6. 重讀 diff，檢查 lifecycle、access、customId、資料格式、secret、外部副作用與文件是否一致。
 7. 若本文件與程式碼實況衝突，指出具體檔案與差異；不得把推測當作規範。詳細架構若持續增長，可建議另建 `docs/ARCHITECTURE.md`，但不要自行建立。
 
+## 分支開發流程與命名
+
+`main` 保存已發布版本，`pre-release` 整合下一版本並進行測試與驗收。兩者都是長期分支。每條短期分支只處理一個可獨立交付的任務。
+
+### 選擇分支
+
+- 開工前用 `git status --short --branch` 和 `git branch -avv` 確認工作樹、基準版本與追蹤狀態。保留未提交的修改，避免帶到其他任務。
+- 同一任務的程式、測試、文件及驗收發現的退化問題沿用原分支。無關的既有 BUG、獨立功能或全專案文件另開分支。
+- 依下表選擇起點與合併目標。合併前檢查與目標分支的相容性，執行適用的測試與驗收。
+
+| 任務 | 從哪裡建立 | 合併目標 |
+| --- | --- | --- |
+| 獨立功能、一般修復、重構或文件維護 | `main` | `pre-release` |
+| 依賴尚未發布的整合內容，或修復整合後才出現的問題 | `pre-release` | `pre-release` |
+| 正式環境無法等到下次發布的緊急修復 | `main` | `main`，發布後同步回 `pre-release` |
+
+### 任務分支命名
+
+統一使用 `<類型>/<簡短英文描述>`。描述使用小寫英文字母與數字，單字間以連字號分隔（kebab-case）。Codex 與人工開發使用相同前綴，不加工具名稱。
+
+| 前綴 | 用途 | 範例 |
+| --- | --- | --- |
+| `feat/` | 新功能或擴充既有功能 | `feat/ai-chat` |
+| `fix/` | 一般 BUG 修復 | `fix/minecraft-hero-image` |
+| `hotfix/` | 正式環境緊急修復 | `hotfix/startup-crash` |
+| `refactor/` | 重構或架構調整 | `refactor/discord-components-v2` |
+| `perf/` | 效能改善 | `perf/music-cache` |
+| `docs/` | 獨立文件或開發規範 | `docs/branch-workflow` |
+| `test/` | 新增或改善測試 | `test/scheduler-concurrency` |
+| `chore/` | 例行維護或依賴更新 | `chore/update-discordjs` |
+| `ci/` | 持續整合或部署流程 | `ci/coverage-check` |
+| `style/` | 程式碼格式與排版 | `style/eslint-cleanup` |
+| `experiment/` | 技術驗證或實驗性功能 | `experiment/local-llm` |
+
+### 合併、發布與清理
+
+- 小型功能與一般修復可用 squash merge。大型重構或分批驗收的任務建議用 merge commit 保留各批次紀錄。
+- `pre-release` 進入候選版本（RC）後，暫停合併新功能，只接受修復與發布所需的修改。其他功能可在各自的任務分支繼續開發。
+- 整合測試與驗收通過後，以 merge commit 將 `pre-release` 合併至 `main`。發布時在 `main` 的發布提交建立版本標籤，例如 `v4.1.0`。
+- 緊急修復走 `hotfix/*`，驗證後直接合併至 `main` 並發布。每次發布後都將 `main` 同步回 `pre-release`，能 fast-forward 就優先採用，已有分歧時用 merge commit。兩條長期分支之間不使用 squash merge。
+- 任務合併後，確認目標分支已包含預期變更且沒有未交付的工作，再清理本機與遠端任務分支。後續獨立修改另開新分支。
+
 ## Git 與提交
 
 - 修改前後檢查 `git status`；不要清除、reset、revert 或重寫不屬於本任務的變更。
 - `package-lock.json` 已受版本控制；依賴變更必須與 `package.json` 同步提交。
 - `config/`、`runtime/`、`.env` 與多數 legacy `assets/` 已忽略；不得使用 force-add。受追蹤的 Minecraft 預設圖示是例外。
 - 只有使用者明確要求時才建立 commit 或 push；不要自行改寫歷史或執行 destructive Git 命令。
-- 待確認：儲存庫沒有 CONTRIBUTING、Git hook 或一致的 branch／commit message／release 規範；不要自行宣稱採用 Conventional Commits。
+- 分支前綴只用於分支命名。專案尚未統一 commit message 格式，不要自行宣稱採用 Conventional Commits。
 
 ## 待確認事項
 
