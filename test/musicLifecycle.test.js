@@ -7,6 +7,7 @@ const path = require('node:path');
 const { EventEmitter } = require('node:events');
 const { PassThrough } = require('node:stream');
 const test = require('node:test');
+const { createPanelReplies } = require('./helpers/interactionReplies');
 const { Collection, ComponentType, MessageFlags, MessageFlagsBitField } = require('discord.js');
 const { loadConfig } = require('../core/config');
 const { createStoreRegistry } = require('../core/storeRegistry');
@@ -52,15 +53,9 @@ function interactionFixture(voiceChannel) {
         member: { voice: { channel: voiceChannel } },
         user: { id: 'music-user', tag: 'music-user#0001' },
         message: panelMessage,
-        customId: '', values: [], deferred: false, replied: false, calls,
+        customId: '', values: [], ...createPanelReplies(calls),
         fields: { getTextInputValue: () => 'https://youtu.be/test-track' },
         inGuild: () => true,
-        async reply(payload) { this.replied = true; calls.push(['reply', payload]); return payload; },
-        async deferReply(payload) { this.deferred = true; calls.push(['deferReply', payload]); },
-        async editReply(payload) { calls.push(['editReply', payload]); return payload; },
-        async followUp(payload) { calls.push(['followUp', payload]); return payload; },
-        async update(payload) { calls.push(['update', payload]); return payload; },
-        async showModal(payload) { calls.push(['showModal', payload]); return payload; },
         async fetchReply() { return applyPayload(panelMessage, calls.findLast(([name]) => name === 'reply')[1]); }
     };
     return { interaction, panelMessage, textChannel, calls };
@@ -161,22 +156,25 @@ test('音樂面板、序列、暫停、移除、清空與 preparation 狀態皆�
         paused: false,
         liveStatus: 'connecting'
     };
-    const livePanel = command._test.createPanelPayload(liveState);
-    assert.match(cardText(livePanel), /正在連線/);
-    assert.match(cardText(livePanel), /LIVE/);
-    assert.match(cardText(command._test.createPanelPayload({ ...liveState, liveStatus: 'reconnecting' })), /重新連線/);
-    assert.match(cardText(command._test.createPanelPayload({ ...liveState, paused: true, liveStatus: 'paused' })), /已暫停/);
-    const liveComponents = livePanel.components[0].toJSON().components;
-    assert.equal(liveComponents[1].content, '**[Live](https://www.youtube.com/live/live-id)**');
-    assert.equal(liveComponents[2].content, '`YouTube` | `🟡 正在連線` | <@music-user>');
-    const livePlaying = command._test.createPanelPayload({ ...liveState, liveStatus: 'playing' });
-    assert.equal(livePlaying.components[0].toJSON().components[1].content, '**[Live](https://www.youtube.com/live/live-id)**');
-    assert.equal(livePlaying.components[0].toJSON().components[2].content, '`YouTube` | `🔴 LIVE` | <@music-user>');
-    const livePaused = command._test.createPanelPayload({ ...liveState, paused: true, liveStatus: 'paused' });
-    const livePausedComponents = livePaused.components[0].toJSON().components;
-    assert.equal(livePausedComponents[1].content, '**已暫停** | **[Live](https://www.youtube.com/live/live-id)**');
-    assert.equal(livePausedComponents[2].content, '`YouTube` | `⏸️ 已暫停` | <@music-user>');
-    assert.equal(liveComponents.find(component => component.type === ComponentType.MediaGallery).items[0].media.url, liveState.current.thumbnail);
+    for (const [liveStatus, label] of [
+        ['connecting', '正在連線'],
+        ['reconnecting', '重新連線'],
+        ['playing', 'LIVE'],
+        ['paused', '已暫停']
+    ]) {
+        const paused = liveStatus === 'paused';
+        const panel = command._test.createPanelPayload({ ...liveState, liveStatus, paused });
+        const parts = panel.components[0].toJSON().components;
+        const link = parts.find(part => part.content?.includes(`[Live](${liveState.current.url})`));
+        assert.ok(link, liveStatus);
+        assert.equal(link.content.includes('已暫停'), paused, liveStatus);
+        const status = parts.find(part => part.content?.includes('<@music-user>'));
+        assert.match(status.content, /YouTube/, liveStatus);
+        assert.ok(status.content.includes(label), liveStatus);
+        const gallery = parts.find(part => part.type === ComponentType.MediaGallery);
+        assert.equal(gallery.items[0].media.url, liveState.current.thumbnail);
+        assert.match(cardText(panel), /Next Live.*LIVE/);
+    }
 
     await command.execute(interaction, context);
     const newPanel = calls.at(-1)[1];

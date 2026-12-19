@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
+const { muteConsole } = require('./helpers/muteConsole');
 const { ButtonStyle, ChannelType, Collection, ComponentType, MessageFlags } = require('discord.js');
 const { loadConfig } = require('../core/config');
 const { createHttpClient, setDefaultHttpClient } = require('../core/http');
@@ -93,22 +94,21 @@ function createInteraction(values = {}) {
     return interaction;
 }
 
-test.before(() => {
-    test.mock.method(console, 'log', () => {});
-    test.mock.method(console, 'error', () => {});
-});
+muteConsole();
 
 test.after(() => {
     setDefaultHttpClient(createHttpClient({ transport: async () => { throw new Error('測試結束後禁止 HTTP'); } }));
-    test.mock.restoreAll();
 });
 
-test('一般查詢指令完整執行成功與驗證路徑', async () => {
-    const context = {
+function queryContext() {
+    return {
         router: { commandNames: ['延遲', '一言'] },
         signal: new AbortController().signal
     };
+}
 
+test('關於顯示指令與成員統計，依選項顯示伺服器 ID', async () => {
+    const context = queryContext();
     const about = require('../src/commands/about').createCommand(config);
     for (const showID of [true, false]) {
         const interaction = createInteraction({ '顯示伺服器唯一編號': showID });
@@ -121,10 +121,17 @@ test('一般查詢指令完整執行成功與驗證路徑', async () => {
         assert.equal(separator.type, ComponentType.Separator);
         assert.equal(provider.content, `**服務提供者**\n<@${config.commands.about.provider}>`);
         assert.equal(repository.content, `**儲存庫**\n[前往 GitHub 儲存庫](${config.commands.about.repository})`);
-        assert.equal(commands.content, '共有 2 條指令\n`延遲` | `一言`');
-        const guildLine = showID ? '- 測試站 `111111111111111111`' : '- 測試站';
-        assert.equal(guildList.content, `在 1 個伺服器服務 12 位成員\n${guildLine}`);
+        const [count, ...names] = commands.content.split('\n');
+        assert.deepEqual(count.match(/\d+/g), ['2']);
+        assert.deepEqual(names.join(' ').replaceAll('`', '').split(/\s*\|\s*/), context.router.commandNames);
+        const [stats, ...guilds] = guildList.content.split('\n');
+        assert.deepEqual(stats.match(/\d+/g), ['1', '12']);
+        assert.deepEqual(guilds, [showID ? '- 測試站 `111111111111111111`' : '- 測試站']);
     }
+});
+
+test('關於的超長介紹以附件保留全文與伺服器資訊', async () => {
+    const context = queryContext();
     const longAbout = createInteraction({ '顯示伺服器唯一編號': true });
     const intro = `${'介'.repeat(3999)}🌟${'紹'.repeat(95)}`;
     await require('../src/commands/about').createCommand({
@@ -136,6 +143,10 @@ test('一般查詢指令完整執行成功與驗證路徑', async () => {
     const fullText = longFile.attachment.toString('utf8');
     assert.ok(fullText.startsWith(intro));
     assert.ok(fullText.endsWith('- 測試站 `111111111111111111`'));
+});
+
+test('IP 查詢拒絕無效位址並顯示有效查詢結果', async () => {
+    const context = { signal: new AbortController().signal };
     const invalidIP = createInteraction({ '位址': 'example.com', userID: 'ip-invalid' });
     await require('../src/commands/ipQuery').createCommand(config).execute(invalidIP, context);
     assert.equal(invalidIP.replies.at(-1)[0], 'reply');

@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
+const { muteConsole } = require('./helpers/muteConsole');
 const { EventEmitter } = require('node:events');
 const { Collection, ComponentType, Events, MessageFlags } = require('discord.js');
 const { loadConfig } = require('../core/config');
@@ -32,12 +33,7 @@ class FakeClient extends EventEmitter {
 
 const config = loadConfig();
 
-test.before(() => {
-    test.mock.method(console, 'log', () => {});
-    test.mock.method(console, 'error', () => {});
-});
-
-test.after(() => test.mock.restoreAll());
+muteConsole();
 
 test('logger facade 與四種 Discord logger listener 都可啟動並處理事件', async () => {
     const client = new FakeClient();
