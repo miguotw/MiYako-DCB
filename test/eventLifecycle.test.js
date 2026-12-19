@@ -224,3 +224,39 @@ test('deadline feature manifest 可在空 repository 啟動並反向停止', asy
         await manifest.stop(context);
     }
 });
+
+test('成員通知及四種 logger 可獨立清理並保留同事件的外部 listener', () => {
+    const client = new FakeClient();
+    const external = () => {};
+    client.on(Events.GuildMemberAdd, external);
+    for (const create of [createMemberLifecycle, createMemberLogger, createMessageLogger, createRoleLogger, createVoiceLogger]) {
+        const stop = create(config)(client);
+        stop();
+        stop();
+        assert.deepEqual(client.eventNames(), [Events.GuildMemberAdd]);
+        assert.deepEqual(client.listeners(Events.GuildMemberAdd), [external]);
+    }
+});
+
+test('部分註冊失敗回滾，非同步啟動期間加入的外部 listener 保留', async () => {
+    const client = new FakeClient();
+    const external = () => {};
+    const feature = createFeature({
+        name: 'partial',
+        initializer: async value => {
+            value.on('custom', () => {});
+            await Promise.resolve();
+            throw new Error('partial failure');
+        }
+    });
+    const starting = feature.start({ client });
+    client.on('custom', external);
+    await assert.rejects(starting, /partial failure/);
+    assert.deepEqual(client.listeners('custom'), [external]);
+
+    client.on('newListener', event => {
+        if (event === Events.GuildMemberRemove) throw new Error('registration failed');
+    });
+    assert.throws(() => createMemberLifecycle(config)(client), /registration failed/);
+    assert.equal(client.listenerCount(Events.GuildMemberAdd), 0);
+});

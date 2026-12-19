@@ -92,15 +92,22 @@ function createFeature({ name, command, scope = 'public', intents = [], enabled 
         }] : [],
         interactions: command ? commandInteractions(command, access) : [],
         async start(context) {
-            if (started || !initializer) return;
+            if (!enabled || started || !initializer) return;
             const before = captureListeners(context.client);
             try {
-                const result = await initializer(context.client, context);
-                listeners = addedListeners(context.client, before);
-                cleanup = typeof result === 'function' ? result : result?.stop;
+                // 舊 initializer 只追蹤同步註冊。跨 await 的 listener 由 initializer 自行清理。
+                let pending;
+                try {
+                    pending = initializer(context.client, context);
+                } finally {
+                    listeners = addedListeners(context.client, before);
+                }
+                const result = await pending;
+                cleanup = typeof result === 'function' ? result : result?.stop?.bind(result);
                 started = true;
             } catch (error) {
-                for (const [event, listener] of addedListeners(context.client, before)) context.client.off(event, listener);
+                for (const [event, listener] of listeners) context.client.off(event, listener);
+                listeners = [];
                 throw error;
             }
         },
