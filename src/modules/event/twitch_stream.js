@@ -1,6 +1,10 @@
 'use strict';
 
-const { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder } = require('discord.js');
+const {
+    ActionRowBuilder, ButtonBuilder, ButtonStyle, ContainerBuilder, EmbedBuilder, escapeMarkdown,
+    MediaGalleryBuilder, MediaGalleryItemBuilder, MessageFlags, resolveColor, SectionBuilder,
+    SeparatorBuilder, TextDisplayBuilder, ThumbnailBuilder
+} = require('discord.js');
 const { http } = require('../../../core/http');
 const { createLogTools } = require('../../../core/sendLog');
 const { createTwitchStreamRepository } = require('../../../util/twitchStreamRepository');
@@ -127,11 +131,20 @@ function buildPreviewUrl(stream) {
     return `${sized}${sized.includes('?') ? '&' : '?'}r=${Date.now()}`;
 }
 
-function buildStreamEmbed(stream, user, twitchUserLogin, isOffline = false) {
+function streamDetails(stream, user, isOffline) {
     const displayName = getDisplayName(stream, user);
     const startedAt = stream.started_at
         ? `<t:${Math.floor(new Date(stream.started_at).getTime() / 1000)}:R>${isOffline ? ' (已離線)' : ''}`
         : `未知${isOffline ? ' (已離線)' : ''}`;
+    const tags = (Array.isArray(stream.tags) ? stream.tags : []).filter(isFilled)
+        .map(tag => `\`${tag.replace(/`/g, "'")}\``).join('  ');
+    let image = isOffline ? user?.offline_image_url : buildPreviewUrl(stream);
+    if (image && isOffline) image += `${image.includes('?') ? '&' : '?'}r=${Date.now()}`;
+    return { displayName, startedAt, tags, image };
+}
+
+function buildStreamEmbed(stream, user, twitchUserLogin, isOffline = false) {
+    const { displayName, startedAt, tags, image } = streamDetails(stream, user, isOffline);
     const embed = new EmbedBuilder()
         .setAuthor({ name: `🍘 ┃ ${displayName} 開始直播了` })
         .setColor(getEmbedColor(user))
@@ -142,10 +155,8 @@ function buildStreamEmbed(stream, user, twitchUserLogin, isOffline = false) {
             { name: '觀看人數', value: `${stream.viewer_count ?? 0}`, inline: true },
             { name: '開播時間', value: startedAt, inline: true }
         ).setTimestamp();
-    const tags = (Array.isArray(stream.tags) ? stream.tags : []).filter(isFilled);
-    if (tags.length) embed.addFields({ name: '標籤', value: tags.map(tag => `\`${String(tag).replace(/`/g, "'")}\``).join('  ') });
-    const image = isOffline ? user?.offline_image_url : buildPreviewUrl(stream);
-    if (image) embed.setImage(`${image}${isOffline ? `${image.includes('?') ? '&' : '?'}r=${Date.now()}` : ''}`);
+    if (tags) embed.addFields({ name: '標籤', value: tags });
+    if (image) embed.setImage(image);
     if (user?.profile_image_url) embed.setThumbnail(user.profile_image_url);
     return embed;
 }
@@ -162,9 +173,58 @@ function getMentionForTarget(guild, target) {
     return { content: '', allowedMentions: { parse: [], roles: [], users: [] } };
 }
 
-function buildNotificationContent(mentionContent, displayName, message) {
-    const prefix = `${mentionContent ? `${mentionContent} ` : ''}**${displayName}** `;
-    return `${prefix}${String(message || '').slice(0, Math.max(2000 - prefix.length, 0))}`.slice(0, 2000);
+function buildNotificationContent(displayName, message) {
+    return `### 🍘 ┃ ${escapeMarkdown(displayName)} ${message}`.slice(0, 2000);
+}
+
+function streamPayload(stream, user, login, intro, mention, offline = false) {
+    const { displayName, startedAt, tags, image } = streamDetails(stream, user, offline);
+    const card = new ContainerBuilder().setAccentColor(resolveColor(getEmbedColor(user)));
+    const text = content => new TextDisplayBuilder().setContent(content);
+    const title = escapeMarkdown(stream.title || `${displayName} 開始直播了！`, { maskedLink: false })
+        .replaceAll('[', '\\[').replaceAll(']', '\\]');
+    const heading = [
+        text(intro),
+        text(`**[${title}](https://www.twitch.tv/${login})**`)
+    ];
+    heading.push(text([
+        `**直播分類** \`${(stream.game_name || '未設定').replace(/`/g, "'")}\``,
+        `**觀看人數** \`${stream.viewer_count ?? 0}\``,
+        `**開播時間** ${startedAt}`
+    ].join(' | ')));
+    if (user?.profile_image_url) {
+        card.addSectionComponents(new SectionBuilder().addTextDisplayComponents(...heading)
+            .setThumbnailAccessory(new ThumbnailBuilder().setURL(user.profile_image_url)));
+    } else {
+        card.addTextDisplayComponents(...heading);
+    }
+    card.addSeparatorComponents(new SeparatorBuilder().setDivider(true));
+    if (tags) card.addTextDisplayComponents(text(tags));
+    if (image) card.addMediaGalleryComponents(new MediaGalleryBuilder().addItems(
+        new MediaGalleryItemBuilder().setURL(image)
+    ));
+    const updated = `<t:${Math.floor(Date.now() / 1000)}:f>`;
+    card.addTextDisplayComponents(text(`-# ${[mention.content, updated].filter(Boolean).join(' ・ ')}`));
+    return {
+        flags: MessageFlags.IsComponentsV2, components: [card, buildWatchButton(login)],
+        allowedMentions: mention.allowedMentions
+    };
+}
+
+function editStream(message, state, offline) {
+    const { lastStream, user, twitchUserLogin } = state;
+    if (!message.flags?.has(MessageFlags.IsComponentsV2)) {
+        return message.edit({ embeds: [buildStreamEmbed(lastStream, user, twitchUserLogin, offline)] });
+    }
+    // 從原卡片取回各頻道的隨機文案和底欄角色，重啟後也只允許原提及。
+    const parts = message.components[0].components;
+    const roleID = /^-# <@&(\d+)> ・ /.exec(parts.at(-1).content)?.[1];
+    const mention = getMentionForTarget(message.guild, { roleID });
+    const original = parts[0].components?.[0].content ?? parts[0].content;
+    const intro = offline
+        ? buildNotificationContent(getDisplayName(lastStream, user), '已離線')
+        : original.replace(/^\*\*(.+?)\*\* /, '### 🍘 ┃ $1 ');
+    return message.edit(streamPayload(lastStream, user, twitchUserLogin, intro, mention, offline));
 }
 
 async function getNotificationChannel(guild, channelID) {
@@ -197,12 +257,8 @@ async function notifyTargets(client, stream, user, streamConfig) {
             const channel = guild && await getNotificationChannel(guild, String(target.channelID));
             if (!guild || !channel || typeof channel.send !== 'function') continue;
             const mention = getMentionForTarget(guild, target);
-            const message = await channel.send({
-                content: buildNotificationContent(mention.content, getDisplayName(stream, user), getRandomMessage(streamConfig.messages)),
-                embeds: [buildStreamEmbed(stream, user, login)],
-                components: [buildWatchButton(login)],
-                allowedMentions: mention.allowedMentions
-            });
+            const intro = buildNotificationContent(getDisplayName(stream, user), getRandomMessage(streamConfig.messages));
+            const message = await channel.send(streamPayload(stream, user, login, intro, mention));
             messages.push(message);
             await repository.saveNotification(login, message, stream);
         } catch (error) {
@@ -235,8 +291,7 @@ async function removePersistedState(login, messages) {
 
 async function updateNotifications(client, state) {
     if (!state.notificationMessages.length || !state.lastStream) return;
-    const embed = buildStreamEmbed(state.lastStream, state.user, state.twitchUserLogin);
-    const results = await Promise.allSettled(state.notificationMessages.map(message => message.edit({ embeds: [embed] })));
+    const results = await Promise.allSettled(state.notificationMessages.map(async message => editStream(message, state, false)));
     const errors = results.filter(item => item.status === 'rejected').map(item => item.reason);
     for (const message of state.notificationMessages) {
         await repository.saveNotification(state.twitchUserLogin, message, state.lastStream);
@@ -253,8 +308,7 @@ async function editLiveNotifications(client) {
 
 async function markOffline(state) {
     if (!state.notificationMessages?.length || !state.lastStream) return;
-    const embed = buildStreamEmbed(state.lastStream, state.user, state.twitchUserLogin, true);
-    const results = await Promise.allSettled(state.notificationMessages.map(message => message.edit({ embeds: [embed] })));
+    const results = await Promise.allSettled(state.notificationMessages.map(async message => editStream(message, state, true)));
     const errors = results.filter(item => item.status === 'rejected').map(item => item.reason);
     if (errors.length) throw new AggregateError(errors, `更新 Twitch 離線通知失敗：${state.twitchUserLogin}`);
 }
@@ -338,14 +392,19 @@ async function reconcileRemovedSubscription(client, guildID, login, notification
             return null;
         });
         if (!message) continue;
-        const payload = {
-            content: `**${login}** 的直播通知已停止追蹤。`,
-            allowedMentions: { parse: [], roles: [], users: [] }
-        };
-        if (saved.stream) payload.embeds = [buildStreamEmbed(saved.stream, null, login, true)];
+        const content = `**${login}** 的直播通知已停止追蹤。`;
+        const mention = getMentionForTarget(guild, {});
+        let payload;
+        if (message.flags?.has(MessageFlags.IsComponentsV2)) {
+            const heading = buildNotificationContent(login, '的直播通知已停止追蹤。');
+            payload = streamPayload(saved.stream || { user_login: login }, null, login, heading, mention, true);
+        } else {
+            payload = { content, allowedMentions: mention.allowedMentions };
+            if (saved.stream) payload.embeds = [buildStreamEmbed(saved.stream, null, login, true)];
+        }
         await message.edit(payload).catch(error => sendLog(client, '⚠️ 更新已移除的 Twitch 通知失敗。', 'WARN', error));
     }
-    if (state) state.notificationMessages = state.notificationMessages.filter(message =>
+    if (state?.notificationMessages) state.notificationMessages = state.notificationMessages.filter(message =>
         String(message.guildId || message.guild?.id) !== String(guildID));
 }
 
