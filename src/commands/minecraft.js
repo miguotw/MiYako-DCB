@@ -15,6 +15,52 @@ const HERO_FILE = 'minecraft-hero.png';
 const PNG_HEADER = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
 const PNG_END = Buffer.from('0000000049454e44ae426082', 'hex');
 
+async function fetchProfile(input, { http, signal }) {
+    signal?.throwIfAborted();
+    const timeout = AbortSignal.timeout(6000);
+    const options = {
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+        maxContentLength: 65536, maxRedirects: 0
+    };
+    let id = input;
+    let profile;
+    try {
+        if (/^\w{1,16}$/.test(input)) {
+            const lookup = await http.get(`https://api.mojang.com/users/profiles/minecraft/${input}`, options);
+            if (lookup.status === 204) return null;
+            id = lookup.data?.id;
+        }
+        if (!/^[a-f0-9]{32}$/i.test(id)) throw new Error('Mojang 回傳的 UUID 格式錯誤。');
+        const response = await http.get(`https://sessionserver.mojang.com/session/minecraft/profile/${id}`, options);
+        if (response.status === 204) return null;
+        profile = response.data;
+    } catch (error) {
+        signal?.throwIfAborted();
+        if (error.response?.status === 404) return null;
+        throw error;
+    }
+    signal?.throwIfAborted();
+    if (profile?.id !== id || !/^\w{1,16}$/.test(profile?.name || '')) {
+        throw new Error('Mojang 玩家資料不完整。');
+    }
+    const value = profile.properties?.find(item => item.name === 'textures')?.value;
+    let textures;
+    try {
+        textures = JSON.parse(Buffer.from(value, 'base64').toString('utf8')).textures;
+        if (!textures || typeof textures !== 'object' || Array.isArray(textures)) throw new Error();
+    } catch {
+        throw new Error('Mojang 外觀資料格式錯誤。');
+    }
+    const uuid = id.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5');
+    const model = !textures.SKIN ? '預設外觀' :
+        textures.SKIN.metadata?.model === 'slim' ? '纖細型 (Alex)' : '經典型 (Steve)';
+    return { name: profile.name, uuid, model };
+}
+
+function playerLink(label, url) {
+    return new ButtonBuilder().setLabel(label).setStyle(ButtonStyle.Link).setURL(url);
+}
+
 async function fetchHero(player, { http, signal }) {
     signal?.throwIfAborted();
     const timeout = AbortSignal.timeout(4000);
@@ -88,44 +134,40 @@ const command = {
         if (subcommand === '玩家外觀資訊') {
             try {
                 const playerName = interaction.options.getString('玩家名稱').trim();
-                if (!playerName || playerName.length > 36 || /^\.+$|[\\/?#%]/.test(playerName)) {
+                const input = /^[a-f0-9]{8}(-?)[a-f0-9]{4}\1[a-f0-9]{4}\1[a-f0-9]{4}\1[a-f0-9]{12}$/i.test(playerName)
+                    ? playerName.replaceAll('-', '').toLowerCase() : playerName;
+                if (!/^\w{1,16}$|^[a-f0-9]{32}$/i.test(input)) {
                     return validationReply(interaction, '請輸入有效的 Minecraft 玩家名稱。');
                 }
 
-                // 發送執行指令的摘要到 sendLog
                 sendLog(interaction.client, `💾 ${interaction.user.tag} 執行了指令：/麥塊 外觀(${playerName})`, "INFO");
+                const profile = await fetchProfile(input, context);
+                if (!profile) return validationReply(interaction, '找不到這位 Minecraft 玩家。');
+                const { name, uuid, model } = profile;
+                const hero = await fetchHero(name, context);
+                const row = new ActionRowBuilder().addComponents(playerLink('下載外觀', `https://mc-heads.net/download/${name}`));
+                row.addComponents(playerLink('查看 NameMC', `https://namemc.com/profile/${uuid}`));
 
-                const player = encodeURIComponent(playerName);
-                const hero = await fetchHero(player, context);
-                const avatarUrl = `https://mc-heads.net/avatar/${player}/64`;
-                const downloadUrl = `https://mc-heads.net/download/${player}`;
-            
                 const header = new SectionBuilder()
                     .addTextDisplayComponents(
-                        new TextDisplayBuilder().setContent(`### ${EMBED_EMOJI} ┃ 玩家外觀 - ${escapeMarkdown(playerName)}`)
+                        new TextDisplayBuilder().setContent(`### ${EMBED_EMOJI} ┃ 玩家資訊 - ${escapeMarkdown(name)}`),
+                        new TextDisplayBuilder().setContent(`**UUID**：||${uuid}||`),
+                        new TextDisplayBuilder().setContent(`**模型**：${model}`)
                     )
-                    .setThumbnailAccessory(
-                        new ThumbnailBuilder().setURL(avatarUrl).setDescription(`${playerName} 的頭像`)
-                    );
-                const row = new ActionRowBuilder()
-                    .addComponents(
-                        new ButtonBuilder()
-                            .setLabel(`下載 ${playerName} 的外觀`)
-                            .setStyle(ButtonStyle.Link)
-                            .setURL(downloadUrl)
-                    );
-
+                    .setThumbnailAccessory(new ThumbnailBuilder()
+                        .setURL(`https://mc-heads.net/avatar/${name}/64`)
+                        .setDescription(`${name} 的頭像`));
                 const card = new ContainerBuilder()
                     .setAccentColor(EMBED_COLOR)
                     .addSectionComponents(header);
                 if (hero) {
                     card.addMediaGalleryComponents(new MediaGalleryBuilder().addItems(
-                        new MediaGalleryItemBuilder().setURL(`attachment://${HERO_FILE}`).setDescription(`${playerName} 的全身外觀`)
+                        new MediaGalleryItemBuilder().setURL(`attachment://${HERO_FILE}`).setDescription(`${name} 的全身外觀`)
                     ));
                 } else {
                     card.addTextDisplayComponents(new TextDisplayBuilder().setContent('暫時無法載入全身圖，仍可下載外觀。'));
                 }
-                card.addTextDisplayComponents(new TextDisplayBuilder().setContent('-# 使用 MCHeads API'));
+                card.addTextDisplayComponents(new TextDisplayBuilder().setContent('-# 使用 Mojang 與 MCHeads API'));
 
                 await interaction.editReply({
                     flags: MessageFlags.IsComponentsV2,

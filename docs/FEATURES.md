@@ -5,7 +5,7 @@
 | 批次 | 需求 | 開發分支 | 自動測試 | 實機驗收 |
 | --- | --- | --- | --- | --- |
 | A1 | FEAT-002 物流追蹤面板 | `feat/package-tracking-panel` | 物流與回覆定向 27 項通過 | A1-1～A1-10 通過 |
-| A2 | FEAT-003 Minecraft 玩家資訊卡 | `feat/minecraft-player-info` | 未執行 | 未執行 |
+| A2 | FEAT-003 Minecraft 玩家資訊卡 | `feat/minecraft-player-info` | 指令定向 21 項通過 | 通過 |
 | B1 | FEAT-001 管理面板私密預覽 | `feat/admin-preview` | 未執行 | 未執行 |
 | C1 | FEAT-004 音樂頻道頭貼 | `feat/music-channel-avatar` | 未執行 | 未執行 |
 | C2 | FEAT-005 音樂並行點播 | `feat/music-concurrent-requests` | 未執行 | 未執行 |
@@ -30,33 +30,29 @@
   - 無論系統自動辨識物流商或由使用者手動選擇，新增成功後只建立一則新包裹的追蹤面板，不再以臨時訊息顯示該面板。
   - 原面板保留原包裹的資訊，兩個面板的操作各自對應正確的包裹。
 
-## FEAT-003｜Minecraft 玩家資訊卡顯示 UUID、模型與披風
+## FEAT-003｜Minecraft 玩家資訊卡顯示頭像、UUID 與模型
 
-- 狀態：待實作
-- 需求：將 `/麥塊 玩家外觀資訊` 的回覆擴充為玩家資訊卡，整合 Mojang 玩家資料與 MCHeads 外觀圖片。
+- 狀態：已完成，調整版面並恢復右側頭像後通過 Discord 實機驗收。
+- 需求：`/麥塊 玩家外觀資訊` 整合 Mojang 玩家資料與 MCHeads 外觀圖片。
 - 完成條件：
-  - 使用 Discord Components V2。標題、玩家名稱、UUID、模型、披風及來源各用一個獨立的 Text Display，共六個文字模組。範例中的空行僅表示模組分隔。
-  - 標題使用 `###`。UUID 保留連字號，僅將 UUID 值包在 `||` 中，點擊後才顯示。
-  - 依玩家實際資料顯示模型與披風。披風下方以 Media Gallery 顯示 3D 玩家全身圖，圖庫下方以 `-#` 顯示來源。
-  - 卡片下方以同一列按鈕依序提供「下載外觀」、「下載披風」、「查看 NameMC」。未裝備披風時顯示「未裝備」，「下載披風」按鈕的隱藏或停用方式待確認。
+  - 使用 Components V2 Section。左側依序放標題與玩家名稱、UUID、模型三個 Text Display，右側以 Thumbnail 顯示頭像。
+  - UUID 與模型標籤加粗。UUID 保留連字號，僅將數值包在 `||` 中。
+  - 下方以 Media Gallery 顯示 3D 全身圖，再以小字顯示來源。
+  - 無論有無披風，卡片外只保留同一列的「下載外觀」和「查看 NameMC」。
 - 版面示意（資料僅供示範）：
 
 ```text
-### 🧱 ┃ 玩家資訊
+### 🧱 ┃ 玩家資訊 - MiGuo
 
-玩家名稱：MiGuo
+**UUID**：||xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx||
 
-UUID：||xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx||
-
-模型：纖細型（Alex）
-
-披風：未裝備
+**模型**：纖細型 (Alex)
 
 ［3D 玩家全身圖］
 
 -# 使用 Mojang 與 MCHeads API
 
-下載外觀　下載披風　查看 NameMC
+［下載外觀］［查看 NameMC］
 ```
 
 ## FEAT-004｜音樂播放面板右側顯示頻道頭貼
