@@ -6,6 +6,11 @@ const { MAX_MESSAGE_TEXT_LENGTH, addTextDisplaysWithOverflow } = require('../../
 const { createLogTools } = require('../../core/sendLog');
 const { createReplyTools } = require('../../core/Reply');
 
+const { performance } = require('node:perf_hooks');
+const { version } = require('../../package.json');
+
+const STARTED_AT = Math.floor(performance.timeOrigin / 1000);
+
 // 導入設定檔內容
 function createCommand(config) {
 const { sendLog } = createLogTools(config);
@@ -65,11 +70,17 @@ const command = {
             const title = `### ${EMBED_EMOJI} ┃ 關於${escapeMarkdown(botUsername)}`;
             const provider = `**服務提供者**\n<@${PROVIDER}>`;
             const repository = `**儲存庫**\n[前往 GitHub 儲存庫](${REPOSITORY})`;
+            const details = [
+                provider,
+                repository,
+                `**目前版本**\n\`v${version}\``,
+                `**啟動時間**\n<t:${STARTED_AT}:R>`
+            ];
             const lists = [
                 `**共有 ${commandCount} 條指令**\n${commands || '無'}`,
                 `**在 ${guilds.size} 個伺服器服務 ${totalMembers} 位成員**\n${guildList || '無'}`
             ];
-            const reservedLength = title.length + provider.length + repository.length;
+            const reservedLength = title.length + details.join('').length;
             const fitsInline = reservedLength + INTRODUCE.length + lists.join('').length <= MAX_MESSAGE_TEXT_LENGTH;
             const header = new SectionBuilder()
                 .addTextDisplayComponents(new TextDisplayBuilder().setContent(title))
@@ -80,10 +91,7 @@ const command = {
                 .setAccentColor(EMBED_COLOR)
                 .addSectionComponents(header)
                 .addSeparatorComponents(new SeparatorBuilder())
-                .addTextDisplayComponents(
-                    new TextDisplayBuilder().setContent(provider),
-                    new TextDisplayBuilder().setContent(repository)
-                );
+                .addTextDisplayComponents(...details.map(text => new TextDisplayBuilder().setContent(text)));
             const files = fitsInline
                 ? addTextDisplaysWithOverflow(card, lists, reservedLength + INTRODUCE.length, 'bot-information.txt')
                 : addTextDisplaysWithOverflow(card, [INTRODUCE, ...lists], reservedLength, 'bot-information.txt');

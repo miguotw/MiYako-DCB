@@ -107,13 +107,19 @@ function queryContext() {
     };
 }
 
-test('關於顯示指令與成員統計，依選項顯示伺服器 ID', async () => {
+function assertAboutDetails(version, startup) {
+    const startedAt = Math.floor(require('node:perf_hooks').performance.timeOrigin / 1000);
+    assert.equal(version.content, `**目前版本**\n\`v${require('../package.json').version}\``);
+    assert.equal(startup.content, `**啟動時間**\n<t:${startedAt}:R>`);
+}
+
+test('關於顯示版本、啟動時間、指令與成員統計，依選項顯示伺服器 ID', async () => {
     const context = queryContext();
     const about = require('../src/commands/about').createCommand(config);
     for (const showID of [true, false]) {
         const interaction = createInteraction({ '顯示伺服器唯一編號': showID });
         await about.execute(interaction, context);
-        const [header, separator, provider, repository, commands, guildList] = getV2Card(interaction);
+        const [header, separator, provider, repository, version, startup, commands, guildList] = getV2Card(interaction);
         assert.equal(header.accessory.media.url, 'https://example.test/bot.png');
         const [title, introduction] = header.components.map(component => component.content);
         assert.match(title, /^### .*關於MiYako/);
@@ -121,6 +127,7 @@ test('關於顯示指令與成員統計，依選項顯示伺服器 ID', async ()
         assert.equal(separator.type, ComponentType.Separator);
         assert.equal(provider.content, `**服務提供者**\n<@${config.commands.about.provider}>`);
         assert.equal(repository.content, `**儲存庫**\n[前往 GitHub 儲存庫](${config.commands.about.repository})`);
+        assertAboutDetails(version, startup);
         const [count, ...names] = commands.content.split('\n');
         assert.deepEqual(count.match(/\d+/g), ['2']);
         assert.deepEqual(names.join(' ').replaceAll('`', '').split(/\s*\|\s*/), context.router.commandNames);
@@ -138,6 +145,7 @@ test('關於的超長介紹以附件保留全文與伺服器資訊', async () =>
         ...config, commands: { ...config.commands, about: { ...config.commands.about, introduce: intro } }
     }).execute(longAbout, context);
     const longCard = getV2Card(longAbout);
+    assertAboutDetails(longCard[4], longCard[5]);
     const [longFile] = longAbout.replies[0][1].files;
     assert.equal(longCard.at(-1).file.url, `attachment://${longFile.name}`);
     const fullText = longFile.attachment.toString('utf8');
