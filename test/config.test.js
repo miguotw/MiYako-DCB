@@ -487,3 +487,22 @@ test('中文錯誤不會包含設定中的敏感值', () => {
         removeConfigFixture(fixture.directory);
     }
 });
+
+test('R2 設定相容舊版、驗證欄位與時區並去重排序', t => {
+    function read(backup) {
+        const documents = createValidConfigDocuments();
+        if (backup) documents['config.yml'].backup = backup;
+        else delete documents['config.yml'].backup;
+        const fixture = useFixture({ documents });
+        t.after(() => removeConfigFixture(fixture.directory));
+        return loadConfig().startup.backup;
+    }
+    assert.equal(read().enabled, false);
+    const r2 = { accountId: 'a'.repeat(32), bucket: 'test-bucket', accessKeyId: 'access', secretAccessKey: 'secret' };
+    const valid = { enabled: true, times: ['16:00', '04:00', '16:00'], r2 };
+    assert.deepEqual(read(valid).times, ['04:00', '16:00']);
+    for (const invalid of [{ times: [] }, { times: ['24:00'] }, { timezone: 'bad/zone' }, { r2: {} },
+        { r2: { ...r2, prefix: '../bad' } }, { extra: true }, { r2: { ...r2, invalid: true } }]) {
+        assert.throws(() => read({ ...valid, ...invalid }), /backup/);
+    }
+});

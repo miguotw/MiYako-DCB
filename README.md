@@ -248,7 +248,20 @@ Minecraft 玩家外觀資訊透過 Mojang 查詢玩家名稱、UUID 與模型。
 
 ## 資料備份與恢復
 
-一致性備份前必須先 graceful shutdown，避免複製到跨多個 repository 操作的中間狀態。只需要備份 `runtime/data/`；`runtime/cache/`、`runtime/bin/` 與 `runtime/tmp/` 都可重建。
+### Cloudflare R2 線上備份
+
+預設關閉。在 [config.yml 範例](config_example/config.yml) 的頂層 `backup` 填寫 R2 帳戶 ID、S3 存取金鑰和私有 Bucket，設定 `enabled: true`。主機需有 tar、gzip 及足夠的系統暫存空間。使用 R2 標準端點、單次 PUT，不需新增 npm 套件。變更開關後重啟並重新部署指令。
+
+- `times` 接受一個以上加引號的 24 小時制時間，重複值自動去重。省略時為 04:00，預設時區為 Asia/Taipei。每 15 秒檢查一次，程序內同一時段只觸發一次。停機錯過或已有備份進行時不補跑，同分鐘重啟可能再備份一次。
+- 各伺服器管理員可用 `/admin 立即備份` 觸發整個 Bot 的備份，管理指令名稱依 startup.adminCommandName 而定。僅私密回報結果，不提供下載。單次工作上限 5 分鐘，失敗可手動重試。
+- 等待指令、互動、排程與 repository 操作空檔後，複製完整的設定目錄（含外部 MIYAKO_CONFIG_DIR）和 runtime/data，期間暫停這些操作。壓縮與上傳前解除暫停。僅備份已落盤資料，請勿同時手動編輯檔案。來源須為專用目錄，不能含符號連結或特殊檔案。
+- 每份 `.tar.gz` 以 UTC 時間與 UUID 命名，存於 `prefix/` 下。請在 R2 為此路徑（預設 `MiYako-DCB/`）設定 [30 天到期規則](https://developers.cloudflare.com/r2/buckets/object-lifecycles/)。Bot 不建立規則或刪除歷史物件，未設定時不會自動到期。
+- **整包未另行加密，包含 Discord Token、R2 憑證和遊戲簽到主金鑰**。此模式將資料和金鑰放在一起，僅在接受此風險時啟用。限制 Bucket 存取權，保持私有。若程序異常中斷，請檢查主機暫存目錄內的 miyako-backup- 前綴資料夾。
+- 還原時先停機，解壓到隔離目錄。核對 config/ 內的設定、金鑰與版本後放回實際設定目錄，三份 YAML 設為 0600，再按下方流程還原 runtime/data。不要直接覆寫現行憑證。
+
+### 離線備份與還原
+
+手動複製資料前必須先 graceful shutdown，避免複製到跨多個 repository 操作的中間狀態。只需要備份 `runtime/data/`；`runtime/cache/`、`runtime/bin/` 與 `runtime/tmp/` 都可重建。
 
 恢復流程：
 

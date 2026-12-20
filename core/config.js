@@ -63,7 +63,36 @@ const commandName = label => trimmedText(label, 32)
     .refine(value => DISCORD_COMMAND_NAME.test(value), `${label}不符合 Discord Slash Command 名稱規則`)
     .refine(value => value === value.toLocaleLowerCase(), `${label}中的英文必須為小寫`);
 
+const backupSchema = strictObject({
+    enabled: z.boolean().default(false),
+    times: z.array(z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/)).min(1)
+        .transform(times => [...new Set(times)].sort()).default(['04:00']),
+    timezone: trimmedText('backup.timezone', 100).refine(zone => {
+        try { new Intl.DateTimeFormat('en', { timeZone: zone }); return true; }
+        catch { return false; }
+    }, '時區無效').default('Asia/Taipei'),
+    r2: strictObject({
+        accountId: optionalSecret(32).default(''),
+        accessKeyId: optionalSecret(128).default(''),
+        secretAccessKey: optionalSecret(256).default(''),
+        bucket: optionalSecret(63).default(''),
+        prefix: z.string().regex(/^[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)*$/).max(256).default('MiYako-DCB')
+    }).prefault({})
+}).superRefine(({ enabled, r2 }, ctx) => {
+    if (!enabled) return;
+    const patterns = {
+        accountId: /^[a-f0-9]{32}$/i,
+        accessKeyId: /^[a-zA-Z0-9]+$/,
+        secretAccessKey: /^\S+$/,
+        bucket: /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/
+    };
+    for (const [key, pattern] of Object.entries(patterns)) {
+        if (!pattern.test(r2[key])) ctx.addIssue({ code: 'custom', path: ['r2', key], message: '請填寫有效的 R2 設定' });
+    }
+});
+
 const baseConfigSchema = strictObject({
+    backup: backupSchema.prefault({}),
     startup: strictObject({
         token: trimmedText('startup.token', 512),
         clientId: snowflake('startup.clientId'),
@@ -375,7 +404,7 @@ function loadConfig() {
     const modules = parseSection(modulesConfigSchema, modulesRaw, CONFIG_FILES.modules);
 
     cachedConfig = Object.freeze({
-        startup: base.startup,
+        startup: { ...base.startup, backup: base.backup },
         log: base.log,
         embed: base.embed,
         emoji: base.emoji,
@@ -393,6 +422,7 @@ function _resetConfigCacheForTests() {
 module.exports = {
     ConfigError,
     PROJECT_ROOT,
+    resolveConfigDirectory,
     loadConfig,
     _resetConfigCacheForTests
 };

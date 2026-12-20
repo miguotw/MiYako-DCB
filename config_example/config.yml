@@ -52,3 +52,17 @@ emoji:
   success: "✅"
   error: "❌"
   loading: "..."
+
+# R2 整包備份包含此檔和憑證。啟用前設定私有 Bucket 與 30 天生命週期，變更開關後重新部署指令。
+backup:
+  enabled: false
+  times:
+    - "04:00"
+    - "16:00"
+  timezone: "Asia/Taipei"
+  r2:
+    accountId: ""
+    accessKeyId: ""
+    secretAccessKey: ""
+    bucket: ""
+    prefix: "MiYako-DCB"

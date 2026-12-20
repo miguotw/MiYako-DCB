@@ -5,6 +5,7 @@ const { createHttpClient } = require('./http');
 const { createLogger } = require('./logger');
 const { createProcessManager } = require('./processManager');
 const { createInteractionRouter } = require('./router');
+const { createSnapshotGate, trackScheduler } = require('./snapshotGate');
 const { createScheduler } = require('./scheduler');
 const { createStoreRegistry } = require('./storeRegistry');
 const { createFeatureManifests } = require('../src/features');
@@ -51,11 +52,24 @@ function createRuntime({
     const http = httpFactory({ signal: controller.signal });
     // Scheduler 與 process manager 由 runtime 依序顯式停止；不可綁 root signal，
     // 否則 HTTP abort 會讓兩者同時開始關閉而破壞 lifecycle 順序。
-    const scheduler = schedulerFactory({ logger });
+    const gate = config.startup.backup?.enabled ? createSnapshotGate() : null;
+    const baseScheduler = schedulerFactory({ logger });
+    const scheduler = gate ? trackScheduler(baseScheduler, gate) : baseScheduler;
     const processManager = processManagerFactory();
-    const store = storeFactory({ logger });
+    const store = storeFactory({ logger, gate });
     const enabledManifests = manifests || createFeatureManifests(config);
-    const catalog = buildCommandCatalog(enabledManifests, { adminCommandName: config.startup.adminCommandName });
+    // 在 admin 聚合前追蹤各自的 handler，避免備份等待自己結束。
+    const tracked = gate ? enabledManifests.map(feature => {
+        if (!feature || feature.name === 'backup') return feature;
+        const wrap = route => typeof route?.execute === 'function'
+            ? { ...route, execute: gate.track(route.execute) } : route;
+        return {
+            ...feature,
+            commands: (feature.commands || []).map(wrap),
+            interactions: (feature.interactions || []).map(wrap)
+        };
+    }) : enabledManifests;
+    const catalog = buildCommandCatalog(tracked, { adminCommandName: config.startup.adminCommandName });
     const router = createInteractionRouter({ logger, config });
     registerCatalog(router, catalog);
     const client = clientFactory({ intents: catalog.intents });
