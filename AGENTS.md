@@ -215,6 +215,10 @@ check_brief node --require ./test/setupConfig.js --test test/commandLifecycle.te
 
 ### 合併、發布與清理
 
+- 發布前先閱讀並遵循[發布規範](docs/RELEASE.md)。採語意化版本，正式版使用 `vX.Y.Z` 附註標籤，去掉 `v` 後須與 `package.json` 及 `package-lock.json` 的專案版本一致。
+- 每版在 `docs/releases/` 人工整理繁體中文版本說明，不直接引用提交紀錄。正式 Release 附白名單部署包及 SHA256 校驗檔。
+- 建立或推送標籤、發布 Release 均須使用者明確授權。不得移動或覆寫已發布標籤。
+
 - 小型功能與一般修復可用 squash merge。大型重構或分批驗收的任務建議用 merge commit 保留各批次紀錄。
 - `pre-release` 進入候選版本（RC）後，暫停合併新功能，只接受修復與發布所需的修改。其他功能可在各自的任務分支繼續開發。
 - 整合測試與驗收通過後，以 merge commit 將 `pre-release` 合併至 `main`。發布時在 `main` 的發布提交建立版本標籤，例如 `v4.1.0`。

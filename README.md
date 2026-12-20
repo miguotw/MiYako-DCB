@@ -17,6 +17,12 @@ MiYako-DCB 是以 discord.js 建立的繁體中文 Discord Bot。現行版本將
 
 服務提供者可使用獨立的 `/發送全域消息`，預覽並確認後將 Bot 最新消息發到各 Guild 的系統訊息頻道；系統頻道不可用時，只會選擇非 NSFW 且具備檢視、發送及嵌入權限的一般文字頻道。此指令由 Router 依 `about.provider` 集中驗證，不要求服務提供者同時具有 Guild 管理員權限。
 
+## 下載與更新
+
+正式版發布後，請從 GitHub Releases 下載同一版本的 `MiYako-DCB-vX.Y.Z.zip` 與同名 `.zip.sha256`，核對 SHA256 後解壓至空目錄。部署包的根目錄直接包含 `index.js`。首次安裝請依下方說明建立設定，部署包安裝依賴時使用 `npm ci --omit=dev`。
+
+更新前先閱讀[版本說明](docs/releases/v4.1.0.md)，停機並備份 `config/`（或外部設定目錄）及 `runtime/data/`。保留原設定與執行資料，依[更新與回退步驟](docs/RELEASE.md#更新與回退)切換版本。
+
 ## 執行環境與安裝
 
 - Linux/POSIX
