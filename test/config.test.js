@@ -487,3 +487,24 @@ test('中文錯誤不會包含設定中的敏感值', () => {
         removeConfigFixture(fixture.directory);
     }
 });
+
+test('一言排程支援舊設定與局部預設，拒絕未知欄位及無效間隔', () => {
+    for (const [input, expected] of [
+        [undefined, { enabled: true, intervalMinutes: 60 }],
+        [{ enabled: false }, { enabled: false, intervalMinutes: 60 }],
+        [{ intervalMinutes: 1440 }, { enabled: true, intervalMinutes: 1440 }],
+        [{ enabled: 1 }], [{ unknown: true }], [{ intervalMinutes: 0 }],
+        [{ intervalMinutes: 1.5 }], [{ intervalMinutes: 1441 }]
+    ]) {
+        const documents = createValidConfigDocuments();
+        if (input) documents['config.yml'].startup.hitokotoRefresh = input;
+        else delete documents['config.yml'].startup.hitokotoRefresh;
+        const fixture = useFixture({ documents });
+        try {
+            if (expected) assert.deepEqual(loadConfig().startup.hitokotoRefresh, expected);
+            else assert.throws(() => loadConfig(), ConfigError);
+        } finally {
+            removeConfigFixture(fixture.directory);
+        }
+    }
+});

@@ -69,6 +69,10 @@ const baseConfigSchema = strictObject({
         clientId: snowflake('startup.clientId'),
         guildId: snowflake('startup.guildId').optional(),
         adminCommandName: commandName('startup.adminCommandName'),
+        hitokotoRefresh: strictObject({
+            enabled: z.boolean().default(true),
+            intervalMinutes: integerRange('startup.hitokotoRefresh.intervalMinutes', 1, 1440).default(60)
+        }).prefault({}),
         activityType: z.union([
             z.literal(0),
             z.literal(1),
