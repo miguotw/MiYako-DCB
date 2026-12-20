@@ -10,6 +10,7 @@ const { createMusicViews } = require('../../util/musicViews');
 const { createAvatarLoader } = require('../../util/musicAvatar');
 const { createMusicSnapshotWriter } = require('../../util/musicSnapshotWriter');
 const { createReplyTools } = require('../../core/Reply');
+const { randomUUID } = require('node:crypto');
 const { createLogTools } = require('../../core/sendLog');
 const {
     extractTracks, prepareLiveTrack, downloadTrack, deleteTrackFile, cleanupOrphanedCache
@@ -224,6 +225,9 @@ async function replyError(interaction, error) {
             ? { method: 'followUp', ephemeral: true }
             : { method: 'reply', ephemeral: true };
     if (isMusicValidationError(error)) {
+        if (error.accessDiagnostic) {
+            sendLog(null, `❌ 執行音樂功能失敗（事件 ID：${randomUUID()}）。`, 'ERROR', error.accessDiagnostic);
+        }
         return validationReply(interaction, error.message, options);
     }
     return errorReply(interaction, error, { ...options, context: '執行音樂功能' });

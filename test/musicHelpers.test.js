@@ -240,6 +240,20 @@ test('Bilibili HTTP 412 分類為存取遭拒並提供替代建議', () => {
     assert.equal(normalizeMediaError(new Error('HTTP Error 412: Precondition Failed'), 'youtube').code, undefined);
 });
 
+test('存取診斷保留階段、狀態與堆疊，排除原始敏感內容', () => {
+    const error = Object.assign(new Error('secret-query'), {
+        stderr: 'HTTP Error 403: Sign in to confirm you are not a bot https://example.com/?token=secret',
+        exitCode: 1
+    });
+    const failure = normalizeMediaError(error, 'youtube', '單曲解析');
+    assert.equal(failure.code, 'MUSIC_VALIDATION');
+    assert.match(failure.message, /無法公開存取/);
+    assert.match(failure.accessDiagnostic.stack, /YouTube.*單曲解析.*機器人驗證.*HTTP 403.*exitCode=1\n {4}at /);
+    assert.doesNotMatch(failure.accessDiagnostic.stack, /secret|example.com/);
+    assert.equal(normalizeMediaError(failure, 'youtube'), failure);
+    assert.equal(normalizeMediaError(new Error('upcoming'), 'youtube').accessDiagnostic, undefined);
+});
+
 test('Bilibili 抽取流程將 HTTP 412 傳遞為可預期的使用者提示', async t => {
     const binaryPath = installFakeYtDlp(t, async () => {
         const error = new Error('ERROR: [BiliBili] BV1xx411c7mD: Unable to download webpage: HTTP Error 412: Precondition Failed');
@@ -251,7 +265,12 @@ test('Bilibili 抽取流程將 HTTP 412 傳遞為可預期的使用者提示', a
         extractTracks('https://www.bilibili.com/video/BV1xx411c7mD', 'user', {
             binaryPath, updateHours: 24, allowPlaylists: true
         }),
-        { code: 'MUSIC_VALIDATION', message: /Bilibili.*拒絕/ }
+        error => {
+            assert.equal(error.code, 'MUSIC_VALIDATION');
+            assert.match(error.message, /Bilibili.*拒絕/);
+            assert.match(error.accessDiagnostic.message, /Bilibili.*分集解析.*HTTP 412/);
+            return true;
+        }
     );
 });
 

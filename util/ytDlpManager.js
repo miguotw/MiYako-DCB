@@ -189,19 +189,44 @@ function isExtractorFailure(error) {
     return DOWNLOAD_FORBIDDEN.test(message) || /extract|signature|nsig|cipher|youtube said|requested format/.test(message);
 }
 
-/** 可預期的存取限制屬於輸入結果，不應建立系統事件或 ERROR 日誌。 */
-function normalizeMediaError(error, source) {
+/** 平台拒絕存取時保留使用者提示，另附後台診斷。 */
+function normalizeMediaError(error, source, stage = '媒體處理') {
     if (error?.code === 'MUSIC_VALIDATION') return error;
     const message = `${error?.message || ''}\n${error?.stderr || ''}`.toLowerCase();
     const isBilibili = source === 'bilibili' || /\bbilibili\b/.test(message);
+    // stderr 和原始錯誤首行可能含簽名網址、搜尋詞或憑證，只保留已知原因及程式位置。
+    function accessFailure(publicMessage, reason, status) {
+        const provider = isBilibili ? 'Bilibili' : source === 'youtube' ? 'YouTube' : '未知來源';
+        const details = [provider, stage, reason];
+        if (status) details.push('HTTP ' + status);
+        if (Number.isInteger(error?.exitCode)) details.push('exitCode=' + error.exitCode);
+        const diagnostic = new Error(details.join(' | '));
+        diagnostic.name = 'YtDlpAccessError';
+        const frames = String(error?.stack || '').split('\n').filter(line =>
+            /^ {4}at [\w.<> ]*\(?[\w/:.-]+:\d+:\d+\)?$/.test(line)
+        ).slice(0, 6);
+        if (frames.length) diagnostic.stack = [diagnostic.toString(), ...frames].join('\n');
+        const validation = musicValidationError(publicMessage);
+        validation.accessDiagnostic = diagnostic;
+        return validation;
+    }
     if (isBilibili && /http(?:\s+error)?\s*412\b|precondition failed/.test(message)) {
-        return musicValidationError('伺服器連線遭到 Bilibili 拒絕，請稍後再試或改用其他來源。');
+        return accessFailure('伺服器連線遭到 Bilibili 拒絕，請稍後再試或改用其他來源。', '連線遭拒（Precondition Failed）', 412);
     }
     if (/upcoming|premieres? in|will begin|scheduled/.test(message)) {
         return musicValidationError('此直播尚未開始。');
     }
     if (/private|members.only|premium members|supporter.only|registered users|login required|log in|sign in|geo.?restrict|not available in your country|video unavailable|has been removed|does not exist/.test(message)) {
-        return musicValidationError('此媒體無法公開存取，可能已失效、受地區限制或需要登入。');
+        const reason = [
+            [/confirm.*(?:not a bot|not a robot)|captcha/, '要求機器人驗證'],
+            [/geo.?restrict|not available in your country/, '地區限制'],
+            [/members.only|premium members|supporter.only/, '會員限定'],
+            [/private/, '私人媒體'],
+            [/registered users|login required|log in|sign in/, '要求登入'],
+            [/has been removed|does not exist/, '已移除或不存在']
+        ].find(([pattern]) => pattern.test(message))?.[1] ?? '影片無法使用（Video unavailable）';
+        const status = message.match(/http(?: error)?[: ]+(\d{3})\b/)?.[1];
+        return accessFailure('此媒體無法公開存取，可能已失效、受地區限制或需要登入。', reason, status);
     }
     return error;
 }
@@ -289,7 +314,7 @@ async function extractResolvedTrack(query, requestedBy, options = {}, trackOptio
             await ensureYtDlp(options, true);
             return extractResolvedTrack(query, requestedBy, options, trackOptions, true);
         }
-        throw normalizeMediaError(error, trackOptions.provider);
+        throw normalizeMediaError(error, trackOptions.provider, '單曲解析');
     }
 }
 
@@ -344,7 +369,7 @@ async function extractYouTubePlaylist(input, requestedBy, options = {}, retried 
             await ensureYtDlp(options, true);
             return extractYouTubePlaylist(input, requestedBy, options, true);
         }
-        throw normalizeMediaError(error, 'youtube');
+        throw normalizeMediaError(error, 'youtube', '清單解析');
     }
 }
 
@@ -403,7 +428,7 @@ async function extractBilibiliTracks(input, requestedBy, options = {}, retried =
             await ensureYtDlp(options, true);
             return extractBilibiliTracks(input, requestedBy, options, true);
         }
-        throw normalizeMediaError(error, 'bilibili');
+        throw normalizeMediaError(error, 'bilibili', '分集解析');
     }
 }
 
@@ -649,7 +674,7 @@ async function downloadTrack(track, options = {}, onProgress = null, retried = f
         if (retried && /requested format is not available/i.test(diagnostic)) {
             throw musicValidationError('找不到可下載的影音格式，請稍後再試或改用其他公開來源。');
         }
-        throw normalizeMediaError(error, track.provider);
+        throw normalizeMediaError(error, track.provider, '音訊下載');
     } finally {
         activeDownloads.delete(downloadID);
     }
