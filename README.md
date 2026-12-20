@@ -58,6 +58,8 @@ chmod 600 config/config.yml config/configCommands.yml config/configModules.yml
 
 `config.yml` 的 `embed.showStatusAccentColor` 預設為 `false`。設為 `true` 並重啟 Bot 後，共用成功卡片使用 `embed.color.success`，驗證失敗與系統錯誤卡片使用 `embed.color.error`。
 
+Bot 啟動時會取得一次隨機一言作為 Discord 活動狀態。預設每 60 分鐘更新，重複內容會略過，取得失敗時保留原活動並於下次排程重試。在 `config.yml` 的 `startup.hitokotoRefresh` 下可設定 `intervalMinutes`（1 至 1440 的整數），或將 `enabled` 設為 `false` 只在啟動時更新。舊設定可省略整段，修改後重啟即可。
+
 `startup.guildId` 是選填的測試伺服器 ID，只有 `deploy:guild` 與 `undeploy:guild` 會使用；只操作全域指令的正式環境可以省略。若有填寫，必須是有效的 Discord Snowflake。
 
 重要容量設定：

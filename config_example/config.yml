@@ -18,6 +18,11 @@ startup:
   # 機器人的活動狀態，可參考：0 正在玩、1 正在直播、2 正在聽、3 正在看、5競爭
   activityType: 0
 
+  # 關閉定時更新後仍會在啟動時取得一次一言。間隔為 1 至 1440 分鐘。
+  hitokotoRefresh:
+    enabled: true
+    intervalMinutes: 60
+
   # 機器人的線上狀態，可參考：online (線上)、idle (閒置/離開)、dnd (請勿打擾)、invisible (隱身)
   statusType: "online"
 
