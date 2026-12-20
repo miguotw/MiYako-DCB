@@ -1,6 +1,6 @@
 {
   "name": "miyako-bot",
-  "version": "4.0.0-rc.2",
+  "version": "4.1.0",
   "main": "index.js",
   "scripts": {
     "start": "node index.js",
