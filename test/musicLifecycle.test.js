@@ -613,7 +613,7 @@ test('Bilibili 音樂下載使用 fake process，下載後離開原語音會拒�
     assert.equal(fs.existsSync(binaryPath), true);
     setProcessManager({
         async run(_command, args, options) {
-            if (args.includes('--dump-single-json')) {
+            if (args.includes('--simulate')) {
                 return { code: 0, stderr: '', stdout: JSON.stringify({
                     id: 'test-track', title: 'Test Track', webpage_url: bilibiliUrl,
                     uploader: 'Artist', upload_date: '20250101', duration: 120
@@ -696,7 +696,7 @@ test('YouTube 直播略過 cache，暫停會終止管線且繼續時重新接回
     let liveOnline = true;
     setProcessManager({
         async run(_command, args) {
-            if (args.includes('--dump-single-json')) {
+            if (args.includes('--simulate')) {
                 if (!liveOnline) return { code: 0, stderr: '', stdout: JSON.stringify({
                     id: 'ended-live', title: 'Ended Live', webpage_url: 'https://www.youtube.com/live/live-id',
                     uploader: 'Test Channel', live_status: 'post_live'

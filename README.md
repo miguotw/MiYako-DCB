@@ -193,6 +193,7 @@ SIGINT 與 SIGTERM 共用一個冪等 shutdown promise，依序停止 Router、�
 - cache 位於 `runtime/cache/music/`，只刪除未被快照或下載流程引用的檔案。
 - queue 與 panel snapshot 位於 `runtime/data/music/`；shutdown 先凍結並立即 flush，再關閉播放器並保留 queue/cache。直播快照只保存公開頁面 URL，重啟後若仍在線便接回 live edge，不保存 CDN URL、token 或 headers。
 - yt-dlp 位於 `runtime/bin/yt-dlp`，由 process manager 套用 timeout、取消、bounded output 與完整程序樹終止。
+- 單曲解析只輸出播放器使用的欄位。清單會在 yt-dlp 展開時限制項目數，禁用多 P 時仍檢查第二項。下載媒體收到 HTTP 403 時，會嘗試更新 yt-dlp 並檢查可用格式後重試一次。若來源持續拒絕下載，點播者會收到稍後再試或改用其他公開來源的提示。
 
 ### 物流、Twitch 與臨時語音
 

@@ -25,6 +25,13 @@ const protectedCachePaths = new Set();
 const activeDownloads = new Set();
 const DEFAULT_MAX_YTDLP_PROCESSES = 3;
 const MAX_BILIBILI_REDIRECTS = 3;
+// 只輸出 normalizeTrack 需要的欄位，避免字幕、格式及分段清單占滿 stdout。
+const TRACK_JSON = '%(.{id,title,webpage_url,original_url,url,channel,uploader,channel_id,upload_date,thumbnail,duration,is_live,live_status})j';
+const DOWNLOAD_FORBIDDEN = /unable to download video data: http error 403\b/i;
+
+function playlistLimit(options) {
+    return Math.min(Math.max(Number(options.maxPlaylistTracks) || 25, 1), 100);
+}
 
 const BINARY_PATH = path.join(PROJECT_ROOT, 'runtime', 'bin', 'yt-dlp');
 const CACHE_DIRECTORY = path.join(PROJECT_ROOT, 'runtime', 'cache', 'music');
@@ -179,7 +186,7 @@ async function ensureYtDlp(options = {}, force = false) {
 function isExtractorFailure(error) {
     const message = `${error?.message || ''}\n${error?.stderr || ''}`.toLowerCase();
     if (/private video|video unavailable|members-only|sign in to confirm|unsupported url|timed out|network/.test(message)) return false;
-    return /extract|signature|nsig|cipher|youtube said|requested format|unable to download video data: http error 403/.test(message);
+    return DOWNLOAD_FORBIDDEN.test(message) || /extract|signature|nsig|cipher|youtube said|requested format/.test(message);
 }
 
 /** 可預期的存取限制屬於輸入結果，不應建立系統事件或 ERROR 日誌。 */
@@ -261,13 +268,16 @@ async function resolveMusicQuery(input, options = {}) {
 async function extractResolvedTrack(query, requestedBy, options = {}, trackOptions = {}, retried = false) {
     const binaryPath = await ensureYtDlp(options);
     try {
-        const result = await runYtDlp(binaryPath, createYtDlpArgs(['--dump-single-json', '--no-playlist', '--no-warnings', '--socket-timeout', '15', query]), {
+        const result = await runYtDlp(binaryPath, createYtDlpArgs([
+            '--simulate', '--print', TRACK_JSON, '--no-playlist', '--playlist-items', '1',
+            '--no-warnings', '--socket-timeout', '15', query
+        ]), {
             timeout: 45000,
             signal: options.signal,
             processManager: options.processManager, maxConcurrentYtDlpProcesses: options.maxConcurrentYtDlpProcesses
         });
-        const data = JSON.parse(result.stdout);
-        const item = data.entries?.[0] || data;
+        if (!result.stdout.trim()) throw musicValidationError('找不到可播放的曲目。');
+        const item = JSON.parse(result.stdout);
         return validateTrack(
             normalizeTrack(item, requestedBy, trackOptions.provider),
             options.maxDurationSeconds,
@@ -307,9 +317,11 @@ function getYouTubePlaylistEntryURL(entry) {
 
 async function extractYouTubePlaylist(input, requestedBy, options = {}, retried = false) {
     const binaryPath = await ensureYtDlp(options);
+    const limit = playlistLimit(options);
     try {
         const result = await runYtDlp(binaryPath, createYtDlpArgs([
-            '--dump-single-json', '--flat-playlist', '--yes-playlist', '--no-warnings', '--socket-timeout', '15', validateYouTubeUrl(input)
+            '--dump-single-json', '--flat-playlist', '--yes-playlist', '--playlist-items', `1:${limit}`,
+            '--no-warnings', '--socket-timeout', '15', validateYouTubeUrl(input)
         ]), {
             timeout: 60000,
             signal: options.signal,
@@ -318,7 +330,6 @@ async function extractYouTubePlaylist(input, requestedBy, options = {}, retried 
         const data = JSON.parse(result.stdout);
         const entries = Array.isArray(data.entries) ? data.entries : [];
         if (!entries.length) throw musicValidationError('播放清單中沒有可加入的曲目。');
-        const limit = Math.min(Math.max(Number(options.maxPlaylistTracks) || 25, 1), 100);
         const tracks = [];
         for (const entry of entries.slice(0, limit)) {
             const url = getYouTubePlaylistEntryURL(entry);
@@ -353,9 +364,13 @@ function getBilibiliEntryURL(entry, input) {
 
 async function extractBilibiliTracks(input, requestedBy, options = {}, retried = false) {
     const binaryPath = await ensureYtDlp(options);
+    const limit = playlistLimit(options);
+    // 禁止多 P 時仍須讀取第二項，否則會將多 P 誤判為單片。
+    const probeLimit = options.allowPlaylists ? limit : 2;
     try {
         const result = await runYtDlp(binaryPath, createYtDlpArgs([
-            '--dump-single-json', '--flat-playlist', '--yes-playlist', '--no-warnings', '--socket-timeout', '15', input
+            '--dump-single-json', '--flat-playlist', '--yes-playlist', '--playlist-items', `1:${probeLimit}`,
+            '--no-warnings', '--socket-timeout', '15', input
         ]), {
             timeout: 60000,
             signal: options.signal,
@@ -375,7 +390,6 @@ async function extractBilibiliTracks(input, requestedBy, options = {}, retried =
             throw musicValidationError('目前設定不允許點播 Bilibili 多 P 影片。');
         }
 
-        const limit = Math.min(Math.max(Number(options.maxPlaylistTracks) || 25, 1), 100);
         const tracks = [];
         for (const entry of data.entries.slice(0, limit)) {
             const url = getBilibiliEntryURL(entry, input);
@@ -595,6 +609,7 @@ async function downloadTrack(track, options = {}, onProgress = null, retried = f
     try {
         const result = await runYtDlp(binaryPath, createYtDlpArgs([
             '--no-playlist', '--no-warnings', '--newline', '--progress', '--socket-timeout', '15',
+            ...(retried ? ['--check-formats'] : []),
             '--max-filesize', String(maximumFileBytes),
             '--ffmpeg-location', ffmpegPath, '-f', 'bestaudio/best',
             '--print', 'after_move:filepath', '-o', outputTemplate, track.url
@@ -622,9 +637,17 @@ async function downloadTrack(track, options = {}, onProgress = null, retried = f
             protectedCachePaths.delete(failedPath);
             fs.rmSync(failedPath, { force: true });
         }
+        options.signal?.throwIfAborted();
         if (!retried && isExtractorFailure(error)) {
             await ensureYtDlp(options, true);
             return downloadTrack(track, options, onProgress, true);
+        }
+        const diagnostic = `${error.message}\n${error.stderr || ''}`;
+        if (DOWNLOAD_FORBIDDEN.test(diagnostic)) {
+            throw musicValidationError('影音來源拒絕下載（HTTP 403），請稍後再試或改用其他公開來源。');
+        }
+        if (retried && /requested format is not available/i.test(diagnostic)) {
+            throw musicValidationError('找不到可下載的影音格式，請稍後再試或改用其他公開來源。');
         }
         throw normalizeMediaError(error, track.provider);
     } finally {

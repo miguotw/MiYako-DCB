@@ -8,7 +8,7 @@ const {
     ffmpegPath, checkFfmpeg, createYtDlpArgs, shouldCheckUpdate, isExtractorFailure,
     normalizeMediaError, resolveBilibiliShortUrl, resolveBinaryPath, CACHE_DIRECTORY,
     extractTracks, prepareLiveTrack, startLivePipeline, runYtDlp, setProcessManager,
-    getYtDlpConcurrencyStateForTests
+    getYtDlpConcurrencyStateForTests, downloadTrack, deleteTrackFile
 } = require('../util/ytDlpManager');
 const { PassThrough } = require('node:stream');
 const fs = require('fs');
@@ -395,6 +395,77 @@ test('直播管線不設全域路數上限，並串接 yt-dlp、FFmpeg', async t
     await Promise.allSettled(pipelines.map(pipeline => pipeline.completion));
 });
 
+test('YouTube 單片與搜尋只輸出曲目欄位，清單先限制展開再逐首解析', async t => {
+    const calls = [];
+    const binaryPath = installFakeYtDlp(t, async (_command, args) => {
+        calls.push(args);
+        if (args.includes('--flat-playlist')) {
+            return { stdout: JSON.stringify({ entries: [{ id: 'ySV9CaDPTak' }, { id: 'u5Qzca0_6ks' }] }) };
+        }
+        const query = args.at(-1);
+        if (query === 'ytsearch1:empty') return { stdout: '' };
+        if (query === 'ytsearch1:broken') return { stdout: 'invalid' };
+        const url = query.startsWith('ytsearch1:') ? 'https://youtu.be/ySV9CaDPTak' : query;
+        return { stdout: JSON.stringify({ title: '測試', duration: 100, webpage_url: url }) + '\n' };
+    });
+    const options = { binaryPath, allowPlaylists: true, maxPlaylistTracks: 1 };
+    for (const input of ['https://youtu.be/ySV9CaDPTak?si=test', 'https://youtu.be/u5Qzca0_6ks', '歌曲']) {
+        const [track] = await extractTracks(input, 'user', options);
+        assert.equal(track.title, '測試');
+        const args = calls.at(-1);
+        assert.ok(args.includes('--simulate') && args.includes('--print'));
+        assert.ok(!args.includes('--dump-single-json'));
+        const template = args[args.indexOf('--print') + 1];
+        assert.match(template, /channel_id.*duration.*is_live.*live_status/);
+        assert.doesNotMatch(template, /formats|subtitles|fragments/);
+    }
+    const tracks = await extractTracks('https://www.youtube.com/playlist?list=abc', 'user', options);
+    assert.equal(tracks.length, 1);
+    const flat = calls.find(args => args.includes('--flat-playlist'));
+    assert.equal(flat[flat.indexOf('--playlist-items') + 1], '1:1');
+    await assert.rejects(extractTracks('empty', 'user', options), { code: 'MUSIC_VALIDATION' });
+    await assert.rejects(extractTracks('broken', 'user', options), SyntaxError);
+});
+
+test('下載 403 後只重試一次並檢查格式，清理殘檔且保留未知錯誤', async t => {
+    const forbidden = new Error('ERROR: unable to download video data: HTTP Error 403: Forbidden');
+    const track = { url: 'https://youtu.be/u5Qzca0_6ks', provider: 'youtube' };
+    const calls = [];
+    let failure;
+    let partial;
+    const binaryPath = installFakeYtDlp(t, async (_command, args) => {
+        if (args.includes('-U')) {
+            calls.push('update');
+            return { stdout: '' };
+        }
+        calls.push(args.includes('--check-formats') ? 'check' : 'download');
+        const file = args[args.indexOf('-o') + 1].replace('%(ext)s', 'webm');
+        if (calls.length === 1) {
+            partial = file + '.part';
+            fs.writeFileSync(partial, 'incomplete');
+            throw forbidden;
+        }
+        assert.equal(fs.existsSync(partial), false);
+        if (failure) throw failure;
+        fs.writeFileSync(file, 'audio');
+        return { stdout: file };
+    });
+    const options = { binaryPath, maxCacheSizeBytes: Number.MAX_SAFE_INTEGER };
+    const result = await downloadTrack(track, options);
+    deleteTrackFile(result);
+    assert.deepEqual(calls, ['download', 'update', 'check']);
+    for (const [error, expected] of [
+        [forbidden, { code: 'MUSIC_VALIDATION', message: /403/ }],
+        [new Error('Requested format is not available'), { code: 'MUSIC_VALIDATION', message: /格式/ }],
+        [new Error('unexpected failure'), /unexpected failure/]
+    ]) {
+        calls.length = 0;
+        failure = error;
+        await assert.rejects(downloadTrack(track, options), expected);
+        assert.deepEqual(calls, ['download', 'update', 'check']);
+    }
+});
+
 test('Bilibili 單片、多 P、指定分 P 與展開上限皆使用受控 yt-dlp 流程', async t => {
     const multiUrl = 'https://www.bilibili.com/video/BV1xx411c7mD';
     const singleUrl = 'https://www.bilibili.com/video/BV1ab411c7mD';
@@ -444,9 +515,10 @@ test('Bilibili 單片、多 P、指定分 P 與展開上限皆使用受控 yt-dl
     assert.equal(calls.slice(callsBeforeExplicitPart).some(args => args.includes('--flat-playlist')), false);
 
     await assert.rejects(
-        extractTracks(multiUrl, 'user', { ...options, allowPlaylists: false }),
+        extractTracks(multiUrl, 'user', { ...options, allowPlaylists: false, maxPlaylistTracks: 1 }),
         /不允許點播 Bilibili 多 P/
     );
+    assert.equal(calls.at(-1)[calls.at(-1).indexOf('--playlist-items') + 1], '1:2');
     await assert.rejects(extractTracks(interactiveUrl, 'user', options), /不是受支援的多 P/);
 });
 
