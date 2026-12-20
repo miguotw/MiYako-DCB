@@ -216,9 +216,9 @@ C1–C6 以 `61dce96` 為基準，逐批合入 `refactor/module-architecture`。
 
 ### E4　既有追蹤文件與範圍
 
-- [BUGS.md](BUGS.md) 的 BUG-001 是 Minecraft Hero 圖問題，根因待確認，與 A2 及 D2 分開驗收。
-- [FEATURES.md](FEATURES.md) 的 FEAT-001 私密預覽、FEAT-002 新物流面板可見性屬功能變更。後續可沿用重構成果，不能在搬移函式時改變發布或隱私語意。
-- [Discord Components V2](DISCORD-COMPONENTS-V2.md) 保留遷移與客戶端驗收紀錄。移除舊格式前先盤點仍需編輯的歷史訊息及回退方式。
+- [BUGS.md](../../BUGS.md) 的 BUG-001 是 Minecraft Hero 圖問題，根因待確認，與 A2 及 D2 分開驗收。
+- [FEATURES.md](../../FEATURES.md) 的 FEAT-001 私密預覽、FEAT-002 新物流面板可見性屬功能變更。後續可沿用重構成果，不能在搬移函式時改變發布或隱私語意。
+- [Discord Components V2](../../DISCORD-COMPONENTS-V2.md) 保留遷移與客戶端驗收紀錄。移除舊格式前先盤點仍需編輯的歷史訊息及回退方式。
 - [測試簡化](TEST-SIMPLIFICATION.md) 作為測試粒度參考。保留資料、權限、生命週期及必要呈現斷言，避免以整段文案快照取代行為測試。
 
 ### E 批次驗證紀錄
@@ -234,7 +234,7 @@ C1–C6 以 `61dce96` 為基準，逐批合入 `refactor/module-architecture`。
 
 **交付風險**
 
-- [BUG-002](BUGS.md#bug-002) 記錄兩種日誌缺欄位錯誤。使用假事件重現，正式環境觸發頻率未知。另案處理，不改 A5 的日誌內容政策。
+- [BUG-002](../../BUGS.md#bug-002) 記錄兩種日誌缺欄位錯誤。使用假事件重現，正式環境觸發頻率未知。另案處理，不改 A5 的日誌內容政策。
 - npm 10.9.0 的 `npm ls --depth=0` 通過。預設 `npm audit` 回報 10 項（1 critical、7 high、2 moderate），critical 為 ESLint 相依的 `cross-spawn`。只指定 `--omit=dev` 時回報 16 項，包含 lockfile 中的 `tar`，本機 `npm ls tar --all` 未列出它。保留現行 peer 排除策略的 `npm audit --omit=peer --omit=dev` 回報 8 項（6 high、2 moderate）。以上範圍重疊，不相加。發布前另案確認影響與更新方案，未執行自動修復。
 
 ### E 統一實機驗收紀錄
@@ -257,6 +257,6 @@ A～E 本輪範圍已完成，涵蓋可靠性修復、背景工作生命週期�
 | A5 | 暫緩，維持既有訊息日誌內容政策 |
 | B4 | 持續觀察物流、遊戲簽到及 Twitch 通知是否漏送或重複 |
 | D4 | 持續觀察 Twitch 多頻道長時間更新、停止追蹤與離線後的最終狀態、提及及逾時 |
-| BUG-001、BUG-002 | Minecraft Hero 圖與事件日誌缺欄位問題依 [BUGS.md](BUGS.md) 獨立追蹤 |
+| BUG-001、BUG-002 | Minecraft Hero 圖與事件日誌缺欄位問題依 [BUGS.md](../../BUGS.md) 獨立追蹤 |
 | npm 依賴 | 稽核風險未解除，發布前另案評估及處理 |
-| FEAT-001、FEAT-002 | 保留於 [FEATURES.md](FEATURES.md)，另案開發 |
+| FEAT-001、FEAT-002 | 保留於 [FEATURES.md](../../FEATURES.md)，另案開發 |
