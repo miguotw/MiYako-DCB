@@ -21,7 +21,7 @@ MiYako-DCB 是以 discord.js 建立的繁體中文 Discord Bot。現行版本將
 
 正式版發布後，請從 GitHub Releases 下載同一版本的 `MiYako-DCB-vX.Y.Z.zip` 與同名 `.zip.sha256`，核對 SHA256 後解壓至空目錄。部署包的根目錄直接包含 `index.js`。首次安裝請依下方說明建立設定，部署包安裝依賴時使用 `npm ci --omit=dev`。
 
-更新前先閱讀[版本說明](docs/releases/v4.1.0.md)，停機並備份 `config/`（或外部設定目錄）及 `runtime/data/`。保留原設定與執行資料，依[更新與回退步驟](docs/RELEASE.md#更新與回退)切換版本。
+更新前先閱讀目標版本的說明（例如 [v4.1.0](docs/releases/v4.1.0.md)），停機並備份 `config/`（或外部設定目錄）及 `runtime/data/`。保留原設定與執行資料，依[更新與回退步驟](docs/RELEASE.md#更新與回退)切換版本。
 
 ## 執行環境與安裝
 
@@ -273,6 +273,8 @@ npm run check            # 依序執行 lint 與完整 coverage gate
 Coverage 明確包含 `index.js`、`core/`、`src/`、`util/`、`scripts/` 的全部 production JavaScript：整體 line ≥80%、function ≥80%、branch ≥70%；`core/router.js`、`core/Reply.js`、`core/jsonRepository.js`、`core/config.js` 各自 line ≥90%。smoke test 攔截 Discord login、REST PUT 與外部 HTTP，import-time side effect 會使測試失敗。
 
 `.github/workflows/ci.yml` 在 `ubuntu-latest` 使用 `.nvmrc`、唯讀 repository 權限與 npm cache，依序執行 `npm ci` 和 `npm run check`。CI 不提供 secrets 或 `config/`，測試不得登入 Discord、發布指令或呼叫真實第三方 API。
+
+推送新的正式版標籤會另行觸發 `.github/workflows/release.yml`，驗證通過後建立附有部署包及 SHA256 的 GitHub Release 草稿。維護者核對後手動公開，正式伺服器需另行更新。詳見[發布規範](docs/RELEASE.md)。
 
 ### 開發 checklist
 

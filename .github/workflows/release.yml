@@ -1,0 +1,88 @@
+name: Release draft
+
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: github.event.created && !github.event.deleted && !github.event.forced
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    outputs:
+      tag_object: ${{ steps.verify.outputs.tag_object }}
+      artifact: release-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .nvmrc
+      - id: verify
+        name: Verify annotated tag and assemble deployment package
+        run: |
+          set -euo pipefail
+          test "$(git cat-file -t "$GITHUB_REF")" = tag
+          test "$(git rev-parse "$GITHUB_REF^{commit}")" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse refs/remotes/origin/main)" = "$GITHUB_SHA"
+          echo "tag_object=$(git rev-parse "$GITHUB_REF")" >> "$GITHUB_OUTPUT"
+          node scripts/packageRelease.js "$GITHUB_REF_NAME" "$RUNNER_TEMP/release"
+      - run: npm ci
+      - run: npm run check
+      - run: npm run test:smoke
+      - name: Install and load packaged application
+        run: |
+          cd "$RUNNER_TEMP/release/unpacked"
+          npm ci --omit=dev
+          node -e 'require("./index.js"); require("node:fs").accessSync(require("ffmpeg-static"), 1)'
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-${{ github.run_attempt }}
+          retention-days: 1
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/release/*.zip
+            ${{ runner.temp }}/release/*.zip.sha256
+            ${{ runner.temp }}/release/title.txt
+            ${{ runner.temp }}/release/notes.md
+
+  draft:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.verify.outputs.artifact }}
+      - name: Create draft only
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG_OBJECT: ${{ needs.verify.outputs.tag_object }}
+        run: |
+          set -euo pipefail
+          zip="MiYako-DCB-$GITHUB_REF_NAME.zip"
+          test "$(sha256sum "$zip")" = "$(cat "$zip.sha256")"
+          test -s notes.md
+          test "$(cat title.txt)" = "MiYako-DCB $GITHUB_REF_NAME"
+          releases=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[].tag_name')
+          if grep -Fxq "$GITHUB_REF_NAME" <<< "$releases"; then
+            echo "::error::A release or draft already exists for this tag"
+            exit 1
+          fi
+          test "$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
+          test "$(gh api "repos/$GH_REPO/git/ref/tags/$GITHUB_REF_NAME" --jq .object.sha)" = "$TAG_OBJECT"
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --target "$GITHUB_SHA" \
+            --title "$(cat title.txt)" --notes-file notes.md "$zip" "$zip.sha256"

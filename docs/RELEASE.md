@@ -1,6 +1,6 @@
 # MiYako-DCB 發布規範
 
-目前採人工發布。GitHub Actions 僅執行 CI，推送標籤不會自動打包或建立 Release。分支與驗證規則見 [AGENTS.md](../AGENTS.md)。
+維護者決定版本、撰寫說明並推送正式版標籤。GitHub Actions 驗證後建立 **Release 草稿**，由維護者最後確認並公開。流程不連線至正式伺服器、不登入 Discord，也不發布 Slash Commands。分支與驗證規則見 [AGENTS.md](../AGENTS.md)。
 
 ## 版本與標籤
 
@@ -17,7 +17,7 @@
 
 ## 版本說明
 
-每版建立 `docs/releases/<標籤>.md`，並更新[文件索引](README.md)。首行一級標題用作 Release 標題，其餘內容用作正文。以 [v4.1.0](releases/v4.1.0.md) 為範例。
+每版建立 `docs/releases/<標籤>.md`，並更新[文件索引](README.md)。首行須為 `# MiYako-DCB vX.Y.Z`，取下標題後的正文不得為空。草稿採用首行標題及其餘正文。以 [v4.1.0](releases/v4.1.0.md) 為範例。
 
 1. 對照上一正式版與待發布版本，確認已交付的功能。首版註明比較基準。
 2. 用繁體中文概述本版重點，再依需要列出新增功能、介面改善、效能與穩定性、問題修復。說明誰會受到影響、操作有何變化。
@@ -39,17 +39,30 @@
 
 白名單以外一律排除，尤其是 `config/`、`runtime/`、舊版使用者資產、`node_modules/`、測試、文件與開發工具。新增執行期資源時同步修訂清單。保留 `.npmrc` 的 `omit=peer`。主機安裝依賴時取得 FFmpeg，音樂功能首次需要時另行下載 yt-dlp。
 
+## 本機試打包
+
+在 Linux 專案根目錄使用 Node.js、Git 和 unzip。執行 `node scripts/packageRelease.js v4.1.0 /tmp/miyako-release-preview`，版本請換成待驗證版本，輸出目錄必須尚未存在。腳本只讀取目前 `HEAD` 的 Git 樹及版本說明，忽略未提交內容。參數是版本字串，不會建立標籤或呼叫 GitHub。
+
+輸出含 ZIP、同名 `.sha256`、`title.txt`、`notes.md` 及解壓驗證目錄 `unpacked/`。只有前兩項是公開附件。可在輸出目錄執行 `sha256sum -c *.zip.sha256`。試打包不檢查遠端分支或標籤。
+
 ## 正式發布檢查清單
 
 - [ ] 在 `pre-release` 核對版本、版本說明、設定差異與實機驗收結果。複查[依賴安全](DEPENDENCY-SECURITY.md)及適用的遷移清單。
 - [ ] 對整合版本執行 `npm run check`，確認全部測試及覆蓋率門檻通過。依 [AGENTS.md](../AGENTS.md) 補做適用的 smoke、依賴與差異檢查。
 - [ ] 經授權以 merge commit 合入 `main`，核對發布提交內容與驗證版本一致。若整合結果改變，重新驗證。緊急修復依 `hotfix/*` 流程直接驗證並合入 `main`。
 - [ ] 確認本機及遠端標籤未被使用，取得明確授權後建立並推送該附註標籤，核對遠端指向。
-- [ ] 依白名單產生 `MiYako-DCB-vX.Y.Z.zip`，逐項比對解壓後的檔案清單及內容。在乾淨的 Linux 環境驗證正式依賴安裝，不登入 Discord。
-- [ ] 對最終 ZIP 計算 SHA256，將雜湊與 ZIP 檔名寫入 `MiYako-DCB-vX.Y.Z.zip.sha256`。核對 Release 草稿的版本說明、標籤及兩份附件。
+- [ ] 等待 Actions 的 **Release draft** 成功。確認草稿標籤、標題、繁體中文說明、升級注意事項，以及 `MiYako-DCB-vX.Y.Z.zip` 與 `MiYako-DCB-vX.Y.Z.zip.sha256` 兩份附件。
 - [ ] 經明確授權後發布。重新下載兩份附件驗證校驗值，確認頁面顯示正確，再將 `main` 同步回 `pre-release`。
 
-任一步驟失敗即暫停發布。若只有上傳失敗，可沿用同一標籤及已驗證附件重試。已發布的標籤及部署包不可覆寫，程式或包內容需要修正時另發新版。未來導入自動化時仍須保留版本、說明、測試、白名單、校驗及發布授權檢查。
+## 自動檢查與失敗處理
+
+[Release draft](../.github/workflows/release.yml) 只處理新推送的正式版標籤。分支推送、候選版、刪除或強制更新標籤都不會建立草稿。既有 CI 獨立執行。
+
+1. `verify` 僅有讀取權限。確認附註標籤、事件提交與遠端 `main` 頂端一致。[打包腳本](../scripts/packageRelease.js) 核對版本及說明，拒絕缺檔、符號連結與額外 ZIP 項目，逐檔比對 Git 內容後產生 SHA256。
+2. 在完整原始碼執行 `npm ci`、`npm run check`、`npm run test:smoke`。另在解壓目錄執行 `npm ci --omit=dev`，確認入口可載入且 FFmpeg 可執行。四份交接檔案在 Actions 保留一天。
+3. 只有 `draft` 取得 `contents: write`，使用內建 GitHub Token，不執行部署包內程式。建立前重新核對校驗值、標題、遠端標籤物件與 `main`。若同標籤已有草稿或公開版本便停止。GitHub CLI 使用 `--draft --verify-tag`，不自動補建標籤或公開。
+
+失敗時先檢查 Actions 日誌及 Releases 頁面。暫時性失敗且尚無草稿時，可重跑失敗的工作。交接檔案過期時重跑全部工作。若已留下不完整草稿，先比對版本與附件，經授權後人工補齊缺件，避免重複建立。若標籤與 `main` 已不同，先停止並核對發布提交。已發布的標籤及部署包不可覆寫，程式或包內容需要修正時另發新版。
 
 ## 更新與回退
 

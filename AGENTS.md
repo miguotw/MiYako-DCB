@@ -17,7 +17,7 @@
 - `src/commands/`：Slash Command、Button、Modal、Select controller 與 Discord view。
 - `src/modules/event/`、`src/modules/logger/`：listener、reconcile、週期／deadline 工作與背景日誌。
 - `util/`：功能 repository、service、view、player 與外部 adapter。
-- `scripts/`：command deploy/undeploy 與 coverage gate；模組被 require 時不得有外部副作用。
+- `scripts/`：command deploy/undeploy、coverage gate 與發布打包；模組被 require 時不得有外部副作用。
 - `test/`：Node 內建 test runner 的單元、整合、lifecycle、concurrency 與 smoke 測試。
 - `config_example/`：可提交的 strict YAML 範例；`config/` 是忽略且含憑證的部署設定。
 - `runtime/`：忽略的持久資料、cache、binary 與暫存檔。
@@ -217,7 +217,7 @@ check_brief node --require ./test/setupConfig.js --test test/commandLifecycle.te
 
 - 發布前先閱讀並遵循[發布規範](docs/RELEASE.md)。採語意化版本，正式版使用 `vX.Y.Z` 附註標籤，去掉 `v` 後須與 `package.json` 及 `package-lock.json` 的專案版本一致。
 - 每版在 `docs/releases/` 人工整理繁體中文版本說明，不直接引用提交紀錄。正式 Release 附白名單部署包及 SHA256 校驗檔。
-- 建立或推送標籤、發布 Release 均須使用者明確授權。不得移動或覆寫已發布標籤。
+- 建立或推送標籤、公開 Release 均須使用者明確授權。推送正式版標籤會觸發 `.github/workflows/release.yml` 驗證並建立草稿，公開與部署須另行處理。不得移動或覆寫已發布標籤。
 
 - 小型功能與一般修復可用 squash merge。大型重構或分批驗收的任務建議用 merge commit 保留各批次紀錄。
 - `pre-release` 進入候選版本（RC）後，暫停合併新功能，只接受修復與發布所需的修改。其他功能可在各自的任務分支繼續開發。
