@@ -59,7 +59,7 @@
 [Release draft](../.github/workflows/release.yml) 只處理新推送的正式版標籤。分支推送、候選版、刪除或強制更新標籤都不會建立草稿。既有 CI 獨立執行。
 
 1. `verify` 僅有讀取權限。確認附註標籤、事件提交與遠端 `main` 頂端一致。[打包腳本](../scripts/packageRelease.js) 核對版本及說明，拒絕缺檔、符號連結與額外 ZIP 項目，逐檔比對 Git 內容後產生 SHA256。
-2. 在完整原始碼執行 `npm ci`、`npm run check`、`npm run test:smoke`。另在解壓目錄執行 `npm ci --omit=dev`，確認入口可載入且 FFmpeg 可執行。四份交接檔案在 Actions 保留一天。
+2. 在完整原始碼執行 `npm ci`、`npm run check`、`npm run test:smoke`。解壓目錄另行執行 `npm ci --omit=dev --omit=peer` 和 `npm audit --omit=dev --omit=peer --audit-level=low`。稽核失敗或出現低風險以上警示即停止。確認入口可載入、FFmpeg 可執行，並沿著 `@discordjs/voice` 的實際解析路徑確認 `prism-media` 找不到原生 `@discordjs/opus`，建立編碼器後使用的是 `opusscript`。四份交接檔案在 Actions 保留一天。
 3. 只有 `draft` 取得 `contents: write`，使用內建 GitHub Token，不執行部署包內程式。建立前重新核對校驗值、標題、遠端標籤物件與 `main`。若同標籤已有草稿或公開版本便停止。GitHub CLI 使用 `--draft --verify-tag`，不自動補建標籤或公開。
 
 失敗時先檢查 Actions 日誌及 Releases 頁面。暫時性失敗且尚無草稿時，可重跑失敗的工作。交接檔案過期時重跑全部工作。若已留下不完整草稿，先比對版本與附件，經授權後人工補齊缺件，避免重複建立。若標籤與 `main` 已不同，先停止並核對發布提交。已發布的標籤及部署包不可覆寫，程式或包內容需要修正時另發新版。
@@ -67,7 +67,7 @@
 ## 更新與回退
 
 1. 確認主機具備[執行環境](../README.md#執行環境與安裝)及安裝依賴的能力。下載同版 ZIP 和校驗檔，比對 SHA256，解壓到空目錄，避免殘留舊程式。
-2. 在新版目錄執行 `npm ci --omit=dev`，保留安裝腳本。依版本說明比對設定範例，不以範例覆蓋正式設定。
+2. 在新版目錄執行 `npm ci --omit=dev --omit=peer`，保留安裝腳本與平台選用依賴。核對[正式部署包複查](DEPENDENCY-SECURITY.md#正式部署包複查)及版本說明，不以設定範例覆蓋正式設定。
 3. 停止舊程序，確認已退出，備份實際設定目錄與 `runtime/data/` 並確認可還原。保留舊程式版本及原 `runtime/`，切換時確認外部設定路徑與三份 YAML 的 `0600` 權限。
 4. 僅啟動一個新版程序。核對登入、功能面板、背景工作與既有資料。Slash 結構或啟用項目有變更時，另經授權在正確範圍重新發布指令。
 5. 回退時先停新版，另存最新資料，核對舊版能否讀取現有設定與資料。相容時切回舊程式及對應依賴。不相容時先評估備份後新增的資料及 Discord 端變更，經確認後才人工還原相符備份。啟動後重新核對指令、面板與排程。

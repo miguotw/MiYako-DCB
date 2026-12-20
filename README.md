@@ -19,7 +19,9 @@ MiYako-DCB 是以 discord.js 建立的繁體中文 Discord Bot。現行版本將
 
 ## 下載與更新
 
-正式版發布後，請從 GitHub Releases 下載同一版本的 `MiYako-DCB-vX.Y.Z.zip` 與同名 `.zip.sha256`，核對 SHA256 後解壓至空目錄。部署包的根目錄直接包含 `index.js`。首次安裝請依下方說明建立設定，部署包安裝依賴時使用 `npm ci --omit=dev`。
+正式版發布後，請從 GitHub Releases 下載同一版本的 `MiYako-DCB-vX.Y.Z.zip` 與同名 `.zip.sha256`，核對 SHA256 後解壓至空目錄。部署包的根目錄直接包含 `index.js`。首次安裝請依下方說明建立設定，部署包安裝依賴時使用 `npm ci --omit=dev --omit=peer`。
+
+請保留兩個 `--omit` 參數。單獨指定 `--omit=dev` 會覆蓋專案的 `omit=peer` 設定，可能裝入原生 Opus 安裝工具。正式環境使用 `opusscript`，詳見[依賴稽核](docs/DEPENDENCY-SECURITY.md#正式部署包複查)。
 
 更新前先閱讀目標版本的說明（例如 [v4.1.0](docs/releases/v4.1.0.md)），停機並備份 `config/`（或外部設定目錄）及 `runtime/data/`。保留原設定與執行資料，依[更新與回退步驟](docs/RELEASE.md#更新與回退)切換版本。
 

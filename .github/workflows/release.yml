@@ -40,11 +40,33 @@ jobs:
       - run: npm ci
       - run: npm run check
       - run: npm run test:smoke
-      - name: Install and load packaged application
+      - name: Install and audit production dependencies
         run: |
           cd "$RUNNER_TEMP/release/unpacked"
-          npm ci --omit=dev
-          node -e 'require("./index.js"); require("node:fs").accessSync(require("ffmpeg-static"), 1)'
+          npm ci --omit=dev --omit=peer
+          npm audit --omit=dev --omit=peer --audit-level=low
+      - name: Verify packaged application, FFmpeg and Opus
+        run: |
+          cd "$RUNNER_TEMP/release/unpacked"
+          node <<'NODE'
+          const assert = require('node:assert/strict');
+          const fs = require('node:fs');
+          const { createRequire } = require('node:module');
+          require('./index.js');
+          fs.accessSync(require('ffmpeg-static'), fs.constants.X_OK);
+          const fromVoice = createRequire(require.resolve('@discordjs/voice'));
+          const fromPrism = createRequire(fromVoice.resolve('prism-media'));
+          assert.throws(() => fromPrism.resolve('@discordjs/opus'), { code: 'MODULE_NOT_FOUND' },
+              'Unexpected native @discordjs/opus in the production dependency tree');
+          const { Encoder } = fromVoice('prism-media').opus;
+          const encoder = new Encoder({ rate: 48000, channels: 2, frameSize: 960 });
+          try {
+              assert.equal(Encoder.type, 'opusscript');
+              console.log('Opus backend:', Encoder.type);
+          } finally {
+              encoder.destroy();
+          }
+          NODE
       - uses: actions/upload-artifact@v7
         with:
           name: release-${{ github.run_attempt }}

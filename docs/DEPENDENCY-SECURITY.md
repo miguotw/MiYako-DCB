@@ -2,6 +2,20 @@
 
 **狀態：本機驗證與測試 Bot 實機驗收通過。** 2026-12-19 從 `pre-release` 的 `cd98f89` 建立 `chore/dependency-security`，在獨立目錄以 Node.js 22.12.0、npm 10.9.0 重測。合併前以 GitHub Actions 對應提交的 CI 結果為準，正式發布前仍須複查 peer 風險。
 
+## 正式部署包複查
+
+v4.1.0 在 Linux、Node.js 22.12.0、npm 10.9.0 的乾淨解壓目錄重測。只傳 `--omit=dev` 時，npm 的有效排除清單為 `dev`，覆蓋了 `.npmrc` 的 `peer`。先前試裝因此引入原生 Opus 與 tar，含 peer 稽核仍有 1 項 Critical、4 項 High、2 項 Moderate。
+
+部署統一使用 `npm ci --omit=dev --omit=peer`。同範圍的 `npm audit --omit=dev --omit=peer --audit-level=low` 回報 0 項，實際安裝樹沒有 `@discordjs/opus` 或 `tar`，語音編碼器載入 `opusscript`。這項處理排除了上述安裝路徑，鎖檔仍保留選用 peer 的版本，日後改變安裝策略須重新稽核。
+
+### 四個 extraneous 套件
+
+使用 `npm ls --package-lock-only --all --include=peer minimatch` 可核對兩條來源。開發工具 ESLint 和選用的原生 Opus 安裝鏈（經 rimraf、glob）共用 `minimatch@3.1.5`，其下為 `brace-expansion@1.1.22`，再引入 `balanced-match@1.0.2` 與 `concat-map@0.0.1`。
+
+四者在鎖檔均標記為 `devOptional`。npm 10.9.0 對此標記的排除條件是同時省略 dev 與 optional。省略 dev 與 peer 後，上游已移除，四者仍留在磁碟，因此 `npm ls --omit=dev --omit=peer --all` 顯示這四項 `extraneous`。乾淨安裝也能重現。若未指定部署排除範圍，`npm ls` 還會將刻意省略的 ESLint 和 globals 列為缺件。
+
+保留 npm 產生的安裝樹，不手動刪除或加入直接依賴。避免為清除提示而排除所有 optional，語音功能的 `@snazzah/davey` 平台二進位檔也使用選用依賴。升級 npm 或變更鎖檔後重新核對，其他新增的多餘套件須另查來源。
+
 ## 更新結果
 
 更新前重現下方 E 批次三組統計。下表依序列出 Critical / High / Moderate。
