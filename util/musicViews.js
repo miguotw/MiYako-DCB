@@ -123,10 +123,11 @@ function createMusicViews(config) {
         const payload = createMusicPayload(title, texts, COLOR, reservedTextLength);
         const [card] = payload.components;
         if (state.current && avatar && !payload.files) {
+            // Section 最多容納三個文字模組，歌曲進度條留在下方使用完整寬度。
             const section = new SectionBuilder()
-                .addTextDisplayComponents(...texts.map(text => new TextDisplayBuilder().setContent(text)))
+                .addTextDisplayComponents(...card.components.slice(0, 3))
                 .setThumbnailAccessory(new ThumbnailBuilder().setURL(avatar).setDescription('頻道頭貼'));
-            card.spliceComponents(1, texts.length, section);
+            card.spliceComponents(0, 3, section);
         }
         if (thumbnail) card.addMediaGalleryComponents(
             new MediaGalleryBuilder().addItems(new MediaGalleryItemBuilder().setURL(thumbnail))

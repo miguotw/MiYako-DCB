@@ -182,7 +182,7 @@ test('Twitch 新通知、重啟後混合格式更新、離線與停止追蹤', a
     const heading = '### 🍘 ┃ 主播 直播現在開始！別錯過，一起觀看吧！';
     assert.equal(parts()[0].components[0].content, heading);
     assert.equal(parts()[0].accessory.media.url, user.profile_image_url);
-    const titleLink = '**[\\[遊戲\\] 測試](https://www.twitch.tv/demo)**';
+    const titleLink = '**[［遊戲］ 測試](https://www.twitch.tv/demo)**';
     const initialSummary = '**直播分類** `Minecraft` | **觀看人數** `12` | **開播時間** <t:1767225600:R>';
     assert.deepEqual(parts()[0].components.map(item => item.content), [heading, titleLink, initialSummary]);
     assert.equal(parts()[2].content, '`中文`  `聊天`');
@@ -199,6 +199,8 @@ test('Twitch 新通知、重啟後混合格式更新、離線與停止追蹤', a
     const feature = create();
     const shutdown = await feature.initializer(client, context);
     stream.viewer_count = 55;
+    stream.title = ' 【✿米米陪伴台✿】zzz|||!簽到 !開賭 !help 掛台拜託拜託🥺🙏🏻 ';
+    const updatedLink = '**[【✿米米陪伴台✿】zzz｜｜｜!簽到 !開賭 !help 掛台拜託拜託🥺🙏🏻](https://www.twitch.tv/demo)**';
     stream.tags = [];
     await jobs.get('twitchStream.check')({});
     await jobs.get('twitchStream.edit')();
@@ -208,6 +210,8 @@ test('Twitch 新通知、重啟後混合格式更新、離線與停止追蹤', a
     assert.equal(parts()[1].divider, true);
     const summary = '**直播分類** `Minecraft` | **觀看人數** `55` | **開播時間** <t:1767225600:R>';
     assert.equal(parts()[0].components[2].content, summary);
+    assert.equal(parts()[0].components[1].content, updatedLink);
+    assert.equal(legacy.payload.embeds[0].toJSON().title, stream.title);
     assert.equal(legacy.payload.embeds[0].toJSON().fields[1].value, '55');
     const saved = store.notifications[0];
     live = false;
@@ -215,6 +219,7 @@ test('Twitch 新通知、重啟後混合格式更新、離線與停止追蹤', a
     checkFooter();
     assert.match(parts().at(-2).items[0].media.url, /offline.jpg/);
     assert.equal(parts()[0].components[0].content, '### 🍘 ┃ 主播 已離線');
+    assert.equal(parts()[0].components[1].content, updatedLink);
     assert.match(legacy.payload.embeds[0].toJSON().fields[2].value, /已離線/);
     assert.equal(store.notifications.length, 0);
     await feature.reconcileRemovedSubscription(client, 'guild', 'demo', [saved]);

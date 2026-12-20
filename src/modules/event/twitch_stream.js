@@ -182,8 +182,11 @@ function streamPayload(stream, user, login, intro, mention, offline = false) {
     const { displayName, startedAt, tags, image } = streamDetails(stream, user, offline);
     const card = new ContainerBuilder().setAccentColor(resolveColor(getEmbedColor(user)));
     const text = content => new TextDisplayBuilder().setContent(content);
-    const title = escapeMarkdown(stream.title || `${displayName} 開始直播了！`, { maskedLink: false })
-        .replaceAll('[', '\\[').replaceAll(']', '\\]');
+    // 只在連結文字內替換方括號與直線，避免巢狀連結或劇透標記干擾解析。
+    const label = (stream.title?.trim() || `${displayName} 開始直播了！`)
+        .replace(/[\r\n]+/g, ' ')
+        .replaceAll('[', '［').replaceAll(']', '］').replaceAll('|', '｜');
+    const title = escapeMarkdown(label, { maskedLink: false });
     const heading = [
         text(intro),
         text(`**[${title}](https://www.twitch.tv/${login})**`)

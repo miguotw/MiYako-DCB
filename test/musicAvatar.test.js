@@ -35,13 +35,18 @@ test('影片、直播及分 P 影片使用來源頭貼，保留獨立封面和�
         assert.equal(avatar, track === bili ? 'https://i0.hdslb.com/avatar.jpg' : face);
         const state = { current: track, queue: [], liveStatus: 'playing' };
         const panel = createPanelPayload(state, null, avatar);
-        const [, section, gallery] = panel.components[0].toJSON().components;
+        const [section, ...rest] = panel.components[0].toJSON().components;
+        const gallery = rest.at(-1);
         assert.equal(section.type, ComponentType.Section);
+        assert.equal(section.components.length, 3);
+        assert.match(section.components[0].content, /^### .*音樂 - 管理面板$/);
+        const plain = createPanelPayload(state).components[0].toJSON().components;
+        assert.deepEqual([...section.components, ...rest], plain);
         assert.equal(section.accessory.type, ComponentType.Thumbnail);
         assert.equal(section.accessory.media.url, avatar);
         assert.equal(gallery.items[0].media.url, cover);
         assert.equal(panel.components.length, 3);
-        assert.equal(createPanelPayload(state).components[0].toJSON().components[1].type, ComponentType.TextDisplay);
+        assert.equal(plain[0].type, ComponentType.TextDisplay);
     }
 });
 
