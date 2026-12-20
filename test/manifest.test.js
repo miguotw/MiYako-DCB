@@ -207,3 +207,45 @@ test('全部管理指令停用時不建立 admin aggregate', () => {
     });
     assert.equal(catalog.commands.some(command => command.name === config.startup.adminCommandName), false);
 });
+
+test('物流、音樂新舊 ID 保持 exact，動態 ID 保留 prefix 與權限', () => {
+    const routes = createFeatureManifests(loadConfig()).flatMap(feature => feature.interactions);
+    for (const [kind, id, match, access] of [
+        ['button', 'package_panel_add', 'exact', 'public'],
+        ['button', 'package_panel_add:detached', 'exact', 'public'],
+        ['modal', 'package_panel_add_modal', 'exact', 'public'],
+        ['modal', 'package_panel_add_modal:detached', 'exact', 'public'],
+        ['modal', 'music_request_modal', 'exact', 'public'],
+        ['modal', 'music_request_modal:next', 'exact', 'public'],
+        ['select', 'music_queue_remove', 'prefix', 'public'],
+        ['button', 'raffle_join', 'prefix', 'public'],
+        ['button', 'announcement_preview', 'prefix', 'admin'],
+        ['button', 'raffle_preview', 'prefix', 'admin'],
+        ['button', 'data_collection_preview', 'prefix', 'admin'],
+        ['select', 'twitch_stream_remove', 'prefix', 'admin'],
+        ['button', 'global_announcement_cancel', 'prefix', 'provider']
+    ]) {
+        const matches = routes.filter(route => route.kind === kind && route.id === id);
+        assert.deepEqual(matches.map(route => [route.match, route.access]), [[match, access]], id);
+    }
+});
+
+test('24 個功能的指令及互動權限一致，管理功能僅開放指定的成員操作', () => {
+    const manifests = createFeatureManifests(loadConfig());
+    assert.deepEqual(manifests.map(item => item.name).sort(), [...FEATURE_FILES].sort());
+    const admin = new Set(['announcement', 'messageDelete', 'userInfo', 'dataCollection', 'raffle', 'temporaryVoice', 'twitchStream']);
+    const publicActions = new Set([
+        'raffle:raffle_join', 'dataCollection:data_collection_submit', 'dataCollection:data_collection_modal',
+        'dataCollection:data_collection_delete', 'dataCollection:data_collection_delete_modal'
+    ]);
+    for (const { name, commands, interactions } of manifests) {
+        const access = name === 'globalAnnouncement' ? 'provider' : admin.has(name) ? 'admin' : 'public';
+        assert.equal(commands.length, COMMAND_FEATURES.has(name) ? 1 : 0, name);
+        for (const command of commands) assert.equal(command.access, access, name);
+        for (const route of interactions) {
+            const key = name + ':' + route.id;
+            assert.equal(route.access, publicActions.delete(key) ? 'public' : access, key);
+        }
+    }
+    assert.deepEqual([...publicActions], []);
+});

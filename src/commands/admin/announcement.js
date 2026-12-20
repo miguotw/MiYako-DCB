@@ -1,19 +1,54 @@
-const { ChannelType, SlashCommandBuilder, EmbedBuilder } = require('discord.js');
+const { createAdminPreview } = require('../../../util/adminPreview');
+const {
+    ChannelType, ContainerBuilder, MediaGalleryBuilder, MediaGalleryItemBuilder,
+    MessageFlags, SlashCommandBuilder, TextDisplayBuilder
+} = require('discord.js');
 const { createCommandPolicy } = require('../../../core/commandPolicy');
 const { createLogTools } = require('../../../core/sendLog');
 const { createReplyTools } = require('../../../core/Reply');
-const { fetchSourceMessage } = require('../../../util/discordCommandInput');
+const { fetchSourceMessage, findImageURLs, prepareRoleMention } = require('../../../util/discordCommandInput');
+const { addTextDisplaysWithOverflow } = require('../../../util/textDisplay');
 
 function createCommand(config) {
 const { getAdminCommandPath } = createCommandPolicy(config);
 const { sendLog } = createLogTools(config);
-const { errorReply, infoReply, validationReply } = createReplyTools(config);
+const { errorReply, validationReply } = createReplyTools(config);
 const configCommands = config.commands;
 // 導入設定檔內容
 const EMBED_COLOR = config.embed.color.default;
 const EMBED_EMOJI = configCommands.announcement.emoji;
 
+async function publish(interaction, _context, channel, { description, imageURLs, roleID }) {
+    const title = `### ${EMBED_EMOJI} ┃ 公告`;
+    const { mention, content, allowedMentions } = prepareRoleMention(roleID, interaction.guildId, description);
+    const published = `<t:${Math.floor(Date.now() / 1000)}:f>`;
+    const footer = `-# ${[mention, published].filter(Boolean).join(' ・ ')}`;
+    const card = new ContainerBuilder()
+        .setAccentColor(EMBED_COLOR)
+        .addTextDisplayComponents(new TextDisplayBuilder().setContent(title));
+    const files = content.trim()
+        ? addTextDisplaysWithOverflow(card, [content], title.length + footer.length, 'announcement.txt')
+        : [];
+    if (imageURLs.length) {
+        card.addMediaGalleryComponents(new MediaGalleryBuilder().addItems(
+            imageURLs.map(url => new MediaGalleryItemBuilder().setURL(url))
+        ));
+    }
+    card.addTextDisplayComponents(new TextDisplayBuilder().setContent(footer));
+    await channel.send({
+        flags: MessageFlags.IsComponentsV2,
+        components: [card],
+        files,
+        allowedMentions
+    });
+
+    return `公告已發送到 ${channel}${mention ? ` 並提及 ${mention}` : ''}！`;
+}
+
+const preview = createAdminPreview(config, 'announcement_preview', '公告', publish);
+
 const command = {
+    buttonHandlers: preview.buttonHandlers,
     data: new SlashCommandBuilder()
         .setName('發送公告')
         .setDescription('發送公告到指定頻道並提及指定身分組')
@@ -46,46 +81,21 @@ const command = {
 
             // 保留執行時檢查，避免舊版已註冊指令或偽造 Interaction 傳入其他頻道類型。
             if (channel?.type !== ChannelType.GuildText) {
-                return validationReply(interaction, '**請選擇伺服器的一般文字頻道！**');
+                return validationReply(interaction, '請選擇伺服器的一般文字頻道！');
             }
 
             // 發送執行指令的摘要到 sendLog
             sendLog(interaction.client, `💾 ${interaction.user.tag} 執行了指令：${getAdminCommandPath('發送公告')} 訊息id或連結(${messageInput}) 選擇頻道(${channel}) 選擇身分組(${role})`, "INFO");
 
-            // 嘗試獲取訊息內容
-            try {
-                // ID 會從目前頻道讀取；連結則可指向目前伺服器中 Bot 有權讀取的其他頻道。
-                const message = await fetchSourceMessage(interaction, messageInput);
-                const messageContent = message.content; // 獲取訊息的內容
-                const imageUrl = message.attachments.first()?.url || null; // 如果有圖片則取第一張
-                // const guildIcon = interaction.guild.iconURL(); // 取得伺服器圖標
-
-                // 創建嵌入內容
-                const embed = new EmbedBuilder()
-                    .setColor(EMBED_COLOR)
-                    .setTitle(`${EMBED_EMOJI} ┃ 公告`)
-                    .setDescription(messageContent)
-
-                if (imageUrl) embed.setImage(imageUrl); // 設置圖片
-                // if (guildIcon) embed.setThumbnail(guildIcon); // 設置伺服器圖標
-
-                // 根據是否有提供身分組來設置 content
-                const content = role ? `${role}` : null;
-
-                // 發送公告到指定頻道
-                await channel.send({
-                    content: content, // 如果有身分組則提及，否則為 null
-                    embeds: [embed],
-                    allowedMentions: { roles: role ? [role.id] : [] } // 確保可以提及指定身分組
-                });
-
-                // 提示已發送公告
-                return infoReply(interaction, `**公告已發送到 ${channel}${role ? ` 並提及 ${role}` : ''}！**`);
-            } catch (error) {
-                if (error.isValidationError) return validationReply(interaction, `**${error.message}**`);
-                return errorReply(interaction, error, { context: '發送公告' });
-            }
+            const message = await fetchSourceMessage(interaction, messageInput);
+            const { mention, content } = prepareRoleMention(role?.id, interaction.guildId, message.content);
+            await preview.show(interaction, {
+                channel,
+                draft: { description: content, imageURLs: findImageURLs(message), roleID: role?.id },
+                details: [`**提及身分組**：${mention || '無'}`]
+            });
         } catch (error) {
+            if (error.isValidationError) return validationReply(interaction, error.message);
             return errorReply(interaction, error, { context: '發送公告' });
         }
     }

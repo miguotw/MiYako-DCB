@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
+const { ComponentType, MessageFlags } = require('discord.js');
 const { createJsonRepository } = require('../core/jsonRepository');
 const { createPackageTrackingRepository } = require('../util/packageTrackingRepository');
 const { createPackageSessionManager } = require('../util/packageSessionManager');
@@ -177,14 +178,57 @@ test('物流更新通知不提及使用者，成功送出後提交 locator 並�
         users: { fetch: async () => null }
     };
     const initializer = createInitializer(loadConfig(), { logTools: { sendLog() {} } });
+    const failing = {
+        ...repository,
+        async markOutboxDelivered() { throw new Error('disk'); }
+    };
+    await assert.rejects(initializer._test.processOutbox(client, failing), AggregateError);
+    await assert.rejects(initializer._test.processOutbox(client, failing), AggregateError);
+    assert.equal(oldDeletes, 0);
+    assert.equal((await repository.getPackage(ownerID, 'p1')).lastNotificationMessageID, 'old-message');
     await initializer._test.processOutbox(client, repository, new AbortController().signal);
 
     assert.equal(sent.length, 1);
     assert.equal(sent[0].content, undefined);
     assert.deepEqual(sent[0].allowedMentions, { parse: [] });
-    assert.equal(sent[0].embeds[0].data.title, `${loadConfig().commands.packageTracking.emoji} ┃ 物流追蹤 - 測試備註`);
+    assert.equal(sent[0].flags, MessageFlags.IsComponentsV2);
+    assert.equal(sent[0].embeds, undefined);
+    const [card, actions] = sent[0].components.map(component => component.toJSON());
+    assert.equal(card.type, ComponentType.Container);
+    assert.equal(card.components[0].content, `### ${loadConfig().commands.packageTracking.emoji} ┃ 物流追蹤 - 測試備註`);
+    assert.ok(card.components.some(component => component.content?.includes('已出貨')));
+    assert.equal(actions.components[0].custom_id, 'package_panel_refresh:p1');
     assert.equal(oldDeletes, 1);
     const updated = await repository.getPackage(ownerID, 'p1');
     assert.equal(updated.lastHistorySignature, 'new');
     assert.equal(updated.lastNotificationMessageID, 'new-message');
+});
+
+test('owner 掃描限制讀取、保留順序，遇到取消或壞檔不再開下一批', async () => {
+    const ids = Array.from({ length: 21 }, (_, i) => String(i));
+    const controller = new AbortController();
+    let active = 0;
+    let peak = 0;
+    let calls = 0;
+    let mode = 'normal';
+    const repository = createPackageTrackingRepository({
+        listKeys: async () => ids,
+        async read(id) {
+            calls++;
+            peak = Math.max(peak, ++active);
+            await new Promise(resolve => setImmediate(resolve));
+            active--;
+            if (mode === 'cancel') controller.abort();
+            if (mode === 'error' && id === '1') throw new Error('blocked');
+            return { packages: [{ userID: id }] };
+        }
+    });
+    assert.deepEqual((await repository.listPackages()).map(item => item.userID), ids);
+    assert.equal(peak, 8);
+    for (mode of ['error', 'cancel']) {
+        calls = 0;
+        await assert.rejects(repository.listPackages({ signal: controller.signal }), mode === 'error' ? /blocked/ : /abort/i);
+        assert.equal(calls, 8);
+        assert.equal(active, 0);
+    }
 });

@@ -13,7 +13,17 @@ MiYako-DCB 是以 discord.js 建立的繁體中文 Discord Bot。現行版本將
 
 管理功能集中在設定的管理指令名稱下，包含公告、訊息刪除、用戶資料、資料收集、抽選、臨時語音與 Twitch 通知。移除臨時語音入口時會以私密 Embed 下拉選單列出已設定頻道。另有關鍵字回應、成員生命週期、活動狀態與四種 Discord 事件 logger。
 
+管理員執行「發送公告」、「抽選系統」或「資料收集」時，先收到僅自己可見的預覽。請核對內容、頻道與通知對象，在 10 分鐘內按「確認發布」。取消、逾時或 Bot 重啟後須重新執行指令。抽選及資料收集會在確認時重新檢查截止時間，已截止就不發布。長文或過長的通知名單會以私密附件供核對。
+
 服務提供者可使用獨立的 `/發送全域消息`，預覽並確認後將 Bot 最新消息發到各 Guild 的系統訊息頻道；系統頻道不可用時，只會選擇非 NSFW 且具備檢視、發送及嵌入權限的一般文字頻道。此指令由 Router 依 `about.provider` 集中驗證，不要求服務提供者同時具有 Guild 管理員權限。
+
+## 下載與更新
+
+正式版發布後，請從 GitHub Releases 下載同一版本的 `MiYako-DCB-vX.Y.Z.zip` 與同名 `.zip.sha256`，核對 SHA256 後解壓至空目錄。部署包的根目錄直接包含 `index.js`。首次安裝請依下方說明建立設定，部署包安裝依賴時使用 `npm ci --omit=dev --omit=peer`。
+
+請保留兩個 `--omit` 參數。單獨指定 `--omit=dev` 會覆蓋專案的 `omit=peer` 設定，可能裝入原生 Opus 安裝工具。正式環境使用 `opusscript`，詳見[依賴稽核](docs/DEPENDENCY-SECURITY.md#正式部署包複查)。
+
+更新前先閱讀目標版本的說明（例如 [v4.1.0](docs/releases/v4.1.0.md)），停機並備份 `config/`（或外部設定目錄）及 `runtime/data/`。保留原設定與執行資料，依[更新與回退步驟](docs/RELEASE.md#更新與回退)切換版本。
 
 ## 執行環境與安裝
 
@@ -45,6 +55,8 @@ chmod 600 config/config.yml config/configCommands.yml config/configModules.yml
 填入部署環境的 Token、Discord ID、頻道與功能設定後再啟動。三份 YAML 都採 strict schema；未知鍵、舊式大小寫鍵、錯誤 Snowflake、URL、色碼、Discord enum、長度、範圍或跨欄位關係都會使啟動失敗。POSIX 上三份實際設定必須精確為 `0600`，程式不會自動修改權限。
 
 設定路徑預設為專案根目錄的 `config/`。可用 `MIYAKO_CONFIG_DIR` 指定其他目錄；相對路徑仍以專案根目錄解析，不受啟動 CWD 影響。
+
+`config.yml` 的 `embed.showStatusAccentColor` 預設為 `false`。設為 `true` 並重啟 Bot 後，共用成功卡片使用 `embed.color.success`，驗證失敗與系統錯誤卡片使用 `embed.color.error`。
 
 `startup.guildId` 是選填的測試伺服器 ID，只有 `deploy:guild` 與 `undeploy:guild` 會使用；只操作全域指令的正式環境可以省略。若有填寫，必須是有效的 Discord Snowflake。
 
@@ -137,7 +149,7 @@ npm run undeploy:guild
 { client, config, logger, router, http, store, scheduler, processManager, signal }
 ```
 
-Router 對 Slash、Modal、Button 與所有 Select 分別維護 exact/prefix Map。prefix 只匹配 `prefix:<非空 payload>`；啟動時會拒絕重複 route、namespace 覆蓋與不同 access 的覆蓋。管理員與 `about.provider` 服務提供者權限均由 Router 統一檢查，Discord default permissions 只作管理指令的介面 gate。未知、過期或關機中的互動會立即收到私密 validation Embed。
+Router 對 Slash、Modal、Button 與所有 Select 分別維護 exact/prefix Map。prefix 只匹配 `prefix:<非空 payload>`；啟動時會拒絕重複 route、namespace 覆蓋與不同 access 的覆蓋。管理員與 `about.provider` 服務提供者權限均由 Router 統一檢查，Discord default permissions 只作管理指令的介面 gate。未知、過期或關機中的互動會立即收到私密的 Components V2 驗證回覆。
 
 互動系統錯誤由 `errorReply()` 單點記錄，終端與 Discord 日誌各只送一次。使用者回覆只包含經 secret/control-character／路徑遮罩及截斷的錯誤第一行與事件 ID，不包含 stack 或 debug details；可預期的 Discord 輸入錯誤使用 validation 回覆且不寫 ERROR 日誌。
 
@@ -180,15 +192,20 @@ SIGINT 與 SIGTERM 共用一個冪等 shutdown promise，依序停止 Router、�
 - 一般媒體先下載至 cache；直播則以 `yt-dlp stdout → FFmpeg Ogg Opus → Discord voice` 即時播放。直播固定從 live edge 開始，搜尋與播放清單不會隱式加入直播。
 - `music.allowLiveStreams` 控制直播功能；直播播放本身沒有全域路數限制。來源中斷會在 `music.liveReconnectWindowSeconds` 內以 1／2／4／8／20 秒退避重新解析。
 - 直播暫停會關閉上游程序；繼續時重新解析並接回當下 live edge。
-- 每 Guild 一個準備流程、每 user 一個 pending request；解析、搜尋與下載共用 `music.maxConcurrentYtDlpProcesses` 全域上限，預設為 3。
+- 播放面板會在背景查詢 YouTube 頻道或 Bilibili UP 主頭貼，顯示於曲目資訊右側。查不到或超過 5 秒時保留原版面與影片封面，不影響播放。
+- 每個伺服器可同時準備的點播數由 `music.maxConcurrentPreparationsPerGuild` 控制，接受 1～10 的整數，未設定時為 2。每位使用者同時限一筆，整份播放清單算一筆。一般點播按下載完成順序入列，清單內順序與插播優先權不變。解析、搜尋與下載共用 `music.maxConcurrentYtDlpProcesses` 全域上限，預設為 3。
 - 下載完成後重新驗證操作人仍在原 Guild 與原 voice channel。
+- `music.queueTitleMaxLength` 控制管理面板的「接下來」、完整播放序列與移除選單的曲名長度。預設 20，可設定 1～97，曲名超過門檻時會加上 `...`。
 - Voice connection 必須 Ready 才播放；generation token 防止舊事件控制新曲目。
 - 「召喚」會等待連線 Ready；同頻道冪等成功，空閒時可搬移，播放、排隊或準備歌曲時拒絕跨頻道搬移。
 - cache 位於 `runtime/cache/music/`，只刪除未被快照或下載流程引用的檔案。
 - queue 與 panel snapshot 位於 `runtime/data/music/`；shutdown 先凍結並立即 flush，再關閉播放器並保留 queue/cache。直播快照只保存公開頁面 URL，重啟後若仍在線便接回 live edge，不保存 CDN URL、token 或 headers。
 - yt-dlp 位於 `runtime/bin/yt-dlp`，由 process manager 套用 timeout、取消、bounded output 與完整程序樹終止。
+- 單曲解析只輸出播放器使用的欄位。清單會在 yt-dlp 展開時限制項目數，禁用多 P 時仍檢查第二項。下載媒體收到 HTTP 403 時，會嘗試更新 yt-dlp 並檢查可用格式後重試一次。若來源持續拒絕下載，點播者會收到稍後再試或改用其他公開來源的提示。
 
 ### 物流、Twitch 與臨時語音
+
+從既有物流面板按「新增包裹」時，選擇物流商與補填資料的流程僅本人可見。新增成功後，新包裹的追蹤面板會在原頻道公開顯示，原包裹面板保持不變。
 
 物流以 owner ID 與 package ID 直接定位。active 加 reserved 不得超過設定上限；匯入或喚醒會在遠端 I/O 前原子保留名額，失敗則釋放。降低上限不會刪除既有資料，但超額使用者在降回上限以下前不能新增或喚醒。通知採 persisted outbox，不提及使用者；新通知成功後才提交 signature 與 locator，再盡力刪除舊通知。
 
@@ -221,8 +238,11 @@ HoYoLAB 支援原神、崩壞：星穹鐵道、崩壞3rd、未定事件簿與絕
 - 持久資料：`runtime/data/`
 - 音樂 cache：`runtime/cache/music/`
 - yt-dlp binary：`runtime/bin/yt-dlp`
-- Minecraft 暫存：`runtime/tmp/minecraft/`
 - 靜態圖片：專案根目錄的 `assets/minecraft/default_icon.png` 與 `assets/gameCheckIn/banner.png`
+
+Minecraft 伺服器圖示使用記憶體附件，不再寫入 `runtime/tmp/minecraft/`。缺少圖示或解碼後超過 256 KiB 時使用預設圖片。
+
+Minecraft 玩家外觀資訊透過 Mojang 查詢玩家名稱、UUID 與模型。標題右側顯示 MCHeads 頭像，UUID 以防雷文字顯示。未自訂外觀時標示「預設外觀」。全身圖及外觀下載使用 MCHeads，並提供 NameMC 連結。Bot 以記憶體附件傳送全身圖，限制 4 秒及 2 MiB。取圖失敗時仍保留玩家資訊和按鈕。
 
 舊 `assets/` JSON、音樂 cache、binary 與功能 Store 是 legacy 資料；新版本不讀取、不搬移也不刪除。受版本控制的 production 靜態圖片路徑由 `PROJECT_ROOT` 解析，不受 CWD 影響。
 
@@ -256,13 +276,15 @@ Coverage 明確包含 `index.js`、`core/`、`src/`、`util/`、`scripts/` 的�
 
 `.github/workflows/ci.yml` 在 `ubuntu-latest` 使用 `.nvmrc`、唯讀 repository 權限與 npm cache，依序執行 `npm ci` 和 `npm run check`。CI 不提供 secrets 或 `config/`，測試不得登入 Discord、發布指令或呼叫真實第三方 API。
 
+推送新的正式版標籤會另行觸發 `.github/workflows/release.yml`，驗證通過後建立附有部署包及 SHA256 的 GitHub Release 草稿。維護者核對後手動公開，正式伺服器需另行更新。詳見[發布規範](docs/RELEASE.md)。
+
 ### 開發 checklist
 
 - 修改前先搜尋 `core/`、`util/` 與既有 controller/view，優先重用共用能力。
 - 新設定同步修改 strict schema、`config_example/`、測試與 README。
 - 新 runtime 資料同步修改 store registry、測試、備份與恢復說明。
 - Command 與 interaction handler 維持 `(interaction, context)`，不得重新引入全域 config、`client.commands` 或動態 client 屬性。
-- 成功、驗證與未知錯誤使用 `infoReply`、`validationReply`、`errorReply`；功能內容與進度可使用專用 Embed。
+- 共用狀態回覆使用 Components V2。成功、驗證與未知錯誤分別由 `infoReply`、`validationReply`、`errorReply` 處理。功能內容與進度可有專用版面。
 - 中文註釋只解釋原因、不變量與補償流程，不逐行重述程式碼。
 - 提交前執行 `npm run check`；依賴變更必須同步提交 `package-lock.json`。
 

@@ -17,11 +17,11 @@
 - `src/commands/`：Slash Command、Button、Modal、Select controller 與 Discord view。
 - `src/modules/event/`、`src/modules/logger/`：listener、reconcile、週期／deadline 工作與背景日誌。
 - `util/`：功能 repository、service、view、player 與外部 adapter。
-- `scripts/`：command deploy/undeploy 與 coverage gate；模組被 require 時不得有外部副作用。
+- `scripts/`：command deploy/undeploy、coverage gate 與發布打包；模組被 require 時不得有外部副作用。
 - `test/`：Node 內建 test runner 的單元、整合、lifecycle、concurrency 與 smoke 測試。
 - `config_example/`：可提交的 strict YAML 範例；`config/` 是忽略且含憑證的部署設定。
 - `runtime/`：忽略的持久資料、cache、binary 與暫存檔。
-- `assets/minecraft/default_icon.png`：目前唯一受版本控制且仍被 production 使用的靜態 asset；其餘 legacy assets 視為使用者資料。
+- `assets/minecraft/default_icon.png` 與 `assets/gameCheckIn/banner.png` 是受版本控制的靜態圖片；其餘 legacy assets 視為使用者資料。
 
 ## 執行環境、套件與命令
 
@@ -93,13 +93,58 @@ npm run undeploy:guild
 - Discord mention 必須用明確 `allowedMentions` 白名單；找不到角色時不可退回 `@everyone`。
 - 影響狀態的外部 I/O 要 await，並在已有介面中傳遞 AbortSignal。刻意背景觸發的 Promise 必須明確處理 rejection 並由 feature/scheduler lifecycle 擁有；取消、timeout 與 shutdown 不得留下失控工作或啟動重疊工作。
 - 涉及遠端操作與本機資料的流程要保留補償語意，例如 package reservation/outbox、deadline persisted state、notification locator 與音樂 snapshot；不要把遠端 I/O 移進 mutex。
-- Runtime shutdown 順序是 Router → HTTP abort → scheduler → process tree → music snapshot → 等待 in-flight feature start → reverse feature stop → music players → Router detach → Client destroy。修改 lifecycle 時必須保留冪等、rollback 與 20 秒總期限測試。
+- Runtime shutdown 順序是 Router → 凍結播放器並保存 music snapshot → HTTP abort → scheduler → process tree → 等待 in-flight feature start → reverse feature stop → music players → Router detach → Client destroy。修改 lifecycle 時必須保留冪等、rollback 與 20 秒總期限測試。
 
 ## 測試與驗證要求
 
-- 修改前找出對應測試；開發時先跑最小相關測試，再跑維護門檻。
-- 提交或交付 production JavaScript 變更前至少執行 `npm run check`。它會跑 ESLint、全部 production coverage 與核心個別 gate。
-- `npm test` 是一次完整 `node:test` 執行；`npm run test:smoke` 用於驗證所有 production module 無 import-time side effect。入口、scripts、module discovery 或依賴載入變更時要明確執行 smoke。
+### 本機分級驗證
+
+先按本次變更與交付階段選擇最高適用等級。所有等級都要檢查 `git diff --check`，有暫存變更時另跑 `git diff --cached --check`，未追蹤的新檔另查空白與內容。
+
+| 等級 | 適用範圍 | 最低驗證 |
+| --- | --- | --- |
+| 文件 | 只改 Markdown、註解 | 核對引用與範例。修改可執行範例時，安全地驗證其行為 |
+| 文案 | 只改靜態用字、標點或裝飾 Emoji | 對修改的 JS 跑 `./node_modules/.bin/eslint <檔案>` |
+| 定向 | 單一功能的排版、邏輯、修復、新增功能或個別測試 | 對修改的 JS 跑 ESLint，執行受影響的完整測試檔。沒有對應測試時補測或升級完整驗證 |
+| 完整 | 核心、共用工具、跨功能、高風險區、設定、依賴、驗證腳本、CI、影響不明，或合併至長期分支及發布前 | 對待交付的整合版本執行 `npm run check`，確認整體與四個核心門檻都通過 |
+
+- 涉及插值、長度限制、錯誤分類、提及、私密性或互動元件至少做定向驗證。純裝飾不逐字比對，保留明確的顯示需求、資料正確性與安全邊界。
+- 開發時可在 `--test` 後加 `--test-name-pattern='關於'` 定位單例。交付時移除過濾，確認目標案例確實執行。使用專案 Node 版本，清除外部設定覆寫，保留測試 fixture preload。
+- `npm run check` 已含 ESLint、全部測試與 coverage，同一版本不重複跑 `npm test`、`npm run lint` 或 `npm run test:coverage`。入口、scripts、module discovery 或依賴載入變更仍須另跑 `npm run test:smoke`。依賴檢查照下方規定。
+- 本機分級不改變 CI。局部通過不代表全套通過。完整檢查中途停止時，明列未執行的門檻。
+
+### 精簡測試輸出
+
+Codex 在專案根目錄的 Bash 優先使用以下函式，只執行所選等級的命令。成功回報摘要，失敗先看首個差異與統計。若截斷關鍵資訊，再聚焦失敗項或直接執行原命令。不要貼整份 TAP、覆蓋率表或敏感內容。
+
+```bash
+check_brief() (
+    log=$(mktemp) || exit 1
+    trap 'rm -f -- "$log"' EXIT
+    status=0
+    "$@" >"$log" 2>&1 || status=$?
+    if [ "$status" -eq 0 ]; then
+        grep -E '^(✓|# (tests|pass|fail|skipped|duration_ms) )' "$log" || echo 'OK'
+    else
+        if grep -q '^not ok ' "$log"; then
+            grep -A 18 -m 1 '^not ok ' "$log"
+            grep -E '^(not ok |# (tests|pass|fail|skipped) |Coverage gate)' "$log" | sed '1d' | tail -12
+        else
+            head -15 "$log"
+            tail -n +16 "$log" | tail -8
+        fi
+    fi
+    exit "$status"
+)
+
+unset MIYAKO_CONFIG_DIR
+# 定向範例，依實際影響替換檔案
+check_brief node --require ./test/setupConfig.js --test test/commandLifecycle.test.js
+# 完整驗證時改用 check_brief npm run check
+```
+
+### 必要保障
+
 - Coverage 門檻不可透過排除 production 檔案規避：整體 line/function/branch 分別至少 80%/80%/70%；`core/config.js`、`core/router.js`、`core/Reply.js`、`core/jsonRepository.js` 各自 line 至少 90%。
 - 外部 HTTP、Discord Client/REST、clock、filesystem root 與 child process 使用 fake/injected dependency；測試不得登入 Discord、發布／撤銷指令或呼叫真實第三方 API。
 - Config 變更測 strict/default/permission/path；Router/manifest 變更測 namespace、access、enabled catalog/intents；repository 與 scheduler 變更測 concurrency、rollback、abort、timeout、retry 與 idempotent stop。
@@ -110,7 +155,7 @@ npm run undeploy:guild
 
 - 行為變更有對應成功、驗證失敗、未知錯誤及必要 concurrency/lifecycle 測試。
 - Config example、README、catalog/routes、store registry 或備份說明已隨實際介面同步；不相關文件不要順手改寫。
-- `npm run check` 與所有適用的額外測試通過，`git diff --check` 無 whitespace error。
+- 依分級完成適用驗證與額外檢查，差異無空白錯誤。
 - 工作樹只包含本任務授權的變更，沒有 secret、runtime 資料、cache、binary、quarantine 或 legacy user data。
 - 最終回覆列出修改檔案、行為變化、實際驗證結果及仍存在的風險；不要只回報「完成」。
 
@@ -130,17 +175,63 @@ npm run undeploy:guild
 2. 確認行為邊界與資料所有權，再提出最小修改方案。優先沿用既有 factory、context、Reply、HTTP、scheduler、process manager 與 repository。
 3. 保留使用者既有工作樹變更；若範圍重疊且無法安全整合，先回報，不得覆寫。
 4. 只修改任務需要的檔案；不要因鄰近程式碼較舊而擴張成未授權重構。
-5. 以 fake dependency 補測並執行最小相關測試；完成後執行適用的完整 gate。
+5. 使用 fake dependency 補測，依本機分級驗證規則選擇命令並精簡輸出。
 6. 重讀 diff，檢查 lifecycle、access、customId、資料格式、secret、外部副作用與文件是否一致。
 7. 若本文件與程式碼實況衝突，指出具體檔案與差異；不得把推測當作規範。詳細架構若持續增長，可建議另建 `docs/ARCHITECTURE.md`，但不要自行建立。
+
+## 分支開發流程與命名
+
+`main` 保存已發布版本，`pre-release` 整合下一版本並進行測試與驗收。兩者都是長期分支。每條短期分支只處理一個可獨立交付的任務。
+
+### 選擇分支
+
+- 開工前用 `git status --short --branch` 和 `git branch -avv` 確認工作樹、基準版本與追蹤狀態。保留未提交的修改，避免帶到其他任務。
+- 同一任務的程式、測試、文件及驗收發現的退化問題沿用原分支。無關的既有 BUG、獨立功能或全專案文件另開分支。
+- 依下表選擇起點與合併目標。合併前檢查與目標分支的相容性，執行適用的測試與驗收。
+
+| 任務 | 從哪裡建立 | 合併目標 |
+| --- | --- | --- |
+| 獨立功能、一般修復、重構或文件維護 | `main` | `pre-release` |
+| 依賴尚未發布的整合內容，或修復整合後才出現的問題 | `pre-release` | `pre-release` |
+| 正式環境無法等到下次發布的緊急修復 | `main` | `main`，發布後同步回 `pre-release` |
+
+### 任務分支命名
+
+統一使用 `<類型>/<簡短英文描述>`。描述使用小寫英文字母與數字，單字間以連字號分隔（kebab-case）。Codex 與人工開發使用相同前綴，不加工具名稱。
+
+| 前綴 | 用途 | 範例 |
+| --- | --- | --- |
+| `feat/` | 新功能或擴充既有功能 | `feat/ai-chat` |
+| `fix/` | 一般 BUG 修復 | `fix/minecraft-hero-image` |
+| `hotfix/` | 正式環境緊急修復 | `hotfix/startup-crash` |
+| `refactor/` | 重構或架構調整 | `refactor/discord-components-v2` |
+| `perf/` | 效能改善 | `perf/music-cache` |
+| `docs/` | 獨立文件或開發規範 | `docs/branch-workflow` |
+| `test/` | 新增或改善測試 | `test/scheduler-concurrency` |
+| `chore/` | 例行維護或依賴更新 | `chore/update-discordjs` |
+| `ci/` | 持續整合或部署流程 | `ci/coverage-check` |
+| `style/` | 程式碼格式與排版 | `style/eslint-cleanup` |
+| `experiment/` | 技術驗證或實驗性功能 | `experiment/local-llm` |
+
+### 合併、發布與清理
+
+- 發布前先閱讀並遵循[發布規範](docs/RELEASE.md)。採語意化版本，正式版使用 `vX.Y.Z` 附註標籤，去掉 `v` 後須與 `package.json` 及 `package-lock.json` 的專案版本一致。
+- 每版在 `docs/releases/` 人工整理繁體中文版本說明，不直接引用提交紀錄。正式 Release 附白名單部署包及 SHA256 校驗檔。
+- 建立或推送標籤、公開 Release 均須使用者明確授權。推送正式版標籤會觸發 `.github/workflows/release.yml` 驗證並建立草稿，公開與部署須另行處理。不得移動或覆寫已發布標籤。
+
+- 小型功能與一般修復可用 squash merge。大型重構或分批驗收的任務建議用 merge commit 保留各批次紀錄。
+- `pre-release` 進入候選版本（RC）後，暫停合併新功能，只接受修復與發布所需的修改。其他功能可在各自的任務分支繼續開發。
+- 整合測試與驗收通過後，以 merge commit 將 `pre-release` 合併至 `main`。發布時在 `main` 的發布提交建立版本標籤，例如 `v4.1.0`。
+- 緊急修復走 `hotfix/*`，驗證後直接合併至 `main` 並發布。每次發布後都將 `main` 同步回 `pre-release`，能 fast-forward 就優先採用，已有分歧時用 merge commit。兩條長期分支之間不使用 squash merge。
+- 任務合併後，確認目標分支已包含預期變更且沒有未交付的工作，再清理本機與遠端任務分支。後續獨立修改另開新分支。
 
 ## Git 與提交
 
 - 修改前後檢查 `git status`；不要清除、reset、revert 或重寫不屬於本任務的變更。
 - `package-lock.json` 已受版本控制；依賴變更必須與 `package.json` 同步提交。
-- `config/`、`runtime/`、`.env` 與多數 legacy `assets/` 已忽略；不得使用 force-add。受追蹤的 Minecraft 預設圖示是例外。
+- `config/`、`runtime/`、`.env` 與多數 legacy `assets/` 已忽略；不得使用 force-add。Minecraft 預設圖示與遊戲簽到橫幅已受追蹤。
 - 只有使用者明確要求時才建立 commit 或 push；不要自行改寫歷史或執行 destructive Git 命令。
-- 待確認：儲存庫沒有 CONTRIBUTING、Git hook 或一致的 branch／commit message／release 規範；不要自行宣稱採用 Conventional Commits。
+- 分支前綴只用於分支命名。專案尚未統一 commit message 格式，不要自行宣稱採用 Conventional Commits。
 
 ## 待確認事項
 

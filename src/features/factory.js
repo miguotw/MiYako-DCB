@@ -11,7 +11,8 @@ const PREFIX_ROUTES = new Set([
     'select:package_panel_select_carrier_2', 'button:package_panel_extra_fields',
     'modal:package_panel_extra_fields_modal', 'button:temporary_voice_remove_page',
     'modal:game_checkin_credentials_modal', 'button:game_checkin_game_toggle',
-    'button:global_announcement_confirm', 'button:global_announcement_cancel'
+    'button:global_announcement_confirm', 'button:global_announcement_cancel',
+    'button:announcement_preview', 'button:raffle_preview', 'button:data_collection_preview'
 ]);
 
 const EXACT_VARIANTS = new Map([
@@ -92,15 +93,22 @@ function createFeature({ name, command, scope = 'public', intents = [], enabled 
         }] : [],
         interactions: command ? commandInteractions(command, access) : [],
         async start(context) {
-            if (started || !initializer) return;
+            if (!enabled || started || !initializer) return;
             const before = captureListeners(context.client);
             try {
-                const result = await initializer(context.client, context);
-                listeners = addedListeners(context.client, before);
-                cleanup = typeof result === 'function' ? result : result?.stop;
+                // 舊 initializer 只追蹤同步註冊。跨 await 的 listener 由 initializer 自行清理。
+                let pending;
+                try {
+                    pending = initializer(context.client, context);
+                } finally {
+                    listeners = addedListeners(context.client, before);
+                }
+                const result = await pending;
+                cleanup = typeof result === 'function' ? result : result?.stop?.bind(result);
                 started = true;
             } catch (error) {
-                for (const [event, listener] of addedListeners(context.client, before)) context.client.off(event, listener);
+                for (const [event, listener] of listeners) context.client.off(event, listener);
+                listeners = [];
                 throw error;
             }
         },

@@ -5,8 +5,9 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
+const { muteConsole } = require('./helpers/muteConsole');
 const { EventEmitter } = require('node:events');
-const { Collection, Events } = require('discord.js');
+const { Collection, ComponentType, Events, MessageFlags } = require('discord.js');
 const { loadConfig } = require('../core/config');
 const { createLogger } = require('../core/logger');
 const { createStoreRegistry } = require('../core/storeRegistry');
@@ -32,12 +33,7 @@ class FakeClient extends EventEmitter {
 
 const config = loadConfig();
 
-test.before(() => {
-    test.mock.method(console, 'log', () => {});
-    test.mock.method(console, 'error', () => {});
-});
-
-test.after(() => test.mock.restoreAll());
+muteConsole();
 
 test('logger facade 與四種 Discord logger listener 都可啟動並處理事件', async () => {
     const client = new FakeClient();
@@ -78,19 +74,110 @@ test('logger facade 與四種 Discord logger listener 都可啟動並處理事�
     assert.ok(client.eventNames().length >= 6);
 });
 
-test('member lifecycle 註冊加入離開通知，缺少 system channel 時安全略過', async () => {
+for (const [event, factory, invalid, valid, expected] of loggerCases()) {
+    test(`日誌 ${event} 略過不完整事件，正常事件只記錄一次並可停止`, async () => {
+        const client = new FakeClient();
+        const modules = { ...config.modules, message: { enable: { create: true, update: true, delete: true } } };
+        const stop = factory({ ...config, modules })(client);
+        const [listener] = client.listeners(event);
+        console.log.mock.resetCalls();
+        for (const args of invalid) await listener(...args);
+        assert.equal(console.log.mock.callCount(), 0);
+        await listener(...valid);
+        assert.equal(console.log.mock.callCount(), 1);
+        assert.match(console.log.mock.calls[0].arguments[0], expected);
+        stop();
+        assert.equal(client.listenerCount(event), 0);
+    });
+}
+
+function loggerCases() {
+    const user = { username: 'Alice', tag: 'Alice', bot: false };
+    const channel = { name: 'room', id: '1' };
+    const member = { user, guild: { name: 'Guild' }, roles: { cache: new Collection() } };
+    const message = { author: user, channel, content: 'hello' };
+    const bot = { ...message, author: { ...user, bot: true } };
+    const partial = { ...message, author: null };
+    const edited = { ...message, content: 'edited' };
+    const left = { member: null, channel: null };
+    return [
+        [Events.VoiceStateUpdate, createVoiceLogger, [[{ channel }, left]],
+            [{ member, channel }, left], /Alice 離開了語音頻道「room」/],
+        [Events.MessageCreate, createMessageLogger, [[partial], [bot], [{ ...message, channel: null }]], [message], /Alice .*發送了訊息: hello/],
+        [Events.MessageDelete, createMessageLogger, [[partial], [bot]], [message], /Alice .*刪除了訊息: hello/],
+        [Events.MessageUpdate, createMessageLogger,
+            [[partial, { ...edited, author: null }], [bot, edited], [partial, bot], [message, message], [{ ...message, content: null }, edited]],
+            [partial, edited], /Alice .*編輯了訊息:.*hello.*edited/s],
+        [Events.GuildMemberAdd, createMemberLogger, [[{ ...member, user: null }]], [member], /Alice 已加入/],
+        [Events.GuildMemberRemove, createMemberLogger, [[{ ...member, guild: null }]], [member], /Alice 已離開/],
+        [Events.GuildMemberUpdate, createRoleLogger,
+            [[{}, member], [member, { ...member, roles: {} }], [member, { ...member, user: null }]],
+            [member, member], /Alice 擁有的身分組/]
+    ];
+}
+
+test('member lifecycle 在系統頻道發送加入與離開的 V2 卡片，缺少系統頻道時略過', async () => {
     const client = new FakeClient();
-    createMemberLifecycle(config)(client);
+    const emoji = { join: '👋', leave: '🍀' };
+    const messages = { join: ['歡迎！ @everyone <@123456789012345678>'], leave: ['下次見！'] };
+    createMemberLifecycle({
+        ...config,
+        modules: { ...config.modules, member: { ...config.modules.member, emoji, message: messages } }
+    })(client);
     const sent = [];
+    const avatar = 'https://example.test/avatar.png';
     const member = {
-        user: { username: 'NewUser', displayAvatarURL: () => 'https://example.test/avatar.png' },
-        guild: { name: 'Guild', systemChannel: { send: async payload => sent.push(payload) } }
+        user: { username: 'New_User', displayAvatarURL: () => avatar },
+        guild: { name: 'Guild *Name*', systemChannel: { send: async payload => sent.push(payload) } }
     };
     client.emit(Events.GuildMemberAdd, member);
     client.emit(Events.GuildMemberRemove, member);
     client.emit(Events.GuildMemberAdd, { ...member, guild: { ...member.guild, systemChannel: null } });
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(sent.length, 2);
+
+    const notices = [
+        { title: '### 👋 ┃ 歡迎新成員！', action: '加入', message: messages.join[0] },
+        { title: "### 🍀 ┃ 成員離開 (；′⌒')", action: '離開', message: messages.leave[0] }
+    ];
+    for (const [index, { title, action, message }] of notices.entries()) {
+        const payload = sent[index];
+        assert.equal(payload.flags, MessageFlags.IsComponentsV2);
+        assert.deepEqual(payload.allowedMentions, { parse: [] });
+        assert.equal(payload.embeds, undefined);
+        assert.equal(payload.content, undefined);
+        assert.equal(payload.components.length, 1);
+        const card = payload.components[0].toJSON();
+        assert.equal(card.type, ComponentType.Container);
+        assert.equal(card.accent_color, config.embed.color.default);
+        assert.equal(card.components.length, 1);
+        const [section] = card.components;
+        assert.equal(section.type, ComponentType.Section);
+        assert.equal(section.accessory.type, ComponentType.Thumbnail);
+        assert.equal(section.accessory.media.url, avatar);
+        assert.deepEqual(section.components.map(component => component.type), Array(3).fill(ComponentType.TextDisplay));
+        assert.deepEqual(section.components.map(component => component.content), [
+            title,
+            `**New\\_User** 已${action} **Guild \\*Name\\***！`,
+            `-# ${message}`
+        ]);
+    }
+});
+
+test('member lifecycle 記錄系統頻道發送失敗', async () => {
+    const client = new FakeClient();
+    createMemberLifecycle(config)(client);
+    const member = {
+        user: { username: 'NewUser', displayAvatarURL: () => 'https://example.test/avatar.png' },
+        guild: { name: 'Guild', systemChannel: { send: async () => { throw new Error('channel unavailable'); } } }
+    };
+    const previousLogCount = console.log.mock.callCount();
+    const [listener] = client.listeners(Events.GuildMemberAdd);
+    await listener(member);
+    const logs = console.log.mock.calls.slice(previousLogCount);
+    assert.equal(logs.length, 1);
+    assert.match(logs[0].arguments[0], /ERROR.*無法發送歡迎訊息至「Guild」/);
+    assert.match(logs[0].arguments[0], /channel unavailable/);
 });
 
 test('manifest lifecycle 只啟動一次、追蹤新增 listener 並在停止時清除', async () => {
@@ -178,4 +265,40 @@ test('deadline feature manifest 可在空 repository 啟動並反向停止', asy
         await manifest.start(context);
         await manifest.stop(context);
     }
+});
+
+test('成員通知及四種 logger 可獨立清理並保留同事件的外部 listener', () => {
+    const client = new FakeClient();
+    const external = () => {};
+    client.on(Events.GuildMemberAdd, external);
+    for (const create of [createMemberLifecycle, createMemberLogger, createMessageLogger, createRoleLogger, createVoiceLogger]) {
+        const stop = create(config)(client);
+        stop();
+        stop();
+        assert.deepEqual(client.eventNames(), [Events.GuildMemberAdd]);
+        assert.deepEqual(client.listeners(Events.GuildMemberAdd), [external]);
+    }
+});
+
+test('部分註冊失敗回滾，非同步啟動期間加入的外部 listener 保留', async () => {
+    const client = new FakeClient();
+    const external = () => {};
+    const feature = createFeature({
+        name: 'partial',
+        initializer: async value => {
+            value.on('custom', () => {});
+            await Promise.resolve();
+            throw new Error('partial failure');
+        }
+    });
+    const starting = feature.start({ client });
+    client.on('custom', external);
+    await assert.rejects(starting, /partial failure/);
+    assert.deepEqual(client.listeners('custom'), [external]);
+
+    client.on('newListener', event => {
+        if (event === Events.GuildMemberRemove) throw new Error('registration failed');
+    });
+    assert.throws(() => createMemberLifecycle(config)(client), /registration failed/);
+    assert.equal(client.listenerCount(Events.GuildMemberAdd), 0);
 });

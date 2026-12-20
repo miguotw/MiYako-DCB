@@ -1,10 +1,88 @@
 const path = require('path');
-const fs = require('fs');
-const { SlashCommandBuilder, EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } = require('discord.js');
+const {
+    SlashCommandBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle,
+    ContainerBuilder, MediaGalleryBuilder, MediaGalleryItemBuilder, MessageFlags,
+    SectionBuilder, SeparatorBuilder, TextDisplayBuilder, ThumbnailBuilder, escapeMarkdown
+} = require('discord.js');
 const { createLogTools } = require('../../core/sendLog');
 const { createReplyTools } = require('../../core/Reply');
 const { PROJECT_ROOT } = require('../../core/config');
 const { getServerStatus } = require('../../util/getServerStatus');
+const { MAX_MESSAGE_TEXT_LENGTH, addTextDisplaysWithOverflow } = require('../../util/textDisplay');
+
+const HERO_LIMIT = 2 * 1024 * 1024;
+const HERO_FILE = 'minecraft-hero.png';
+const PNG_HEADER = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
+const PNG_END = Buffer.from('0000000049454e44ae426082', 'hex');
+
+async function fetchProfile(input, { http, signal }) {
+    signal?.throwIfAborted();
+    const timeout = AbortSignal.timeout(6000);
+    const options = {
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+        maxContentLength: 65536, maxRedirects: 0
+    };
+    let id = input;
+    let profile;
+    try {
+        if (/^\w{1,16}$/.test(input)) {
+            const lookup = await http.get(`https://api.mojang.com/users/profiles/minecraft/${input}`, options);
+            if (lookup.status === 204) return null;
+            id = lookup.data?.id;
+        }
+        if (!/^[a-f0-9]{32}$/i.test(id)) throw new Error('Mojang 回傳的 UUID 格式錯誤。');
+        const response = await http.get(`https://sessionserver.mojang.com/session/minecraft/profile/${id}`, options);
+        if (response.status === 204) return null;
+        profile = response.data;
+    } catch (error) {
+        signal?.throwIfAborted();
+        if (error.response?.status === 404) return null;
+        throw error;
+    }
+    signal?.throwIfAborted();
+    if (profile?.id !== id || !/^\w{1,16}$/.test(profile?.name || '')) {
+        throw new Error('Mojang 玩家資料不完整。');
+    }
+    const value = profile.properties?.find(item => item.name === 'textures')?.value;
+    let textures;
+    try {
+        textures = JSON.parse(Buffer.from(value, 'base64').toString('utf8')).textures;
+        if (!textures || typeof textures !== 'object' || Array.isArray(textures)) throw new Error();
+    } catch {
+        throw new Error('Mojang 外觀資料格式錯誤。');
+    }
+    const uuid = id.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5');
+    const model = !textures.SKIN ? '預設外觀' :
+        textures.SKIN.metadata?.model === 'slim' ? '纖細型 (Alex)' : '經典型 (Steve)';
+    return { name: profile.name, uuid, model };
+}
+
+function playerLink(label, url) {
+    return new ButtonBuilder().setLabel(label).setStyle(ButtonStyle.Link).setURL(url);
+}
+
+async function fetchHero(player, { http, signal }) {
+    signal?.throwIfAborted();
+    const timeout = AbortSignal.timeout(4000);
+    let data;
+    try {
+        ({ data } = await http.get(`https://mc-heads.net/body/${player}`, {
+            responseType: 'arraybuffer', maxContentLength: HERO_LIMIT, maxRedirects: 0,
+            signal: signal ? AbortSignal.any([signal, timeout]) : timeout
+        }));
+    } catch (error) {
+        signal?.throwIfAborted();
+        if (!timeout.aborted && !error.isAxiosError) throw error;
+        return null;
+    }
+    // 避免將錯誤頁或截斷的回應當成圖片交給 Discord。
+    if (Buffer.isBuffer(data) && data.length >= 57 && data.length <= HERO_LIMIT
+        && data.subarray(0, PNG_HEADER.length).equals(PNG_HEADER)
+        && data.subarray(-PNG_END.length).equals(PNG_END)) {
+        return data;
+    }
+    return null;
+}
 
 // 導入設定檔內容
 function createCommand(config) {
@@ -47,7 +125,7 @@ const command = {
                             .setDescription('手動輸入伺服器 IP 位址')
                             .setRequired(false))),
 
-    async execute(interaction, _context) {
+    async execute(interaction, context = {}) {
         const subcommand = interaction.options.getSubcommand();
 
         //啟用延遲回覆
@@ -55,33 +133,48 @@ const command = {
 
         if (subcommand === '玩家外觀資訊') {
             try {
-                const playerName = interaction.options.getString('玩家名稱');
+                const playerName = interaction.options.getString('玩家名稱').trim();
+                const input = /^[a-f0-9]{8}(-?)[a-f0-9]{4}\1[a-f0-9]{4}\1[a-f0-9]{4}\1[a-f0-9]{12}$/i.test(playerName)
+                    ? playerName.replaceAll('-', '').toLowerCase() : playerName;
+                if (!/^\w{1,16}$|^[a-f0-9]{32}$/i.test(input)) {
+                    return validationReply(interaction, '請輸入有效的 Minecraft 玩家名稱。');
+                }
 
-                // 發送執行指令的摘要到 sendLog
                 sendLog(interaction.client, `💾 ${interaction.user.tag} 執行了指令：/麥塊 外觀(${playerName})`, "INFO");
+                const profile = await fetchProfile(input, context);
+                if (!profile) return validationReply(interaction, '找不到這位 Minecraft 玩家。');
+                const { name, uuid, model } = profile;
+                const hero = await fetchHero(name, context);
+                const row = new ActionRowBuilder().addComponents(playerLink('下載外觀', `https://mc-heads.net/download/${name}`));
+                row.addComponents(playerLink('查看 NameMC', `https://namemc.com/profile/${uuid}`));
 
-                const Starlight_Skin = `https://starlightskins.lunareclipse.studio/render/default/${playerName}/full`;
-                const Minotar_Avatar = `https://minotar.net/avatar/${playerName}/64.png`;
-                const Minotar_Download = `https://minotar.net/download/${playerName}`;
-            
-                // 創建嵌入訊息
-                const embed = new EmbedBuilder()
-                    .setColor(EMBED_COLOR)
-                    .setTitle(`${EMBED_EMOJI} ┃ 玩家外觀 - ${playerName}`)
-                    .setThumbnail(Minotar_Avatar)
-                    .setImage(Starlight_Skin)
-                    .setFooter({ text: '使用 Minotar 與 StarLight Skins API' });
+                const header = new SectionBuilder()
+                    .addTextDisplayComponents(
+                        new TextDisplayBuilder().setContent(`### ${EMBED_EMOJI} ┃ 玩家資訊 - ${escapeMarkdown(name)}`),
+                        new TextDisplayBuilder().setContent(`**UUID**：||${uuid}||`),
+                        new TextDisplayBuilder().setContent(`**模型**：${model}`)
+                    )
+                    .setThumbnailAccessory(new ThumbnailBuilder()
+                        .setURL(`https://mc-heads.net/avatar/${name}/64`)
+                        .setDescription(`${name} 的頭像`));
+                const card = new ContainerBuilder()
+                    .setAccentColor(EMBED_COLOR)
+                    .addSectionComponents(header);
+                if (hero) {
+                    card.addMediaGalleryComponents(new MediaGalleryBuilder().addItems(
+                        new MediaGalleryItemBuilder().setURL(`attachment://${HERO_FILE}`).setDescription(`${name} 的全身外觀`)
+                    ));
+                } else {
+                    card.addTextDisplayComponents(new TextDisplayBuilder().setContent('暫時無法載入全身圖，仍可下載外觀。'));
+                }
+                card.addTextDisplayComponents(new TextDisplayBuilder().setContent('-# 使用 Mojang 與 MCHeads API'));
 
-                // 創建下載按鈕
-                const row = new ActionRowBuilder()
-                    .addComponents(
-                        new ButtonBuilder()
-                            .setLabel(`下載 ${playerName} 的外觀`)
-                            .setStyle(ButtonStyle.Link)
-                            .setURL(Minotar_Download)
-                    );
-
-                await interaction.editReply({ embeds: [embed], components: [row] });
+                await interaction.editReply({
+                    flags: MessageFlags.IsComponentsV2,
+                    components: [card, row],
+                    files: hero ? [{ attachment: hero, name: HERO_FILE }] : [],
+                    allowedMentions: { parse: [] }
+                });
 
             } catch (error) {
                 // 錯誤處理
@@ -89,76 +182,70 @@ const command = {
             };
             
         } else if (subcommand === '伺服器狀態資訊') {
-            let ServerStatusIcon = null;
             try {
                 // 優先使用「選擇預設伺服器」，若未選擇則使用「輸入伺服器位址」
                 const serverIP = interaction.options.getString('選擇預設伺服器') || interaction.options.getString('輸入伺服器位址');
         
                 // 沒有填入必要參數時的回應
                 if (!serverIP) {
-                    return validationReply(interaction, '**請選擇預設伺服器或手動輸入伺服器 IP 位址！**');
+                    return validationReply(interaction, '請選擇預設伺服器或手動輸入伺服器 IP 位址！');
                 }
         
                 // 發送執行指令的摘要到 sendLog
-                sendLog(interaction.client, `💾 ${interaction.user.tag} 執行了指令：/麥塊 伺服器位址(${serverIP})`, "INFO");
+                sendLog(interaction.client, `💾 ${interaction.user.tag} 執行了指令：/麥塊 伺服器狀態資訊`, 'INFO');
                 
-                // 使用 mcstatus.io API 獲取伺服器狀態
-                const serverStatus = await getServerStatus(serverIP);
+                const serverStatus = await getServerStatus(serverIP, context.http);
                 const { ServerStatusMOTD, ServerStatusPlayersOnline, ServerStatusOnline, ServerStatusVersionName, ServerStatusVersionProtocol, ServerStatusHostname, ServerStatusIP, ServerStatusPlayersList, ServerStatusDiagnostic } = serverStatus;
-                ServerStatusIcon = serverStatus.ServerStatusIcon;
 
                 if (ServerStatusDiagnostic) {
                     sendLog(
                         interaction.client,
-                        `⚠️ Minecraft 伺服器未回應，但已回傳可取得的資訊：${serverIP}（${ServerStatusDiagnostic}）`,
+                        '⚠️ Minecraft 伺服器未回應，但已回傳可取得的資訊。',
                         'WARN'
                     );
                 }
         
-                // 創建嵌入訊息
-                const embed = new EmbedBuilder()
-                    .setColor(EMBED_COLOR)
-                    .setTitle(`${EMBED_EMOJI} ┃ 伺服器狀態 - ${serverIP}`)
-                    .setDescription(ServerStatusMOTD)
-                    .addFields(
-                        { name: '遊戲版本', value: ServerStatusVersionName, inline: true },
-                        { name: '協定版本', value: ServerStatusVersionProtocol, inline: true },
-                        { name: '線上模式', value: ServerStatusOnline, inline: true },
-                        { name: '玩家在線', value: ServerStatusPlayersOnline, inline: true },
-                        { name: '主機名稱', value: ServerStatusHostname, inline: true },
-                        { name: '真實位址', value: `||${ServerStatusIP}||`, inline: true },
-                        { name: '線上玩家', value: ServerStatusPlayersList, inline: false }
-                    );
+                const icon = serverStatus.ServerStatusIcon ?? path.join(PROJECT_ROOT, 'assets', 'minecraft', 'default_icon.png');
+                const iconFileName = serverStatus.ServerStatusIcon ? 'server_icon.png' : 'default_icon.png';
+                const title = `### ${EMBED_EMOJI} ┃ 伺服器狀態 - ${escapeMarkdown(serverIP)}`;
+                const details = [
+                    `**遊戲版本**：${escapeMarkdown(ServerStatusVersionName)}`,
+                    `**協定版本**：${ServerStatusVersionProtocol}`,
+                    `**線上模式**：${ServerStatusOnline}`,
+                    `**主機名稱**：${escapeMarkdown(ServerStatusHostname)}`,
+                    `**真實位址**：||${escapeMarkdown(ServerStatusIP)}||`,
+                    `**玩家在線**：${ServerStatusPlayersOnline}`
+                ];
+                const players = `**線上玩家**：${ServerStatusPlayersList}`;
+                const source = '-# 使用 mcsrvstat.us API';
+                const reservedLength = details.reduce((length, detail) => length + detail.length, title.length + source.length);
+                const fitsInline = reservedLength + ServerStatusMOTD.length + players.length <= MAX_MESSAGE_TEXT_LENGTH;
+                const header = new SectionBuilder()
+                    .addTextDisplayComponents(new TextDisplayBuilder().setContent(title))
+                    .setThumbnailAccessory(new ThumbnailBuilder().setURL(`attachment://${iconFileName}`).setDescription('Minecraft 伺服器圖示'));
+                if (fitsInline) header.addTextDisplayComponents(new TextDisplayBuilder().setContent(ServerStatusMOTD));
 
-                // 檢查 ServerStatusIcon 是否存在
-                let iconPath = ServerStatusIcon;
-                if (!iconPath || !fs.existsSync(iconPath)) {
-                    // 使用預設圖標
-                    iconPath = path.join(PROJECT_ROOT, 'assets', 'minecraft', 'default_icon.png');
-                    if (!fs.existsSync(iconPath)) {
-                        throw new Error('預設圖標文件不存在！');
-                    }
-                }
-
-                // 設置縮略圖並發送文件
-                const iconFileName = path.basename(iconPath);
-                embed.setThumbnail(`attachment://${iconFileName}`);
-                await interaction.editReply({ 
-                    embeds: [embed], 
-                    files: [{
-                        attachment: iconPath,
-                        name: iconFileName // 確保文件名正確
-                    }]
+                const card = new ContainerBuilder()
+                    .setAccentColor(EMBED_COLOR)
+                    .addSectionComponents(header)
+                    .addSeparatorComponents(new SeparatorBuilder())
+                    .addTextDisplayComponents(...details.map(detail => new TextDisplayBuilder().setContent(detail)));
+                const extraFiles = fitsInline
+                    ? addTextDisplaysWithOverflow(card, [players], reservedLength + ServerStatusMOTD.length, 'minecraft-status.txt')
+                    : addTextDisplaysWithOverflow(card, [ServerStatusMOTD, players], reservedLength, 'minecraft-status.txt');
+                card.addTextDisplayComponents(new TextDisplayBuilder().setContent(source));
+                await interaction.editReply({
+                    flags: MessageFlags.IsComponentsV2,
+                    components: [card],
+                    allowedMentions: { parse: [] },
+                    files: [{ attachment: icon, name: iconFileName }, ...extraFiles]
                 });
             } catch (error) {
                 // 如果伺服器不是 Minecraft 伺服器或無法連接
-                if (error.publicMessage) return validationReply(interaction, `**${error.publicMessage}**`);
-                return errorReply(interaction, error, { context: '查詢 Minecraft 伺服器狀態' });
-            } finally {
-                // 如果是臨時文件（ServerStatusIcon），則刪除
-                if (ServerStatusIcon && fs.existsSync(ServerStatusIcon)) {
-                    fs.unlinkSync(ServerStatusIcon);
-                }
+                if (error.publicMessage) return validationReply(interaction, error.publicMessage);
+                // 第三方診斷與 Discord 錯誤可能包含完整位址、編碼 URL 或回覆內容。
+                const safeError = new Error('無法完成 Minecraft 伺服器狀態查詢。', { cause: error });
+                return errorReply(interaction, safeError, { context: '查詢 Minecraft 伺服器狀態' });
             }
         }
     }

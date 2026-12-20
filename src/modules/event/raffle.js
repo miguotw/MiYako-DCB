@@ -6,7 +6,7 @@ const { createRaffleViews } = require('../../../util/raffleViews');
 
 function createRaffleDeadlineCoordinator(config) {
     const { sendLog } = createLogTools(config);
-    const { createRaffleEmbed, participationRow } = createRaffleViews(config);
+    const { createRafflePayload } = createRaffleViews(config);
     const handles = new Map();
     let context;
     let repository;
@@ -47,10 +47,7 @@ function createRaffleDeadlineCoordinator(config) {
             return;
         }
         const drawn = raffle.status === 'drawnPendingSync';
-        await message.edit({
-            embeds: [createRaffleEmbed(raffle, drawn)],
-            components: participationRow(raffle, true)
-        });
+        await message.edit(createRafflePayload(raffle, message));
         await repository.remove(guildID, raffleID);
         sendLog(context.client, drawn
             ? `✅ 抽選 ${raffleID} 已完成，共抽出 ${raffle.winners.length} 位。`
@@ -72,6 +69,9 @@ function createRaffleDeadlineCoordinator(config) {
             name,
             deadlineAt,
             timeoutMs: 25_000,
+            onComplete: completed => {
+                if (handles.get(name) === completed) handles.delete(name);
+            },
             run: () => process(String(raffle.guildID), String(raffle.id))
         });
         handles.set(name, handle);

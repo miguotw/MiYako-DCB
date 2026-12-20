@@ -5,23 +5,23 @@
  * yt-dlp/ffmpeg 工作集中在 `util/ytDlpManager`。每個 guild 只有一個有效面板，
  * 舊面板會被停用，避免兩組按鈕同時修改同一播放序列。
  */
-const {
-    SlashCommandBuilder, EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle,
-    ModalBuilder, TextInputBuilder, TextInputStyle, MessageFlags, StringSelectMenuBuilder
-} = require('discord.js');
+const { SlashCommandBuilder, MessageFlags } = require('discord.js');
+const { createMusicViews } = require('../../util/musicViews');
+const { createAvatarLoader } = require('../../util/musicAvatar');
+const { createMusicSnapshotWriter } = require('../../util/musicSnapshotWriter');
 const { createReplyTools } = require('../../core/Reply');
 const { createLogTools } = require('../../core/sendLog');
 const {
     extractTracks, prepareLiveTrack, downloadTrack, deleteTrackFile, cleanupOrphanedCache
 } = require('../../util/ytDlpManager');
-const { getGuildState, enqueue, summonToVoiceChannel, togglePause, skipCurrent, isCurrentPanel, elapsedSeconds, restoreGuildState, removeQueuedTracks, clearQueue, beginTrackPreparation, endTrackPreparation } = require('../../util/musicPlayer');
+const { guildStates, getGuildState, enqueue, summonToVoiceChannel, togglePause, skipCurrent, isCurrentPanel, restoreGuildState, removeQueuedTracks, clearQueue, beginTrackPreparation, endTrackPreparation } = require('../../util/musicPlayer');
 const { createMusicRepository } = require('../../util/musicRepository');
+const { missingDiscordResource } = require('../../util/discordResource');
 const {
-    formatDuration, getUploadYear, createProgressBar, paginateQueue,
     isMusicValidationError, musicValidationError
 } = require('../../util/musicHelpers');
 
-function createCommand(config) {
+function createCommand(config, { resolveTracks = extractTracks, download = downloadTrack } = {}) {
 const { errorReply, validationReply } = createReplyTools(config);
 const { sendLog } = createLogTools(config);
 const configCommands = config.commands;
@@ -36,6 +36,7 @@ const OPTIONS = {
     allowPlaylists: MUSIC_CONFIG.allowPlaylists === true,
     maxPlaylistTracks: Math.min(Math.max(Number(MUSIC_CONFIG.maxPlaylistTracks) || 25, 1), 100),
     allowLiveStreams: MUSIC_CONFIG.allowLiveStreams !== false,
+    maxConcurrentPreparationsPerGuild: MUSIC_CONFIG.maxConcurrentPreparationsPerGuild ?? 2,
     maxConcurrentYtDlpProcesses: Math.min(Math.max(Number(MUSIC_CONFIG.maxConcurrentYtDlpProcesses) || 3, 1), 10),
     liveReconnectWindowSeconds: Math.min(Math.max(Number(MUSIC_CONFIG.liveReconnectWindowSeconds) || 120, 10), 600),
     panelUpdateSeconds: Number(MUSIC_CONFIG.panelUpdateSeconds) || 10,
@@ -45,14 +46,10 @@ const OPTIONS = {
     maxFileSizeBytes: (Number(MUSIC_CONFIG.maxFileSizeMiB) || 256) * 1024 ** 2,
     maxCacheSizeBytes: (Number(MUSIC_CONFIG.maxCacheSizeMiB) || 2048) * 1024 ** 2
 };
-const COLOR = config.embed.color.default;
-const SUCCESS_COLOR = config.embed.color.success;
-const ERROR_COLOR = config.embed.color.error;
+const { createButtons, createPanelPayload, createMusicPayload, createQueuePayload, createDownloadPayload, createClearQueueModal, createMusicRequestModal, disablePanel } = createMusicViews(config);
 const SUCCESS_EMOJI = config.emoji.success;
 const ERROR_EMOJI = config.emoji.error;
-const LOADING_EMOJI = config.emoji.loading;
 const EMOJI = MUSIC_CONFIG.emoji || '🎵';
-const QUEUE_TITLE_MAX_LENGTH = Math.min(Math.max(Number(MUSIC_CONFIG.queueTitleMaxLength) || 25, 1), 97);
 const repositories = new WeakMap();
 const snapshotWriters = new WeakMap();
 const hooksByContext = new WeakMap();
@@ -80,106 +77,9 @@ function withGuildLock(guildID, operation) {
 
 function snapshotWriter(context) {
     if (snapshotWriters.has(context.store)) return snapshotWriters.get(context.store);
-    const states = new Map();
-    const musicRepository = repository(context);
-    async function flush(guildID) {
-        const entry = states.get(guildID);
-        if (!entry || !entry.dirty) return entry?.flushPromise;
-        if (entry.flushPromise) return entry.flushPromise.then(() => entry.dirty ? flush(guildID) : undefined);
-        if (entry.timer) clearTimeout(entry.timer);
-        entry.timer = null;
-        entry.dirty = false;
-        const revision = entry.revision;
-        const snapshot = entry.snapshot;
-        entry.flushPromise = (snapshot
-            ? musicRepository.saveQueue(guildID, snapshot)
-            : musicRepository.deleteQueue(guildID)
-        ).then(() => {
-            const settled = entry.waiters.filter(waiter => waiter.revision <= revision);
-            entry.waiters = entry.waiters.filter(waiter => waiter.revision > revision);
-            for (const waiter of settled) waiter.resolve();
-        }).catch(error => {
-            const settled = entry.waiters.filter(waiter => waiter.revision <= revision);
-            entry.waiters = entry.waiters.filter(waiter => waiter.revision > revision);
-            for (const waiter of settled) waiter.reject(error);
-            throw error;
-        }).finally(() => {
-            entry.flushPromise = null;
-        });
-        return entry.flushPromise;
-    }
-    function schedule(guildID, snapshot, { immediate = false } = {}) {
-        let entry = states.get(guildID);
-        if (!entry) {
-            entry = {
-                snapshot: null,
-                timer: null,
-                dirty: false,
-                revision: 0,
-                flushPromise: null,
-                waiters: []
-            };
-            states.set(guildID, entry);
-        }
-        entry.snapshot = snapshot;
-        entry.dirty = true;
-        entry.revision += 1;
-        const completion = new Promise((resolve, reject) => {
-            entry.waiters.push({ revision: entry.revision, resolve, reject });
-        });
-        if (immediate) void flush(guildID).catch(() => {});
-        else if (!entry.timer) {
-            entry.timer = setTimeout(() => {
-                entry.timer = null;
-                void flush(guildID).catch(() => {});
-            }, 250);
-            entry.timer.unref?.();
-        }
-        return completion;
-    }
-    const writer = { schedule, flushAll: () => Promise.all([...states.keys()].map(flush)) };
+    const writer = createMusicSnapshotWriter(repository(context));
     snapshotWriters.set(context.store, writer);
     return writer;
-}
-
-// Discord 元件與主面板建構 --------------------------------------------------
-
-/** 根據播放狀態建立主面板按鈕；disabled 用於讓被取代的舊面板失效。 */
-function createButtons(state, disabled = false) {
-    return [
-        new ActionRowBuilder().addComponents(
-            new ButtonBuilder().setCustomId('music_request').setLabel('點播').setStyle(ButtonStyle.Success).setDisabled(disabled),
-            new ButtonBuilder().setCustomId('music_play_next').setLabel('插播').setStyle(ButtonStyle.Success).setDisabled(disabled || !state?.current || !state?.queue?.length),
-            new ButtonBuilder().setCustomId('music_pause').setLabel(state?.paused ? '繼續' : '暫停').setStyle(ButtonStyle.Primary).setDisabled(disabled || !state?.current),
-            new ButtonBuilder().setCustomId('music_skip').setLabel('跳過').setStyle(ButtonStyle.Danger).setDisabled(disabled || !state?.current)
-        ),
-        new ActionRowBuilder().addComponents(
-            new ButtonBuilder().setCustomId('music_queue_open:0').setLabel('播放序列').setStyle(ButtonStyle.Secondary).setDisabled(disabled || !state?.queue?.length),
-            new ButtonBuilder().setCustomId('music_summon').setLabel('召喚加入').setStyle(ButtonStyle.Secondary).setDisabled(disabled)
-        )
-    ];
-}
-
-function createPanelEmbed(state) {
-    const embed = new EmbedBuilder().setColor(COLOR).setTitle(`${EMOJI} ┃ 音樂 - 管理面板`);
-    if (!state.current) return embed.setDescription('目前沒有播放中的音樂，使用下方按鈕加入歌曲。\n> 支援 [YouTube](https://www.youtube.com/) 影片、撥放清單、直播連結及標題搜尋。\n> 支援 [Bilibili](https://www.bilibili.com/) 影片連結。');
-    const track = state.current;
-    const upcoming = state.queue.slice(0, 5).map((item, index) => `${String(index + 1).padStart(2, '0')}. [${truncateTitle(item.title)}](${item.url}) ${formatTrackLength(item)} · ${item.requestedBy ? `<@${item.requestedBy}>` : '未知點播者'}`).join('\n');
-    embed.setDescription(`**[${track.title}](${track.url})** · ${track.requestedBy ? `<@${track.requestedBy}>` : '未知點播者'}`)
-        .addFields(track.playbackType === 'live'
-            ? [
-                { name: '直播狀態', value: liveStatusLabel(state), inline: false },
-                { name: '頻道', value: track.channel, inline: true },
-                { name: '來源', value: 'YouTube', inline: true }
-            ]
-            : [
-                { name: state.paused ? '已暫停' : '播放進度', value: `\`${formatElapsedTime(Math.min(elapsedSeconds(state), track.duration))} ${createProgressBar(elapsedSeconds(state), track.duration, 27)} ${formatDuration(track.duration)}\`` },
-                { name: '藝人', value: track.channel, inline: true },
-                { name: '年份', value: getUploadYear(track.uploadDate), inline: true }
-            ]);
-    if (upcoming) embed.addFields({ name: '接下來', value: upcoming });
-    if (track.thumbnail) embed.setImage(track.thumbnail);
-    return embed;
 }
 
 /** 建立 player 反向更新 UI 的 hooks，避免底層播放器直接依賴指令模組。 */
@@ -204,39 +104,40 @@ function createHooks(client, context) {
         })().finally(() => { ui.running = false; });
         return ui.promise;
     }
+    const avatars = createAvatarLoader(context, state => hooks.updatePanel(state));
     const hooks = {
+        avatar: avatars.get,
         async replacePanel(state) {
-            return editSingleFlight(state, async () => {
-                if (state.panelMessage) await state.panelMessage.edit({ components: createButtons(state, true) }).catch(() => {});
+            await editSingleFlight(state, async () => {
+                if (state.panelMessage) await disablePanel(state, state.panelMessage);
                 if (!state.panelChannel?.send) return;
-                state.panelMessage = await state.panelChannel.send({ embeds: [createPanelEmbed(state)], components: createButtons(state) });
+                state.panelMessage = await state.panelChannel.send(createPanelPayload(state, null, avatars.get(state)));
                 await repository(context).savePanel(state.guildID, state.panelMessage);
             });
+            avatars.load(state);
         },
         async updatePanel(state) {
             return editSingleFlight(state, async () => {
                 if (!state.panelMessage) return;
-                await state.panelMessage.edit({ embeds: [createPanelEmbed(state)], components: createButtons(state) }).catch(() => {});
+                await state.panelMessage.edit(createPanelPayload(state, state.panelMessage, avatars.get(state))).catch(() => {});
             });
         },
         async notifyError(state, track, error) {
             const isLive = track.playbackType === 'live';
             sendLog(state.panelMessage?.client, `${ERROR_EMOJI} ${isLive ? '直播已結束或無法恢復' : '播放歌曲失敗'}：${track.title}`, isLive ? 'WARN' : 'ERROR', error);
-            await state.panelChannel?.send?.({ embeds: [createActionEmbed(
+            await state.panelChannel?.send?.(createMusicPayload(
                 `${ERROR_EMOJI} ┃ ${isLive ? '直播已結束' : '播放歌曲失敗'}`,
-                `${isLive ? '直播已結束或無法恢復' : '無法播放'} **${track.title}**，已嘗試播放下一首。`,
-                ERROR_COLOR
-            )] }).catch(() => {});
+                [`${isLive ? '直播已結束或無法恢復' : '無法播放'} **[${track.title}](${track.url})**，已嘗試播放下一首。`]
+            )).catch(() => {});
         },
         async notifyPlaybackStatus(state, type, message) {
             if (!state.panelChannel?.send) return;
-            const colors = { success: SUCCESS_COLOR, warning: ERROR_COLOR, disconnect: SUCCESS_COLOR };
             const titles = {
                 success: `${SUCCESS_EMOJI} ┃ 語音連線已恢復`,
                 warning: `${ERROR_EMOJI} ┃ 音樂播放狀態`,
                 disconnect: '🚧 ┃ 已退出語音頻道'
             };
-            await state.panelChannel.send({ embeds: [new EmbedBuilder().setColor(colors[type] || COLOR).setTitle(titles[type] || `${EMOJI} ┃ 音樂狀態`).setDescription(message)] }).catch(() => {});
+            await state.panelChannel.send(createMusicPayload(titles[type] || `${EMOJI} ┃ 音樂狀態`, [message.replace('正在重新連線', '正在**重新連線**')])).catch(() => {});
         },
         async getVoiceChannel(state) {
             return client?.channels.fetch(state.voiceChannelID).catch(() => null);
@@ -252,8 +153,12 @@ function createHooks(client, context) {
     return hooks;
 }
 
+function playbackOptions({ signal, http, processManager }) {
+    return { ...OPTIONS, signal, http, processManager };
+}
+
 function getState(guildID, client, context) {
-    return getGuildState(guildID, { ...OPTIONS, signal: context.signal }, createHooks(client, context));
+    return getGuildState(guildID, playbackOptions(context), createHooks(client, context));
 }
 
 /** Bot ready 後逐一恢復落盤序列；單一 guild 失敗不影響其他 guild。 */
@@ -266,13 +171,16 @@ async function restorePersistedPlayback(client, context) {
     cleanupOrphanedCache(references);
     for (const snapshot of snapshots) {
         try {
-            const voiceChannel = await client.channels.fetch(snapshot.voiceChannelID).catch(() => null);
-            const panelChannel = await client.channels.fetch(snapshot.panelChannelID).catch(() => null);
+            const voiceChannel = await client.channels.fetch(snapshot.voiceChannelID);
+            const panelChannel = await client.channels.fetch(snapshot.panelChannelID);
             const panelMessage = panelChannel?.messages && snapshot.panelMessageID
-                ? await panelChannel.messages.fetch(snapshot.panelMessageID).catch(() => null) : null;
+                ? await panelChannel.messages.fetch(snapshot.panelMessageID).catch(missingDiscordResource).catch(error => {
+                    sendLog(client, '⚠️ 讀取原音樂面板失敗，將繼續恢復播放。', 'WARN', error);
+                    return null;
+                }) : null;
             if (!voiceChannel || !panelChannel) throw new Error('找不到先前的語音或文字頻道。');
             await restoreGuildState(snapshot, voiceChannel, panelChannel, panelMessage,
-                { ...OPTIONS, signal: context.signal }, createHooks(client, context));
+                playbackOptions(context), createHooks(client, context));
             sendLog(client, `🎵 已恢復伺服器 ${snapshot.guildID} 的音樂播放。`);
         } catch (error) {
             sendLog(client, `${ERROR_EMOJI} 無法恢復伺服器 ${snapshot.guildID} 的音樂播放。`, 'WARN', error);
@@ -283,12 +191,12 @@ async function restorePersistedPlayback(client, context) {
         try {
             const state = getState(panel.guildID, client, context);
             if (state.panelMessage) continue;
-            const channel = await client.channels.fetch(panel.channelID).catch(() => null);
-            const message = await channel?.messages?.fetch(panel.messageID).catch(() => null);
+            const channel = await client.channels.fetch(panel.channelID).catch(missingDiscordResource);
+            const message = await channel?.messages?.fetch(panel.messageID).catch(missingDiscordResource);
             if (!message) continue;
             state.panelChannel = channel;
             state.panelMessage = message;
-            await message.edit({ embeds: [createPanelEmbed(state)], components: createButtons(state) });
+            await message.edit(createPanelPayload(state, message));
         } catch (error) {
             sendLog(client, `${ERROR_EMOJI} 無法同步伺服器 ${panel.guildID} 的最新音樂面板。`, 'WARN', error);
         }
@@ -309,93 +217,6 @@ function requireCurrentPanel(interaction, state) {
     if (!isCurrentPanel(state, messageID)) throw musicValidationError('此面板已過期，請創建一個新的音樂面板。');
 }
 
-/** 建立指定頁面的序列、翻頁按鈕與多選移除選單。 */
-function createQueuePayload(state, requestedPage) {
-    const tracks = [...state.queue];
-    const { items, page, totalPages } = paginateQueue(tracks, requestedPage);
-    const offset = page * 10;
-    const description = items.length
-        ? items.map((track, index) => `${String(offset + index + 1).padStart(2, '0')}. [${truncateTitle(track.title)}](${track.url}) ${formatTrackLength(track)} · ${track.requestedBy ? `<@${track.requestedBy}>` : '未知點播者'}`).join('\n')
-        : '目前序列為空。';
-    const embed = new EmbedBuilder().setColor(COLOR).setTitle(`${EMOJI} ┃ 音樂 - 完整播放序列`).setDescription(description).setFooter({ text: `第 ${page + 1} / ${totalPages} 頁` });
-    const components = totalPages > 1 ? [new ActionRowBuilder().addComponents(
-        new ButtonBuilder().setCustomId(`music_queue_page:${page - 1}`).setLabel('上一頁').setStyle(ButtonStyle.Secondary).setDisabled(page === 0),
-        new ButtonBuilder().setCustomId(`music_queue_page:${page + 1}`).setLabel('下一頁').setStyle(ButtonStyle.Secondary).setDisabled(page === totalPages - 1)
-    )] : [];
-    const pageQueueItems = items;
-    if (pageQueueItems.length) components.push(new ActionRowBuilder().addComponents(
-        new StringSelectMenuBuilder().setCustomId(`music_queue_remove:${page}`).setPlaceholder('選擇要從序列移除的歌曲')
-            .setMinValues(1).setMaxValues(pageQueueItems.length)
-            .addOptions(pageQueueItems.map(track => ({ label: truncateTitle(track.title), value: String(track.queueID).slice(0, 100) })))
-    ));
-    if (state.queue.length) components.push(new ActionRowBuilder().addComponents(
-        new ButtonBuilder().setCustomId('music_queue_clear').setLabel('移除所有序列').setStyle(ButtonStyle.Danger)
-    ));
-    return { embeds: [embed], components };
-}
-
-function createActionEmbed(title, description, color = COLOR) {
-    return new EmbedBuilder().setColor(color).setTitle(title).setDescription(description);
-}
-
-function truncateTitle(title, maxLength = QUEUE_TITLE_MAX_LENGTH) {
-    const value = String(title || '未知標題');
-    const characters = Array.from(value);
-    return characters.length > maxLength ? `${characters.slice(0, maxLength).join('')}...` : value;
-}
-
-function formatElapsedTime(seconds) {
-    const value = formatDuration(seconds);
-    return value.includes(':') && value.split(':').length === 2 ? value.padStart(5, '0') : value;
-}
-
-function formatTrackLength(track) {
-    return track?.playbackType === 'live' ? '`🔴 LIVE`' : `\`${formatDuration(track?.duration)}\``;
-}
-
-function liveStatusLabel(state) {
-    if (state.paused || state.liveStatus === 'paused') return '`⏸️ 已暫停`';
-    const labels = {
-        connecting: '`🟡 正在連線`',
-        reconnecting: '`🟠 來源中斷，正在重新連線`',
-        playing: '`🔴 LIVE`'
-    };
-    return labels[state.liveStatus] || '`🟡 正在準備直播`';
-}
-
-function createDownloadEmbed(track, index, total, percent = 0) {
-    if (track?.playbackType === 'live') {
-        return new EmbedBuilder().setColor(SUCCESS_COLOR).setTitle(`${LOADING_EMOJI} ┃ 正在準備直播`)
-            .setDescription(`**${track.title}**`)
-            .addFields(
-                { name: '來源', value: 'YouTube', inline: true },
-                { name: '狀態', value: percent >= 100 ? '已加入播放序列' : '確認公開直播中', inline: true }
-            );
-    }
-    const safePercent = Math.min(Math.max(Number(percent) || 0, 0), 100);
-    return new EmbedBuilder().setColor(SUCCESS_COLOR).setTitle(`${LOADING_EMOJI} ┃ 正在下載音樂`)
-        .setDescription(`**${track?.title || '正在解析內容…'}**`)
-        .addFields(
-            { name: '下載項目', value: `${index} / ${total}`, inline: true },
-            { name: '進度', value: `${safePercent.toFixed(1)}%`, inline: true }
-        );
-}
-
-function createClearQueueModal(channelID, messageID) {
-    return new ModalBuilder().setCustomId(`music_queue_clear_modal:${channelID}:${messageID}`).setTitle('確認清空所有序列').addComponents(
-        new ActionRowBuilder().addComponents(new TextInputBuilder()
-            .setCustomId('confirmation').setLabel('輸入 y 以清空所有待播歌曲')
-            .setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(1))
-    );
-}
-
-function createMusicRequestModal(insertNext = false) {
-    return new ModalBuilder().setCustomId(insertNext ? 'music_request_modal:next' : 'music_request_modal').setTitle(insertNext ? '插播音樂' : '點播音樂').addComponents(
-        new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('query').setLabel('YouTube／Bilibili 連結或歌曲標題')
-            .setPlaceholder('純文字將搜尋 YouTube').setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(1000))
-    );
-}
-
 async function replyError(interaction, error) {
     const options = interaction.deferred
         ? {}
@@ -403,7 +224,7 @@ async function replyError(interaction, error) {
             ? { method: 'followUp', ephemeral: true }
             : { method: 'reply', ephemeral: true };
     if (isMusicValidationError(error)) {
-        return validationReply(interaction, `**${error.message}**`, options);
+        return validationReply(interaction, error.message, options);
     }
     return errorReply(interaction, error, { ...options, context: '執行音樂功能' });
 }
@@ -426,7 +247,7 @@ async function handleQueuePage(interaction, context) {
         const state = getState(interaction.guildId, interaction.client, context);
         requireGuildVoice(interaction, state);
         const page = Number(interaction.customId.split(':')[1] || 0);
-        return interaction.update(createQueuePayload(state, page));
+        return await interaction.update(createQueuePayload(state, page, { message: interaction.message }));
     } catch (error) { return replyError(interaction, error); }
 }
 
@@ -440,9 +261,9 @@ const command = {
             requireGuildVoice(interaction);
             const state = getState(interaction.guildId, interaction.client, context);
             state.panelChannel = interaction.channel;
-            await interaction.reply({ embeds: [createPanelEmbed(state)], components: createButtons(state) });
+            await interaction.reply(createPanelPayload(state, null, state.hooks.avatar(state)));
             const message = await interaction.fetchReply();
-            if (state.panelMessage && state.panelMessage.id !== message.id) await state.panelMessage.edit({ components: createButtons(state, true) }).catch(() => {});
+            if (state.panelMessage && state.panelMessage.id !== message.id) await disablePanel(state, state.panelMessage);
             state.panelMessage = message;
             await repository(context).savePanel(interaction.guildId, message);
         } catch (error) { return replyError(interaction, error); }
@@ -471,7 +292,9 @@ const command = {
                 requireCurrentPanel(interaction, state);
                 const paused = await togglePause(state);
                 if (paused === null) throw musicValidationError('目前沒有播放中的音樂。');
-                await interaction.reply({ embeds: [createActionEmbed(paused ? '⏸️ ┃ 已暫停播放' : `${SUCCESS_EMOJI} ┃ 已繼續播放`, `<@${interaction.user.id}> ${paused ? '暫停了目前的音樂。' : '繼續播放目前的音樂。'}`, SUCCESS_COLOR)] });
+                await interaction.reply(createMusicPayload(paused ? '⏸️ ┃ 已暫停播放' : `${SUCCESS_EMOJI} ┃ 已繼續播放`, [
+                    `<@${interaction.user.id}> ${paused ? '暫停了目前的音樂。' : '繼續播放目前的音樂。'}`
+                ]));
                 sendLog(interaction.client, `🎵 ${interaction.user.tag} ${paused ? '暫停了' : '繼續播放'}目前的音樂。`);
             } catch (error) { return replyError(interaction, error); }
         },
@@ -480,10 +303,12 @@ const command = {
                 const state = getState(interaction.guildId, interaction.client, context);
                 requireGuildVoice(interaction, state);
                 requireCurrentPanel(interaction, state);
-                const skippedTitle = state.current?.title;
+                const skipped = state.current;
                 if (!skipCurrent(state)) throw musicValidationError('目前沒有播放中的音樂。');
-                await interaction.reply({ embeds: [createActionEmbed('⏭️ ┃ 已跳過歌曲', `<@${interaction.user.id}> 跳過了 **${skippedTitle}**。`, SUCCESS_COLOR)] });
-                sendLog(interaction.client, `🎵 ${interaction.user.tag} 跳過了歌曲：${skippedTitle}`);
+                await interaction.reply(createMusicPayload('⏭️ ┃ 已跳過歌曲', [
+                    `<@${interaction.user.id}> 跳過了 **[${skipped.title}](${skipped.url})**。`
+                ]));
+                sendLog(interaction.client, `🎵 ${interaction.user.tag} 跳過了歌曲：${skipped.title}`);
             } catch (error) { return replyError(interaction, error); }
         },
         music_summon: async (interaction, context) => {
@@ -493,9 +318,9 @@ const command = {
                 requireCurrentPanel(interaction, state);
                 const result = await withGuildLock(interaction.guildId, () => summonToVoiceChannel(state, voiceChannel));
                 const action = result === 'moved' ? '已移動至' : result === 'alreadyConnected' ? '已在' : '已加入';
-                await interaction.reply({
-                    embeds: [createActionEmbed(`${SUCCESS_EMOJI} ┃ 召喚成功`, `<@${interaction.user.id}>，<@${config.startup.clientId}> ${action} <#${voiceChannel.id}>。`, SUCCESS_COLOR)]
-                });
+                await interaction.reply(createMusicPayload(`${SUCCESS_EMOJI} ┃ 召喚成功`, [
+                    `<@${interaction.user.id}>，<@${config.startup.clientId}> ${action} <#${voiceChannel.id}>。`
+                ]));
             } catch (error) { return replyError(interaction, error); }
         },
         music_queue_open: handleQueueOpen,
@@ -516,9 +341,10 @@ const command = {
                 requireGuildVoice(interaction, state);
                 const removed = removeQueuedTracks(state, interaction.values);
                 const page = Number(interaction.customId.split(':')[1] || 0);
-                const payload = createQueuePayload(state, page);
-                payload.content = removed.length ? `${SUCCESS_EMOJI} 已從序列移除 ${removed.length} 首歌曲。` : `${ERROR_EMOJI} 選擇的歌曲已不在序列中。`;
-                await interaction.update(payload);
+                const feedback = removed.length
+                    ? { emoji: SUCCESS_EMOJI, text: `已從序列移除 ${removed.length} 首歌曲。` }
+                    : { emoji: ERROR_EMOJI, text: '選擇的歌曲已不在序列中。' };
+                await interaction.update(createQueuePayload(state, page, { message: interaction.message, feedback }));
                 if (removed.length) {
                     sendLog(interaction.client, `🎵 ${interaction.user.tag} 從播放序列移除了 ${removed.length} 首歌曲。`);
                 }
@@ -535,8 +361,10 @@ const command = {
                 const [, channelID, messageID] = interaction.customId.split(':');
                 const channel = await interaction.client.channels.fetch(channelID).catch(() => null);
                 const message = await channel?.messages?.fetch(messageID).catch(() => null);
-                await message?.edit(createQueuePayload(state, 0)).catch(() => {});
-                await interaction.reply({ embeds: [createActionEmbed('🗑️ ┃ 已清空序列', `<@${interaction.user.id}> 已移除全部 **${removed.length}** 首待播歌曲。`, SUCCESS_COLOR)] });
+                await message?.edit(createQueuePayload(state, 0, { message })).catch(() => {});
+                await interaction.reply(createMusicPayload('🗑️ ┃ 已清空序列', [
+                    `<@${interaction.user.id}> 已移除全部 ${removed.length} 首待播歌曲。`
+                ]));
                 sendLog(interaction.client, `🎵 ${interaction.user.tag} 清空了播放序列，共移除 ${removed.length} 首歌曲。`);
             } catch (error) { return replyError(interaction, error); }
         },
@@ -544,6 +372,7 @@ const command = {
             // 點播／插播包含搜尋、下載進度與結果，僅讓操作使用者看見；
             // 暫停、跳過與序列等其他 handler 仍維持公開回覆。
             await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+            let progressEdits = Promise.resolve();
             const downloadedTracks = [];
             const enqueuedTracks = new Set();
             let state = null;
@@ -553,40 +382,45 @@ const command = {
                 state = getState(interaction.guildId, interaction.client, context);
                 const voiceChannel = requireGuildVoice(interaction, state);
                 if (pendingUsers.has(interaction.user.id)) throw musicValidationError('你已有一個尚未完成的音樂點播。');
-                if (state.preparingTracks > 0) throw musicValidationError('此伺服器已有一個音樂準備流程，請稍後再試。');
+                if (state.preparingTracks >= OPTIONS.maxConcurrentPreparationsPerGuild) {
+                    throw musicValidationError(`此伺服器正在處理 ${state.preparingTracks} 筆點播，已達上限，請稍後再試。`);
+                }
                 pendingUsers.add(interaction.user.id);
                 userPendingAcquired = true;
                 beginTrackPreparation(state);
                 preparationStarted = true;
                 const insertNext = interaction.customId.endsWith(':next');
                 const query = interaction.fields.getTextInputValue('query');
-                await interaction.editReply({ embeds: [createDownloadEmbed(null, 0, 1, 0)] });
-                const requestOptions = { ...OPTIONS, signal: context.signal, http: context.http };
-                const metadataTracks = await extractTracks(query, interaction.user.id, requestOptions);
+                await interaction.editReply(createDownloadPayload(null, 0, 1, 0));
+                const requestOptions = playbackOptions(context);
+                const metadataTracks = await resolveTracks(query, interaction.user.id, requestOptions);
                 if (state.queue.length + metadataTracks.length > OPTIONS.maxQueueTracks) {
                     throw musicValidationError(`播放序列最多只能有 ${OPTIONS.maxQueueTracks} 首歌曲。`);
                 }
                 let lastProgressUpdate = 0;
-                let progressEdits = Promise.resolve();
                 for (let index = 0; index < metadataTracks.length; index++) {
                     const metadata = metadataTracks[index];
-                    await interaction.editReply({ embeds: [createDownloadEmbed(metadata, index + 1, metadataTracks.length, 0)] });
+                    await interaction.editReply({ ...createDownloadPayload(metadata, index + 1, metadataTracks.length, 0), attachments: [] });
                     const downloaded = metadata.playbackType === 'live'
                         ? prepareLiveTrack(metadata)
-                        : await downloadTrack(metadata, requestOptions, percent => {
+                        : await download(metadata, requestOptions, percent => {
                             const now = Date.now();
                             if (percent < 100 && now - lastProgressUpdate < 1000) return;
                             lastProgressUpdate = now;
-                            progressEdits = progressEdits.then(() => interaction.editReply({ embeds: [createDownloadEmbed(metadata, index + 1, metadataTracks.length, percent)] })).catch(() => {});
+                            progressEdits = progressEdits.then(() => interaction.editReply({
+                                ...createDownloadPayload(metadata, index + 1, metadataTracks.length, percent),
+                                attachments: []
+                            })).catch(() => {});
                         });
                     downloadedTracks.push(downloaded);
-                    await progressEdits;
-                    await interaction.editReply({ embeds: [createDownloadEmbed(metadata, index + 1, metadataTracks.length, 100)] });
+                    progressEdits = progressEdits.then(() => interaction.editReply({
+                        ...createDownloadPayload(metadata, index + 1, metadataTracks.length, 100), attachments: []
+                    })).catch(() => {});
+                    if (index < metadataTracks.length - 1) await progressEdits;
                 }
-                const refreshedMember = await interaction.guild.members.fetch(interaction.user.id).catch(() => null);
-                if (refreshedMember?.voice?.channelId !== voiceChannel.id) {
-                    throw musicValidationError('下載完成前你已離開原本的語音頻道，已取消點播。');
-                }
+                // 最後一首就緒即按完成順序登記入列，不讓進度回覆或成員查詢改變順序。
+                endTrackPreparation(state);
+                preparationStarted = false;
                 let firstPosition = null;
                 let insertAhead;
                 await withGuildLock(interaction.guildId, async () => {
@@ -595,7 +429,11 @@ const command = {
                     }
                     const latestMember = await interaction.guild.members.fetch(interaction.user.id).catch(() => null);
                     if (latestMember?.voice?.channelId !== voiceChannel.id) {
-                        throw musicValidationError('你已離開原本的語音頻道，已取消點播。');
+                        throw musicValidationError('下載完成前你已離開原本的語音頻道，已取消點播。');
+                    }
+                    context.signal?.throwIfAborted();
+                    if (guildStates.get(interaction.guildId) !== state || (state.voiceChannelID && state.voiceChannelID !== voiceChannel.id)) {
+                        throw musicValidationError('語音頻道已變更，請重新點播。');
                     }
                     insertAhead = insertNext && Boolean(state.current);
                     const enqueueOrder = insertAhead ? [...downloadedTracks].reverse() : downloadedTracks;
@@ -605,14 +443,25 @@ const command = {
                         enqueuedTracks.add(track);
                     }
                 });
+                await progressEdits;
                 const first = downloadedTracks[0];
                 sendLog(interaction.client, `🎵 ${interaction.user.tag} ${insertNext ? '插播' : '點播'}：${first.title}${downloadedTracks.length > 1 ? ` 等 ${downloadedTracks.length} 首` : ''}`, 'INFO');
-                const description = downloadedTracks.length === 1
-                    ? `**[${first.title}](${first.url})** · <@${interaction.user.id}>\n-# 目前位於序列第 ${insertAhead ? 2 : firstPosition} 首`
-                    : `**${insertNext ? '插播' : '加入'}了 ${downloadedTracks.length} 首歌曲** · <@${interaction.user.id}>\n-# 第一首目前位於序列第 ${insertAhead ? 2 : firstPosition} 首`;
-                await interaction.editReply({ embeds: [createActionEmbed(`${SUCCESS_EMOJI} ┃ ${insertNext ? '插播' : '點播'}成功`, description, SUCCESS_COLOR)] });
+                const singleTrack = downloadedTracks.length === 1;
+                const subject = singleTrack
+                    ? `**[${first.title}](${first.url})**`
+                    : `${insertNext ? '插播' : '加入'}了 ${downloadedTracks.length} 首歌曲`;
+                const position = `${singleTrack ? '' : '第一首'}目前位於序列第 ${insertAhead ? 2 : firstPosition} 首`;
+                await interaction.editReply({
+                    ...createMusicPayload(`${SUCCESS_EMOJI} ┃ ${insertNext ? '插播' : '點播'}成功`, [subject, `\`${position}\``]),
+                    attachments: []
+                });
             } catch (error) {
                 for (const track of downloadedTracks) if (!enqueuedTracks.has(track)) deleteTrackFile(track);
+                if (preparationStarted) {
+                    endTrackPreparation(state);
+                    preparationStarted = false;
+                }
+                await progressEdits;
                 await replyError(interaction, error);
             } finally {
                 if (preparationStarted) endTrackPreparation(state);
@@ -622,7 +471,7 @@ const command = {
     },
     restorePersistedPlayback
 };
-command._test = { createButtons, createPanelEmbed, createQueuePayload, snapshotWriter };
+command._test = { createButtons, createPanelPayload, snapshotWriter };
 return command;
 }
 

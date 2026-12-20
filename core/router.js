@@ -85,13 +85,13 @@ async function assertAccess(interaction, descriptor, validationReply, config) {
     if (descriptor.access === 'admin') {
         allowed = inGuild && interaction.memberPermissions?.has(PermissionFlagsBits.Administrator);
         message = inGuild
-            ? '**你必須是伺服器管理員才能使用此功能。**'
-            : '**此功能僅能在伺服器中使用。**';
+            ? '你必須是伺服器管理員才能使用此功能。'
+            : '此功能僅能在伺服器中使用。';
     } else {
         allowed = inGuild && String(interaction.user?.id || '') === String(config?.commands?.about?.provider || '');
         message = inGuild
-            ? '**此功能僅限 Bot 服務提供者使用。**'
-            : '**此功能僅能在伺服器中使用。**';
+            ? '此功能僅限 Bot 服務提供者使用。'
+            : '此功能僅能在伺服器中使用。';
     }
     if (allowed) return true;
     await validationReply(interaction, message, { ephemeral: true });
@@ -129,7 +129,7 @@ function createInteractionRouter({ logger = null, config } = {}) {
     async function rejectUnavailable(interaction, message) {
         if (!replies) throw new Error('Interaction Router dispatch 需要 config。');
         try {
-            await replies.validationReply(interaction, `**${message}**`, { ephemeral: true });
+            await replies.validationReply(interaction, message, { ephemeral: true });
         } catch (error) {
             logger?.error?.('Discord 互動拒絕回覆失敗。', error);
         }

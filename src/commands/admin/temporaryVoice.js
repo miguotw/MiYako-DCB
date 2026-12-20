@@ -81,7 +81,7 @@ async function showRemoveEntrancePage(interaction, context) {
     try {
         const store = await repository(context).readGuild(interaction.guildId);
         if (!Object.keys(store.entrances).length) {
-            return validationReply(interaction, '**目前沒有已設定的臨時語音頻道入口。**', {
+            return validationReply(interaction, '目前沒有已設定的臨時語音頻道入口。', {
                 method: 'update', components: []
             });
         }
@@ -99,7 +99,7 @@ async function removeSelectedEntrance(interaction, context) {
         const channelID = interaction.values?.[0];
         const store = await repository(context).readGuild(interaction.guildId);
         if (!channelID || !store.entrances[channelID]) {
-            return validationReply(interaction, '**這個臨時語音入口已不存在，請重新執行移除指令。**', {
+            return validationReply(interaction, '這個臨時語音入口已不存在，請重新執行移除指令。', {
                 method: 'update', components: []
             });
         }
@@ -110,7 +110,7 @@ async function removeSelectedEntrance(interaction, context) {
         );
         return infoReply(
             interaction,
-            `**已移除入口 <#${channelID}>。既有臨時頻道仍會在空置逾時後自動刪除。**`,
+            `已移除入口 <#${channelID}>。既有臨時頻道仍會在空置逾時後自動刪除。`,
             { method: 'update', components: [] }
         );
     } catch (error) {
@@ -154,7 +154,7 @@ const command = {
             if (subcommand === '移除') {
                 const store = await repository(context).readGuild(interaction.guildId);
                 if (!Object.keys(store.entrances).length) {
-                    return validationReply(interaction, '**目前沒有已設定的臨時語音頻道入口。**');
+                    return validationReply(interaction, '目前沒有已設定的臨時語音頻道入口。');
                 }
                 sendLog(interaction.client, `💾 ${interaction.user.tag} 執行了指令：${getAdminCommandPath('臨時語音頻道', subcommand)}`);
                 return interaction.editReply(createRemoveEntrancePayload(interaction, store, 0));
@@ -163,12 +163,12 @@ const command = {
             const channel = interaction.options.getChannel('語音頻道', true);
             sendLog(interaction.client, `💾 ${interaction.user.tag} 執行了指令：${getAdminCommandPath('臨時語音頻道', subcommand)} 語音頻道(${channel.id})`);
             if (channel.guildId !== interaction.guildId || channel.type !== ChannelType.GuildVoice) {
-                return validationReply(interaction, '**請選擇目前伺服器中的語音頻道！**');
+                return validationReply(interaction, '請選擇目前伺服器中的語音頻道！');
             }
             const botMember = interaction.guild.members.me;
             const missingPermissions = channel.permissionsFor(botMember)?.missing(REQUIRED_BOT_PERMISSIONS) || REQUIRED_BOT_PERMISSIONS;
             if (missingPermissions.length > 0) {
-                return validationReply(interaction, `**機器人在該頻道缺少必要權限：${missingPermissions.join('、')}**`);
+                return validationReply(interaction, `機器人在該頻道缺少必要權限：${missingPermissions.join('、')}`);
             }
 
             const wasConfigured = Boolean((await repository(context).readGuild(interaction.guildId)).entrances[channel.id]);
@@ -176,7 +176,7 @@ const command = {
             await repository(context).setEntrance(interaction.guildId, channel.id, prefix);
             return infoReply(
                 interaction,
-                `**已${wasConfigured ? '更新' : '新增'}入口 ${channel}${prefix ? `，前綴為「${prefix}」` : '，不使用前綴'}。**`
+                `已${wasConfigured ? '更新' : '新增'}入口 ${channel}${prefix ? `，前綴為「${prefix}」` : '，不使用前綴'}。`
             );
         } catch (error) {
             return errorReply(interaction, error, { context: '儲存臨時語音頻道設定' });

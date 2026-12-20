@@ -98,9 +98,9 @@ test('Twitch 管理指令觸發的合併檢查會強制通知當下已直播的�
     await stop();
 });
 
-test('Twitch 通知內容加入 mention 與主播名稱後仍不超過 Discord 2000 字元', () => {
+test('Twitch 開台文案含主播名稱最多 2000 字元，預留卡片其他欄位空間', () => {
     const twitch = createTwitchStreamFeature(loadConfig(), { logTools: { sendLog() {} } });
-    const content = twitch._test.buildNotificationContent('<@&123456789012345678>', 'x'.repeat(100), 'm'.repeat(1900));
+    const content = twitch._test.buildNotificationContent('x'.repeat(100), 'm'.repeat(1900));
     assert.equal(content.length, 2000);
-    assert.match(content, /^<@&123456789012345678> \*\*/);
+    assert.match(content, /^### 🍘 ┃ x{100} /);
 });

@@ -75,3 +75,20 @@ test('repository 拒絕路徑穿越與非同步 updater', async t => {
     assert.deepEqual(await repository.read('stable'), { value: 'before' });
     assert.equal(await repository.read('missing'), null);
 });
+
+test('原子替換失敗後保留原檔、清除暫存，排隊中的同鍵更新仍可提交', async t => {
+    const { root, repository } = fixture();
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const directory = path.join(root, 'data');
+    await repository.write('state', { revision: 1 });
+    const rename = fsp.rename;
+    t.mock.method(fsp, 'rename', async (from, to) => {
+        if (to === path.join(directory, 'state.json')) throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
+        return rename(from, to);
+    }, { times: 1 });
+    const failed = repository.update('state', () => ({ revision: 99 }));
+    const next = repository.update('state', current => ({ revision: current.revision + 1 }));
+    await Promise.all([assert.rejects(failed, { code: 'ENOSPC' }), next]);
+    assert.deepEqual(await repository.read('state'), { revision: 2 });
+    assert.deepEqual((await fsp.readdir(directory)).filter(name => name.endsWith('.tmp')), []);
+});

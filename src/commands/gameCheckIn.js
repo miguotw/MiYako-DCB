@@ -1,35 +1,28 @@
 'use strict';
 
-const {
-    ActionRowBuilder,
-    ButtonBuilder,
-    ButtonStyle,
-    EmbedBuilder,
-    MessageFlags,
-    ModalBuilder,
-    SlashCommandBuilder,
-    TextInputBuilder,
-    TextInputStyle
-} = require('discord.js');
+const { MessageFlags, SlashCommandBuilder } = require('discord.js');
 const { createReplyTools } = require('../../core/Reply');
 const { createLogTools } = require('../../core/sendLog');
+const { missingDiscordResource } = require('../../util/discordResource');
 const {
     buildHoyolabCookie,
     GameCheckInAdapterError,
     createGameCheckInAdapters,
     parseSkportAccountTokenResponse
 } = require('../../util/gameCheckInAdapters');
-const { gamesForPlatform, getGameByID } = require('../../util/gameCheckInCatalog');
+const { getGameByID } = require('../../util/gameCheckInCatalog');
 const { createGameCheckInCredentialCodec } = require('../../util/gameCheckInCredentialCodec');
 const { createGameCheckInRepository } = require('../../util/gameCheckInRepository');
 const { dateKeyAt, nextCheckInEpoch } = require('../../util/gameCheckInSchedule');
 const {
-    createGameCheckInPanelBanner,
-    createGameCheckInPanelEmbed,
+    PLATFORM_NAMES, createGameCheckInSettingsViews,
+    createCheckInPayload,
+    createPanelPayload,
+    disabledPanelPayload,
+    isV2Panel,
     createGameCheckInPanelRow
 } = require('../../util/gameCheckInViews');
 
-const PLATFORM_NAMES = Object.freeze({ hoyolab: 'HoYoLAB', skport: 'SKPORT' });
 const MODE_NAMES = Object.freeze({
     all: '啟用所有通知',
     failures: '僅失敗時通知',
@@ -47,9 +40,10 @@ function createCommand(config, {
     const { sendLog } = logTools;
     const repositoryCache = new WeakMap();
     let credentialCodec = null;
-    const color = config.embed.color.default;
-    const emoji = config.commands.gameCheckIn.emoji;
-    const toggleEmojis = config.commands.gameCheckIn.toggleEmojis;
+    const {
+        createCredentialGuide, createCredentialPlatformRow, createCredentialModal,
+        createGameSettingsView, createGameSettingsRows, createSuccessPayload
+    } = createGameCheckInSettingsViews(config);
 
     function repository(context) {
         const json = context?.store?.gameCheckIn;
@@ -74,16 +68,16 @@ function createCommand(config, {
     async function fetchPanelMessage(client, panel) {
         let channel = client.channels?.cache?.get(panel.channelID);
         if (!channel && typeof client.channels?.fetch === 'function') {
-            channel = await client.channels.fetch(panel.channelID).catch(() => null);
+            channel = await client.channels.fetch(panel.channelID).catch(missingDiscordResource);
         }
-        return channel?.messages?.fetch?.(panel.messageID).catch(() => null) || null;
+        return channel?.messages?.fetch?.(panel.messageID).catch(missingDiscordResource) || null;
     }
 
     async function disableReplacedPanels(client, panels) {
         for (const panel of panels) {
             try {
                 const message = await fetchPanelMessage(client, panel);
-                if (message) await message.edit({ components: [createGameCheckInPanelRow(true)] });
+                if (message) await message.edit(disabledPanelPayload(message));
             } catch (error) {
                 sendLog(client, '⚠️ 停用被取代的遊戲自動簽到面板失敗。', 'WARN', error);
             }
@@ -94,144 +88,26 @@ function createCommand(config, {
         const messageID = String(interaction.message?.id || '');
         const current = messageID && await repository(context).isCurrentPanel(panelScope(interaction), messageID);
         if (current) return true;
-        await validationReply(interaction, '**此遊戲簽到面板已被取代，請使用最新面板。**', {
+        await validationReply(interaction, '此遊戲簽到面板已被取代，請使用最新面板。', {
             method: 'reply', ephemeral: true
         });
         return false;
     }
 
-    function createPanelEmbed() {
+    function createPanel() {
         const nextTriggerAt = nextCheckInEpoch(
             now(),
             config.commands.gameCheckIn.checkInTime,
             config.log.timezone
         );
-        return createGameCheckInPanelEmbed(config, nextTriggerAt);
-    }
-
-    function createCredentialGuide(record) {
-        const status = platform => record.credentials[platform] ? '已設定' : '未設定（不自動簽到）';
-        return new EmbedBuilder()
-            .setColor(color)
-            .setTitle(`${emoji} ┃ 遊戲自動簽到 - 輸入/更新憑證`)
-            .setDescription([
-                '## 目前設定狀態',
-                `- HoYoLAB：${status('hoyolab')}`,
-                `- SKPORT：${status('skport')}`,
-                '## 憑證取得方式',
-                '> -# 1. 請先閱讀下方教學，再選擇對應平台輸入。',
-                '> -# 2. 若曾經填寫過憑證，輸入時會覆蓋對應平台舊有憑證，留空時會清除舊有憑證，既有憑證不會重新顯示。',
-                '### HoYoLAB Cookie 取得方式',
-                '1. 使用瀏覽器登入 [HoYoLAB](https://www.hoyolab.com/) ，按 F12 開啟開發者工具。',
-                '2. 到 Application／儲存空間 → Cookies → `https://www.hoyolab.com`。',
-                '3. 分別找到 `ltoken_v2` 與 `ltuid_v2`，將瀏覽器複製出的完整內容貼到對應欄位。請勿刪除名稱、冒號或雙引號，格式如下：',
-                '`ltoken_v2`：',
-                '```',
-                'ltoken_v2:"v2_xxxxxxxxxx"',
-                '```',
-                '`ltuid_v2`：',
-                '```',
-                'ltuid_v2:"123456789"',
-                '```',
-                '### SKPORT 帳號 Token 取得方式',
-                '1. 使用瀏覽器登入 [Gryphline](https://user.gryphline.com/) 。',
-                '2. 使用瀏覽器開啟 https://web-api.gryphline.com/cookie_store/account_token 。',
-                '3. 全選並複製頁面顯示的所有內容，直接貼到 SKPORT 憑證欄位，不需要自行分離任何欄位。',
-                '```json',
-                '{"code":0,"data":{"content":"YourAccountTokenHere"},"msg":""}',
-                '```'
-            ].join('\n'));
-    }
-
-    function createCredentialPlatformRow() {
-        return new ActionRowBuilder().addComponents(
-            new ButtonBuilder()
-                .setCustomId('game_checkin_credentials_hoyolab')
-                .setLabel('輸入／更新 HoYLAB 憑證')
-                .setStyle(ButtonStyle.Primary),
-            new ButtonBuilder()
-                .setCustomId('game_checkin_credentials_skport')
-                .setLabel('輸入／更新 SKPORT 憑證')
-                .setStyle(ButtonStyle.Primary)
-        );
-    }
-
-    function createGameSettingsEmbed() {
-        return new EmbedBuilder()
-            .setColor(color)
-            .setTitle(`${emoji} ┃ 遊戲自動簽到 - 啟用/停用簽到`)
-            .setDescription([
-                '點選下方按鈕可分別啟用或停用自動簽到。',
-                '> 已開始或等待重試的遊戲將沿用當日設定，其餘變更可立即生效。',
-                `> \`${toggleEmojis.enabled} 啟用\` \`${toggleEmojis.disabled} 停用\``
-            ].join('\n'));
-    }
-
-    function createGameSettingsRows(record) {
-        const disabled = new Set(record.disabledGames);
-        return ['hoyolab', 'skport'].map(platform => new ActionRowBuilder().addComponents(
-            gamesForPlatform(platform).map(game => {
-                const enabled = !disabled.has(game.id);
-                return new ButtonBuilder()
-                    .setCustomId(`game_checkin_game_toggle:${game.id}`)
-                    .setLabel(game.name)
-                    .setStyle(enabled ? ButtonStyle.Success : ButtonStyle.Danger);
-            })
-        ));
-    }
-
-    function createCredentialModal(platform) {
-        const isHoyolab = platform === 'hoyolab';
-        const modal = new ModalBuilder()
-            .setCustomId(`game_checkin_credentials_modal:${platform}`)
-            .setTitle(`${PLATFORM_NAMES[platform]} 憑證`);
-        if (isHoyolab) {
-            return modal.addComponents(
-                new ActionRowBuilder().addComponents(
-                    new TextInputBuilder()
-                        .setCustomId('ltoken_v2')
-                        .setLabel('ltoken_v2 完整內容（兩欄皆留空可停用）')
-                        .setPlaceholder('ltoken_v2:"v2_xxxxxxxxxx"')
-                        .setStyle(TextInputStyle.Short)
-                        .setRequired(false)
-                        .setMaxLength(2064)
-                ),
-                new ActionRowBuilder().addComponents(
-                    new TextInputBuilder()
-                        .setCustomId('ltuid_v2')
-                        .setLabel('ltuid_v2 完整內容（兩欄皆留空可停用）')
-                        .setPlaceholder('ltuid_v2:"123456789"')
-                        .setStyle(TextInputStyle.Short)
-                        .setRequired(false)
-                        .setMaxLength(64)
-                )
-            );
-        }
-        return modal.addComponents(new ActionRowBuilder().addComponents(
-            new TextInputBuilder()
-                .setCustomId('credential')
-                .setLabel('網頁完整內容（留空停用）')
-                .setPlaceholder('{"code":0,"data":{"content":"..."},"msg":""}')
-                .setStyle(TextInputStyle.Paragraph)
-                .setRequired(false)
-                .setMaxLength(4000)
-        ));
-    }
-
-    function createResultEmbed(title, description, success = true) {
-        return new EmbedBuilder()
-            .setColor(success ? config.embed.color.success : config.embed.color.error)
-            .setTitle(`${success ? config.emoji.success : config.emoji.error} ┃ ${title}`)
-            .setDescription(description);
+        return createPanelPayload(config, nextTriggerAt);
     }
 
     async function showCredentialGuide(interaction, context) {
         const record = await repository(context).readUser(interaction.user.id);
-        await interaction.reply({
-            embeds: [createCredentialGuide(record)],
-            components: [createCredentialPlatformRow()],
-            flags: MessageFlags.Ephemeral
-        });
+        await interaction.reply(createCheckInPayload(
+            createCredentialGuide(record), [createCredentialPlatformRow()], { ephemeral: true }
+        ));
     }
 
     async function showCredentialModal(interaction, platform) {
@@ -240,17 +116,15 @@ function createCommand(config, {
 
     async function showGameSettings(interaction, context) {
         const record = await repository(context).readUser(interaction.user.id);
-        await interaction.reply({
-            embeds: [createGameSettingsEmbed()],
-            components: createGameSettingsRows(record),
-            flags: MessageFlags.Ephemeral
-        });
+        await interaction.reply(createCheckInPayload(
+            createGameSettingsView(), createGameSettingsRows(record), { ephemeral: true }
+        ));
     }
 
     async function toggleGame(interaction, context) {
         const gameID = interaction.customId.slice('game_checkin_game_toggle:'.length);
         if (!getGameByID(gameID)) {
-            return validationReply(interaction, '**遊戲設定按鈕已失效，請重新開啟設定。**', {
+            return validationReply(interaction, '遊戲設定按鈕已失效，請重新開啟設定。', {
                 method: 'reply', ephemeral: true
             });
         }
@@ -258,10 +132,9 @@ function createCommand(config, {
             const updated = await repository(context).toggleGame(interaction.user.id, gameID, {
                 date: dateKeyAt(now(), config.log.timezone)
             });
-            await interaction.update({
-                embeds: [createGameSettingsEmbed()],
-                components: createGameSettingsRows(updated.record)
-            });
+            await interaction.update(createCheckInPayload(
+                createGameSettingsView(), createGameSettingsRows(updated.record), { legacy: !isV2Panel(interaction.message) }
+            ));
             try {
                 await wakeCoordinator();
             } catch (error) {
@@ -275,7 +148,7 @@ function createCommand(config, {
     async function submitCredential(interaction, context) {
         const platform = interaction.customId.split(':')[1];
         if (!PLATFORM_NAMES[platform]) {
-            return validationReply(interaction, '**憑證表單已失效，請重新開啟設定。**', { method: 'reply', ephemeral: true });
+            return validationReply(interaction, '憑證表單已失效，請重新開啟設定。', { method: 'reply', ephemeral: true });
         }
         await interaction.deferReply({ flags: MessageFlags.Ephemeral });
         try {
@@ -288,9 +161,7 @@ function createCommand(config, {
             if (value) await adapters.validate[platform](value, { http: context.http, signal: context.signal });
             const changed = await repository(context).setCredential(interaction.user.id, platform, value);
             const action = value ? (changed.changed ? '已驗證並保存' : '未變更') : '已清除並停用';
-            await interaction.editReply({
-                embeds: [createResultEmbed('憑證設定完成', `${PLATFORM_NAMES[platform]} 憑證${action}。`)]
-            });
+            await interaction.editReply(createSuccessPayload('憑證設定完成', `${PLATFORM_NAMES[platform]} 憑證${action}。`));
             const username = interaction.user?.username || interaction.user?.tag
                 || String(interaction.user?.id || '未知使用者');
             sendLog(
@@ -299,7 +170,7 @@ function createCommand(config, {
             );
         } catch (error) {
             if (error instanceof GameCheckInAdapterError) {
-                return validationReply(interaction, `**${error.message}**`, { method: 'editReply' });
+                return validationReply(interaction, error.message, { method: 'editReply' });
             }
             return errorReply(interaction, error, { context: `更新 ${PLATFORM_NAMES[platform]} 遊戲簽到憑證` });
         }
@@ -309,9 +180,7 @@ function createCommand(config, {
         await interaction.deferReply({ flags: MessageFlags.Ephemeral });
         try {
             const updated = await repository(context).cycleNotification(interaction.user.id);
-            await interaction.editReply({
-                embeds: [createResultEmbed('通知設定完成', `**通知模式已切換為：${MODE_NAMES[updated.mode]}。**`)]
-            });
+            await interaction.editReply(createSuccessPayload('通知設定完成', `通知模式已切換為：${MODE_NAMES[updated.mode]}。`));
         } catch (error) {
             return errorReply(interaction, error, { context: '切換遊戲簽到通知模式' });
         }
@@ -323,11 +192,7 @@ function createCommand(config, {
             .setDescription('開啟遊戲自動簽到設定面板'),
 
         async execute(interaction, context) {
-            await interaction.reply({
-                embeds: [createPanelEmbed()],
-                components: [createGameCheckInPanelRow()],
-                files: [createGameCheckInPanelBanner()]
-            });
+            await interaction.reply(createPanel());
             const message = await interaction.fetchReply();
             const saved = await repository(context).savePanel(panelScope(interaction, message.channelId), message);
             await disableReplacedPanels(interaction.client, saved.replaced);
@@ -357,9 +222,9 @@ function createCommand(config, {
         createCredentialGuide,
         createCredentialModal,
         createCredentialPlatformRow,
-        createGameSettingsEmbed,
+        createGameSettingsView,
         createGameSettingsRows,
-        createPanelEmbed,
+        createPanel,
         createPanelRow: createGameCheckInPanelRow,
         panelScope,
         requireCurrentPanel

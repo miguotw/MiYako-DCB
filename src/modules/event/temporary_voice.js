@@ -1,5 +1,6 @@
 'use strict';
 
+const { createListenerGroup } = require('../listenerGroup');
 const { ChannelType, Events } = require('discord.js');
 const { createLogTools } = require('../../../core/sendLog');
 const { createTemporaryVoiceRepository } = require('../../../util/temporaryVoiceRepository');
@@ -73,6 +74,9 @@ function scheduleDeletion(client, guildID, channelID, generation, deadlineAt) {
         name: `temporaryVoice.delete.${guildID}.${channelID}`,
         deadlineAt,
         timeoutMs: 20_000,
+        onComplete: completed => {
+            if (deletionJobs.get(jobKey)?.handle === completed) deletionJobs.delete(jobKey);
+        },
         run: () => deleteIfStillEmpty(client, guildID, channelID, entry)
     });
     deletionJobs.set(jobKey, entry);
@@ -180,9 +184,19 @@ async function createTemporaryChannel(client, entrance, member, prefix) {
             if (member.voice.channelId !== entrance.id) throw new Error('成員已離開入口頻道，取消移動。');
             await member.voice.setChannel(temporaryChannel, '移入新建立的臨時語音頻道');
         } catch (error) {
-            if (temporaryChannel) {
-                await repository.removeChannel(entrance.guild.id, temporaryChannel.id).catch(() => {});
-                if (temporaryChannel.members.size === 0) await temporaryChannel.delete('清理建立失敗的空頻道').catch(() => {});
+            if (temporaryChannel?.members.size === 0) {
+                // 移動失敗時先確認遠端清理成功，避免刪除失敗後失去追蹤。
+                try {
+                    await temporaryChannel.delete('清理建立失敗的空頻道');
+                    await repository.removeChannel(entrance.guild.id, temporaryChannel.id);
+                } catch (cleanupError) {
+                    if (cleanupError.code === UNKNOWN_CHANNEL) {
+                        await repository.removeChannel(entrance.guild.id, temporaryChannel.id);
+                    } else {
+                        sendLog(client, '⚠️ 清理新建立的臨時語音頻道失敗。', 'WARN', cleanupError);
+                        await markEmpty(client, entrance.guild.id, temporaryChannel.id);
+                    }
+                }
             }
             sendLog(client, `❌ 無法為 ${member.user.tag} 建立臨時語音頻道：`, 'ERROR', error);
         }
@@ -239,7 +253,6 @@ const initializer = async (client, context) => {
     if (typeof context.scheduler?.scheduleDeadline !== 'function') throw new Error('臨時語音功能缺少 deadline scheduler。');
     runtimeContext = context;
     repository = createTemporaryVoiceRepository(context.store.temporaryVoice);
-    for (const guildID of await repository.listGuildIDs()) await reconcileGuild(client, guildID);
 
     const voiceListener = (oldState, newState) => handleVoiceStateUpdate(client, oldState, newState)
         .catch(error => sendLog(client, '❌ 處理臨時語音頻道事件時發生錯誤：', 'ERROR', error));
@@ -250,11 +263,9 @@ const initializer = async (client, context) => {
             delete store.channels[channel.id];
         }).catch(error => sendLog(client, `❌ 同步已刪除的頻道 ${channel.id} 時發生錯誤：`, 'ERROR', error));
     };
-    client.on(Events.VoiceStateUpdate, voiceListener);
-    client.on(Events.ChannelDelete, channelDeleteListener);
-    return async () => {
-        client.off(Events.VoiceStateUpdate, voiceListener);
-        client.off(Events.ChannelDelete, channelDeleteListener);
+    const listeners = createListenerGroup(client);
+    const stop = async () => {
+        listeners.stop();
         await Promise.all([...deletionJobs.values()].map(entry => entry.handle.stop()));
         await Promise.all([...stoppingDeletionJobs.values()]);
         deletionJobs.clear();
@@ -263,6 +274,15 @@ const initializer = async (client, context) => {
         runtimeContext = null;
         repository = null;
     };
+    try {
+        for (const guildID of await repository.listGuildIDs()) await reconcileGuild(client, guildID);
+        listeners.on(Events.VoiceStateUpdate, voiceListener);
+        listeners.on(Events.ChannelDelete, channelDeleteListener);
+        return stop;
+    } catch (error) {
+        await stop();
+        throw error;
+    }
 };
 
 initializer.buildChannelName = buildChannelName;

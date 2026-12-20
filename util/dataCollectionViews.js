@@ -1,6 +1,10 @@
+const { isV2Panel } = require('./discordPanel');
 const {
-    ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder, escapeMarkdown
+    ActionRowBuilder, ButtonBuilder, ButtonStyle, ContainerBuilder, EmbedBuilder,
+    MediaGalleryBuilder, MediaGalleryItemBuilder, MessageFlags, SeparatorBuilder, TextDisplayBuilder, escapeMarkdown
 } = require('discord.js');
+const { addTextDisplaysWithOverflow } = require('./textDisplay');
+const { missingDiscordResource } = require('./discordResource');
 
 function createDataCollectionViews(config) {
 const configCommands = config.commands;
@@ -9,9 +13,17 @@ const COLOR = config.embed.color.default;
 const EMOJI = configCommands.dataCollection?.emoji || '📝';
 const PAGE_DESCRIPTION_LIMIT = 3800;
 
+function textDisplay(content) {
+    return new TextDisplayBuilder().setContent(content);
+}
+
+function discordTimestamp(date = Date.now()) {
+    return `<t:${Math.floor(new Date(date).getTime() / 1000)}:f>`;
+}
+
 /**
  * 將用戶與身分組提及切成 Discord 一般訊息可接受的批次。
- * 每個批次同時保留 allowedMentions 所需的 ID，避免公開面板意外提及其他對象。
+ * 最後一批放進公開卡片，其餘批次先行發送。
  */
 function createMentionBatches(targets, maxLength = 1900) {
     const batches = [];
@@ -47,14 +59,56 @@ function deleteRow(record) {
     )];
 }
 
-function createPublicEmbed(record) {
-    const embed = new EmbedBuilder().setColor(COLOR).setTitle(`${EMOJI} ┃ 資料收集（BETA）`)
-        .setDescription(record.description)
-        .addFields({ name: '截止倒數', value: `<t:${record.deadline}:R>` })
-        .setFooter({ text: record.id })
-        .setTimestamp(record.createdAt ? new Date(record.createdAt) : new Date());
-    if (record.imageURL) embed.setImage(record.imageURL);
-    return embed;
+function publicMentionBatches(record) {
+    const targets = record.whitelistMentionTargets?.length
+        ? record.whitelistMentionTargets
+        : (record.whitelistUserIDs || []).map(id => ({ type: 'user', id }));
+    return createMentionBatches(targets);
+}
+
+function createPublicPanelPayload(record, { message, disabled = false } = {}) {
+    const rows = submitRow(record, disabled);
+    const allowedMentions = { parse: [] };
+    if (message && !isV2Panel(message)) {
+        return { components: rows, allowedMentions };
+    }
+
+    const title = `### ${EMOJI} ┃ 資料收集（BETA）`;
+    const deadline = `**截止倒數**：<t:${record.deadline}:R>`;
+    const batch = publicMentionBatches(record).at(-1);
+    const footer = `-# ${[batch?.content, record.id, discordTimestamp(record.createdAt)].filter(Boolean).join(' ・ ')}`;
+    const card = new ContainerBuilder().setAccentColor(COLOR);
+    // Discord 編輯 V2 元件時會重新解析提及，停用按鈕時也要保留底欄白名單。
+    if (batch) {
+        allowedMentions.users = batch.userIDs;
+        allowedMentions.roles = batch.roleIDs;
+    }
+    card.addTextDisplayComponents(textDisplay(title));
+    const files = addTextDisplaysWithOverflow(
+        card, [record.description], title.length + deadline.length + footer.length,
+        'data-collection-description.txt'
+    );
+    const imageURLs = record.imageURLs ?? (record.imageURL ? [record.imageURL] : []);
+    if (imageURLs.length) {
+        card.addMediaGalleryComponents(new MediaGalleryBuilder().addItems(
+            imageURLs.map(url => new MediaGalleryItemBuilder().setURL(url))
+        ));
+    }
+    card.addSeparatorComponents(new SeparatorBuilder())
+        .addTextDisplayComponents(textDisplay(deadline), textDisplay(footer));
+    return {
+        flags: MessageFlags.IsComponentsV2, components: [card, ...rows], allowedMentions,
+        files, ...(message && files.length > 0 && { attachments: [] })
+    };
+}
+
+function createSubmissionCopyPayload(record, values) {
+    const card = new ContainerBuilder().setAccentColor(COLOR).addTextDisplayComponents(
+        textDisplay('### 📝 ┃ 您提交的資料副本（BETA）'),
+        ...record.fieldLabels.map((label, index) => textDisplay(`**${label}**\n${values[index]}`)),
+        textDisplay(`-# ${record.id} ・ ${discordTimestamp()}`)
+    );
+    return { flags: MessageFlags.IsComponentsV2, components: [card], allowedMentions: { parse: [] } };
 }
 
 function sanitizeCell(value) {
@@ -88,36 +142,53 @@ function paginateLines(lines, limit = PAGE_DESCRIPTION_LIMIT) {
     return pages;
 }
 
-function createAdminEmbed(record, description, page, totalPages) {
-    return new EmbedBuilder().setColor(COLOR).setTitle(`${EMOJI} ┃ 資料收集管理面板（BETA）`)
-        .setDescription(description)
-        .setFooter({ text: `${record.id} • 第 ${page + 1}/${totalPages} 頁` })
-        .setTimestamp();
+function createAdminPanelPayload(record, description, page, totalPages, message) {
+    const title = `${EMOJI} ┃ 資料收集管理面板（BETA）`;
+    const footer = `${record.id} ・ 第 ${page + 1}/${totalPages} 頁`;
+    const rows = page === 0 ? deleteRow(record) : [];
+    const allowedMentions = { parse: [] };
+    if (message && !isV2Panel(message)) {
+        return {
+            embeds: [new EmbedBuilder().setColor(COLOR).setTitle(title)
+                .setDescription(description).setFooter({ text: footer }).setTimestamp()],
+            components: rows, allowedMentions
+        };
+    }
+    const card = new ContainerBuilder().setAccentColor(COLOR).addTextDisplayComponents(
+        textDisplay(`### ${title}`), textDisplay(description),
+        textDisplay(`-# ${footer} ・ ${discordTimestamp()}`)
+    );
+    return { flags: MessageFlags.IsComponentsV2, components: [card, ...rows], allowedMentions };
 }
 
 async function syncAdminPanels(client, record, repository) {
     if (!repository) throw new Error('同步資料收集面板缺少 repository。');
-    const channel = await client.channels.fetch(record.adminChannelID).catch(() => null);
+    const channel = await client.channels.fetch(record.adminChannelID);
     if (!channel || typeof channel.send !== 'function') throw new Error('找不到資料收集管理面板頻道。');
     const pages = paginateLines(createSubmissionLines(record));
     const oldIDs = [...(record.adminPageMessageIDs || [])];
     const nextIDs = [];
 
     for (let index = 0; index < pages.length; index++) {
-        const payload = {
-            embeds: [createAdminEmbed(record, pages[index], index, pages.length)],
-            components: index === 0 ? deleteRow(record) : []
-        };
         const existing = oldIDs[index]
-            ? await channel.messages?.fetch(oldIDs[index]).catch(() => null)
+            ? await channel.messages.fetch(oldIDs[index]).catch(missingDiscordResource)
             : null;
+        const payload = createAdminPanelPayload(record, pages[index], index, pages.length, existing);
         const message = existing ? await existing.edit(payload) : await channel.send(payload);
         nextIDs.push(message.id);
-        await repository.update(record.guildID, record.id, current => { current.adminPageMessageIDs = [...nextIDs]; });
+        // 後續分頁若暫時無法讀取，保留其 ID 供下次重試。
+        try {
+            await repository.update(record.guildID, record.id, current => {
+                current.adminPageMessageIDs = [...nextIDs, ...oldIDs.slice(index + 1)];
+            });
+        } catch (error) {
+            if (!existing) await message.delete().catch(missingDiscordResource);
+            throw error;
+        }
     }
     for (const obsoleteID of oldIDs.slice(pages.length)) {
-        const message = await channel.messages?.fetch(obsoleteID).catch(() => null);
-        if (message) await message.delete().catch(() => {});
+        const message = await channel.messages.fetch(obsoleteID).catch(missingDiscordResource);
+        if (message) await message.delete().catch(missingDiscordResource);
     }
     await repository.update(record.guildID, record.id, current => {
         current.adminPageMessageIDs = nextIDs;
@@ -127,16 +198,18 @@ async function syncAdminPanels(client, record, repository) {
 }
 
 async function deleteAdminPanels(client, record) {
-    const channel = await client.channels.fetch(record.adminChannelID).catch(() => null);
-    for (const messageID of record.adminPageMessageIDs || []) {
-        const message = await channel?.messages?.fetch(messageID).catch(() => null);
-        if (message) await message.delete().catch(() => {});
+    if (!record.adminPageMessageIDs?.length) return;
+    const channel = await client.channels.fetch(record.adminChannelID).catch(missingDiscordResource);
+    if (!channel) return;
+    for (const messageID of [...(record.adminPageMessageIDs || [])].reverse()) {
+        const message = await channel.messages.fetch(messageID).catch(missingDiscordResource);
+        if (message) await message.delete().catch(missingDiscordResource);
     }
 }
 
 return {
-    createMentionBatches, createPublicEmbed, createSubmissionLines, deleteAdminPanels, paginateLines,
-    sanitizeCell, submitRow, syncAdminPanels
+    createMentionBatches, publicMentionBatches, createPublicPanelPayload, createSubmissionCopyPayload, createSubmissionLines,
+    deleteAdminPanels, paginateLines, sanitizeCell, syncAdminPanels
 };
 }
 

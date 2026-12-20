@@ -132,6 +132,8 @@ function normalizeTrack(data, requestedBy = null, provider = null) {
         title: String(data?.title || '未知標題'),
         url: String(data?.webpage_url || data?.original_url || data?.url || ''),
         channel: String(data?.channel || data?.uploader || '未知藝人'),
+        channelId: provider === 'youtube' && typeof data?.channel_id === 'string'
+            && /^UC[\w-]{22}$/.test(data.channel_id) ? data.channel_id : null,
         uploadDate: /^\d{8}$/.test(String(data?.upload_date || '')) ? String(data.upload_date) : null,
         thumbnail: data?.thumbnail || data?.thumbnails?.at?.(-1)?.url || null,
         duration,

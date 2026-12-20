@@ -206,8 +206,8 @@ music:
   # 播放音量百分比，可設定 0～100，預設 20。
   volumePercent: 20
 
-  # 接下來、完整序列與移除選單的歌曲標題最大字符數，可設定 1～97。
-  queueTitleMaxLength: 25
+  # 接下來、完整序列與移除選單的歌曲標題最大字元數，可設定 1～97，預設 20。
+  queueTitleMaxLength: 20
 
   # 單首曲目允許的最長與最短播放時間，單位為分鐘，0 表示不限制。
   maxDurationMinutes: 180
@@ -224,6 +224,9 @@ music:
 
   # 單次直播中斷最多重連秒數；直播播放本身沒有全域路數限制。
   liveReconnectWindowSeconds: 120
+
+  # 每個伺服器可同時準備的點播數（1～10），整份播放清單占一筆。
+  maxConcurrentPreparationsPerGuild: 2
 
   # 全部伺服器合計最多同時執行的 yt-dlp 解析／搜尋／下載工作數。
   maxConcurrentYtDlpProcesses: 3

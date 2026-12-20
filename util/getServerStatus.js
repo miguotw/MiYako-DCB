@@ -1,21 +1,18 @@
-const fs = require('fs');
-const path = require('path');
-const crypto = require('node:crypto');
 const { Buffer } = require('buffer');
 const { http } = require('../core/http');
-const { PROJECT_ROOT } = require('../core/config');
 
-const MINECRAFT_TEMP_DIR = path.join(PROJECT_ROOT, 'runtime', 'tmp', 'minecraft');
+const ICON_PREFIX = 'data:image/png;base64,';
+const MAX_ICON_BYTES = 256 * 1024;
+
+function decodeIcon(value) {
+    if (typeof value !== 'string' || !value.startsWith(ICON_PREFIX)) return null;
+    if (value.length > ICON_PREFIX.length + 4 * Math.ceil(MAX_ICON_BYTES / 3)) return null;
+    const icon = Buffer.from(value.slice(ICON_PREFIX.length), 'base64');
+    return icon.length && icon.length <= MAX_ICON_BYTES ? icon : null;
+}
 
 function normalizeServerAddress(serverIP) {
     return serverIP.trim().replace(/^https?:\/\//i, '').replace(/\/.*$/, '');
-}
-
-function createSafeIconPath(serverIP) {
-    const safeName = serverIP.replace(/[^a-zA-Z0-9.-]/g, '_');
-    fs.mkdirSync(MINECRAFT_TEMP_DIR, { recursive: true, mode: 0o700 });
-    if (process.platform !== 'win32') fs.chmodSync(MINECRAFT_TEMP_DIR, 0o700);
-    return path.join(MINECRAFT_TEMP_DIR, `${safeName}_${crypto.randomUUID()}_icon.png`);
 }
 
 function createServerStatusError(message, publicMessage, debugDetails, cause) {
@@ -36,12 +33,12 @@ function sanitizeApiResponse(data) {
 }
 
 /** 查詢 Minecraft 伺服器狀態；第三方 GET 套用共用 timeout／retry policy。 */
-const getServerStatus = async (serverIP) => {
+const getServerStatus = async (serverIP, httpClient = http) => {
     const normalizedServerIP = normalizeServerAddress(serverIP);
     const requestURL = `https://api.mcsrvstat.us/2/${encodeURIComponent(normalizedServerIP)}`;
 
     try {
-        const response = await http.get(requestURL);
+        const response = await httpClient.get(requestURL);
         const data = response.data;
 
         // 處理玩家列表
@@ -56,15 +53,7 @@ const getServerStatus = async (serverIP) => {
             ServerStatusPlayersList = players.join('、') + `\n-# 一次僅顯示最多 12 位玩家`;
         }
 
-        // 處理伺服器圖標
-        let ServerStatusIcon = null;
-        if (data.icon && data.icon.startsWith('data:image/png;base64,')) {
-            const base64Data = data.icon.split(',')[1]; // 去掉 data:image/png;base64, 前綴
-            const iconBuffer = Buffer.from(base64Data, 'base64'); // 解碼 Base64
-            const iconPath = createSafeIconPath(normalizedServerIP); // 臨時文件路徑
-            fs.writeFileSync(iconPath, iconBuffer, { mode: 0o600 }); // 寫入文件
-            ServerStatusIcon = iconPath; // 保存文件路徑
-        }
+        const ServerStatusIcon = decodeIcon(data.icon);
 
         // 抓取其他資訊
         const ServerStatusMOTD = data.motd?.clean?.join('\n') || '無法取得 MOTD。';

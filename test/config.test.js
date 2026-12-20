@@ -87,6 +87,25 @@ test('loadConfig 回傳統一 camelCase 結構，空白外部憑證可停用輪�
     }
 });
 
+test('共用狀態卡片預設停用側邊色，且開關只接受布林值', () => {
+    for (const value of [undefined, true, false, 'true']) {
+        const documents = createValidConfigDocuments();
+        const embed = documents['config.yml'].embed;
+        if (value === undefined) delete embed.showStatusAccentColor;
+        else embed.showStatusAccentColor = value;
+        const fixture = useFixture({ documents });
+        try {
+            if (value === 'true') {
+                assert.throws(() => loadConfig(), /embed\.showStatusAccentColor/);
+            } else {
+                assert.equal(loadConfig().embed.showStatusAccentColor, value ?? false);
+            }
+        } finally {
+            removeConfigFixture(fixture.directory);
+        }
+    }
+});
+
 test('startup.guildId 可省略，有填寫時必須是有效 Snowflake', () => {
     const validDocuments = createValidConfigDocuments();
     validDocuments['config.yml'].startup.guildId = '234567890123456789';
@@ -117,7 +136,9 @@ test('17 個指令開關缺省為啟用，並接受顯式停用', () => {
     const defaults = createValidConfigDocuments();
     for (const section of COMMAND_CONFIG_SECTIONS) delete defaults['configCommands.yml'][section].enable;
     delete defaults['configCommands.yml'].globalAnnouncement;
+    delete defaults['configCommands.yml'].music.maxConcurrentPreparationsPerGuild;
     delete defaults['configCommands.yml'].music.maxConcurrentYtDlpProcesses;
+    delete defaults['configCommands.yml'].music.queueTitleMaxLength;
     delete defaults['configCommands.yml'].gameCheckIn.resultEmojis;
     delete defaults['configCommands.yml'].gameCheckIn.toggleEmojis;
     delete defaults['configCommands.yml'].gameCheckIn.userDelayMinMs;
@@ -131,6 +152,8 @@ test('17 個指令開關缺省為啟用，並接受顯式停用', () => {
         for (const section of COMMAND_CONFIG_SECTIONS) assert.equal(config.commands[section].enable, true, section);
         assert.equal(config.commands.globalAnnouncement.emoji, '📢');
         assert.equal(config.commands.music.maxConcurrentYtDlpProcesses, 3);
+        assert.equal(config.commands.music.maxConcurrentPreparationsPerGuild, 2);
+        assert.equal(config.commands.music.queueTitleMaxLength, 20);
         assert.deepEqual(config.commands.gameCheckIn.resultEmojis, {
             success: '🟢', already: '🟡', skipped: '🟠', error: '🔴'
         });
@@ -319,6 +342,7 @@ test('固定數值範圍與 Discord 欄位限制會被驗證', () => {
         ['configCommands.yml', document => { document.stream.checkInterval = 0; }],
         ['configCommands.yml', document => { document.stream.editInterval = 1441; }],
         ['configCommands.yml', document => { document.music.panelUpdateSeconds = 4; }],
+        ['configCommands.yml', document => { document.music.queueTitleMaxLength = 98; }],
         ['configCommands.yml', document => { document.music.inactivityTimeoutMinutes = 1441; }],
         ['configModules.yml', document => { document.temporaryVoice.deleteAfterMinutes = 0; }],
         ['configModules.yml', document => { document.keywords.cooldown = 600001; }],
@@ -335,6 +359,9 @@ test('固定數值範圍與 Discord 欄位限制會被驗證', () => {
         ['configCommands.yml', document => { document.gameCheckIn.resultEmojis.error = ''; }],
         ['configCommands.yml', document => { document.gameCheckIn.toggleEmojis.enabled = ''; }],
         ['configCommands.yml', document => { document.music.ytDlpUpdateHours = 721; }],
+        ...[0, 11, 1.5, '2'].map(value => ['configCommands.yml', document => {
+            document.music.maxConcurrentPreparationsPerGuild = value;
+        }]),
         ['configCommands.yml', document => { document.music.maxConcurrentYtDlpProcesses = 11; }],
         ['configCommands.yml', document => { document.music.liveReconnectWindowSeconds = 9; }],
         ['configCommands.yml', document => { document.music.maxDurationMinutes = 1441; }],
@@ -359,6 +386,16 @@ test('固定數值範圍與 Discord 欄位限制會被驗證', () => {
         } finally {
             removeConfigFixture(fixture.directory);
         }
+    }
+});
+
+test('音樂點播並行上下限皆可套用', () => {
+    for (const value of [1, 10]) {
+        const documents = createValidConfigDocuments();
+        documents['configCommands.yml'].music.maxConcurrentPreparationsPerGuild = value;
+        const fixture = useFixture({ documents });
+        try { assert.equal(loadConfig().commands.music.maxConcurrentPreparationsPerGuild, value); }
+        finally { removeConfigFixture(fixture.directory); }
     }
 });
 

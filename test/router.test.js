@@ -65,9 +65,9 @@ function createInteraction({
 
 function assertEphemeralValidation(replies, messagePattern) {
     assert.equal(replies.length, 1);
-    assert.equal(replies[0].flags, MessageFlags.Ephemeral);
-    assert.equal(replies[0].embeds.length, 1);
-    assert.match(replies[0].embeds[0].data.description, messagePattern);
+    assert.equal(replies[0].flags, MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral);
+    assert.deepEqual(replies[0].allowedMentions, { parse: [] });
+    assert.match(replies[0].components[0].toJSON().components[1].content, messagePattern);
 }
 
 test('Router 拒絕重複 Slash Command 名稱', () => {
@@ -168,7 +168,7 @@ test('Router 正確分派 Slash、exact 與帶非空 payload 的 prefix 路由',
     }
 });
 
-test('未知與關機期間的互動會立即回覆 ephemeral validation Embed', async () => {
+test('未知與關機期間的互動會立即回覆私密的驗證卡片', async () => {
     const router = createInteractionRouter();
     const unknown = createInteraction({ kind: 'modal', customId: 'expired' });
     assert.equal(await router.dispatch(unknown.interaction, {}), undefined);
