@@ -7,7 +7,7 @@ const yaml = require('yaml');
 
 const PROJECT_ROOT = path.resolve(__dirname, '..', '..');
 const EXAMPLE_DIRECTORY = path.join(PROJECT_ROOT, 'config_example');
-const FILES = ['config.yml', 'configCommands.yml', 'configModules.yml'];
+const FILES = ['config.yml', 'configCommands.yml', 'configModules.yml', 'secrets.yml'];
 const TEST_GAME_CHECK_IN_ENCRYPTION_KEY = '11'.repeat(32);
 
 function createValidConfigDocuments() {
@@ -15,7 +15,8 @@ function createValidConfigDocuments() {
         const source = fs.readFileSync(path.join(EXAMPLE_DIRECTORY, fileName), 'utf8');
         return [fileName, yaml.parse(source)];
     }));
-    documents['configCommands.yml'].gameCheckIn.credentialEncryptionKey = TEST_GAME_CHECK_IN_ENCRYPTION_KEY;
+    documents['secrets.yml'].discord.token = '請替換為 Discord Bot Token';
+    documents['secrets.yml'].gameCheckIn.credentialEncryptionKey = TEST_GAME_CHECK_IN_ENCRYPTION_KEY;
     return documents;
 }
 

@@ -63,6 +63,33 @@ const commandName = label => trimmedText(label, 32)
     .refine(value => DISCORD_COMMAND_NAME.test(value), `${label}不符合 Discord Slash Command 名稱規則`)
     .refine(value => value === value.toLocaleLowerCase(), `${label}中的英文必須為小寫`);
 
+function createSecretsSchema(backupEnabled, checkInEnabled) {
+    const r2Field = (maximum, pattern) => {
+        const field = optionalSecret(maximum);
+        return backupEnabled ? field.regex(pattern, '請填寫有效的 R2 設定') : field.default('');
+    };
+    return strictObject({
+        discord: strictObject({ token: trimmedText('discord.token', 512) }),
+        twitch: strictObject({
+            clientId: optionalSecret(255),
+            clientSecret: optionalSecret(255)
+        }).refine(value => Boolean(value.clientId) === Boolean(value.clientSecret), {
+            path: ['clientId'],
+            message: 'Twitch Client ID 與 Client Secret 必須同時填寫或同時留空'
+        }),
+        trackTw: strictObject({ token: optionalSecret(512) }),
+        r2: strictObject({
+            accountId: r2Field(32, /^[a-f0-9]{32}$/i),
+            accessKeyId: r2Field(128, /^[a-zA-Z0-9]+$/),
+            secretAccessKey: r2Field(256, /^\S+$/)
+        }).prefault({}),
+        gameCheckIn: strictObject({
+            credentialEncryptionKey: aes256Key('gameCheckIn.credentialEncryptionKey')
+                .refine(key => !checkInEnabled || Boolean(key), '啟用遊戲簽到時必須設定加密金鑰')
+        })
+    });
+}
+
 const backupSchema = strictObject({
     enabled: z.boolean().default(false),
     times: z.array(z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/)).min(1)
@@ -72,29 +99,18 @@ const backupSchema = strictObject({
         catch { return false; }
     }, '時區無效').default('Asia/Taipei'),
     r2: strictObject({
-        accountId: optionalSecret(32).default(''),
-        accessKeyId: optionalSecret(128).default(''),
-        secretAccessKey: optionalSecret(256).default(''),
         bucket: optionalSecret(63).default(''),
         prefix: z.string().regex(/^[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)*$/).max(256).default('MiYako-DCB')
     }).prefault({})
 }).superRefine(({ enabled, r2 }, ctx) => {
-    if (!enabled) return;
-    const patterns = {
-        accountId: /^[a-f0-9]{32}$/i,
-        accessKeyId: /^[a-zA-Z0-9]+$/,
-        secretAccessKey: /^\S+$/,
-        bucket: /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/
-    };
-    for (const [key, pattern] of Object.entries(patterns)) {
-        if (!pattern.test(r2[key])) ctx.addIssue({ code: 'custom', path: ['r2', key], message: '請填寫有效的 R2 設定' });
+    if (enabled && !/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(r2.bucket)) {
+        ctx.addIssue({ code: 'custom', path: ['r2', 'bucket'], message: '請填寫有效的 R2 設定' });
     }
 });
 
 const baseConfigSchema = strictObject({
     backup: backupSchema.prefault({}),
     startup: strictObject({
-        token: trimmedText('startup.token', 512),
         clientId: snowflake('startup.clientId'),
         guildId: snowflake('startup.guildId').optional(),
         adminCommandName: commandName('startup.adminCommandName'),
@@ -153,21 +169,11 @@ const commandsConfigSchema = strictObject({
     userInfo: strictObject({ enable: commandEnable(), emoji: emoji('userInfo.emoji') }),
     stream: strictObject({
         enable: commandEnable(),
-        twitchClientId: optionalSecret(255),
-        twitchClientSecret: optionalSecret(255),
         checkInterval: integerRange('stream.checkInterval', 1, 1440),
         editInterval: integerRange('stream.editInterval', 1, 1440),
         notifyOnStartupLive: z.boolean(),
         message: z.array(trimmedText('stream.message 內容', 1900))
             .min(1, 'stream.message 至少需要一筆內容')
-    }).superRefine((stream, context) => {
-        if (Boolean(stream.twitchClientId) !== Boolean(stream.twitchClientSecret)) {
-            context.addIssue({
-                code: 'custom',
-                path: ['twitchClientId'],
-                message: 'Twitch Client ID 與 Client Secret 必須同時填寫或同時留空'
-            });
-        }
     }),
     about: strictObject({
         enable: commandEnable(),
@@ -191,7 +197,6 @@ const commandsConfigSchema = strictObject({
     packageTracking: strictObject({
         enable: commandEnable(),
         emoji: emoji('packageTracking.emoji'),
-        trackTwToken: optionalSecret(512),
         checkInterval: integerRange('packageTracking.checkInterval', 1, 1440),
         historyStatusMaxLength: integerRange('packageTracking.historyStatusMaxLength', 1, 1024),
         archiveAfterDays: integerRange('packageTracking.archiveAfterDays', 1, 3650),
@@ -200,7 +205,6 @@ const commandsConfigSchema = strictObject({
     gameCheckIn: strictObject({
         enable: commandEnable(),
         emoji: emoji('gameCheckIn.emoji'),
-        credentialEncryptionKey: aes256Key('gameCheckIn.credentialEncryptionKey'),
         resultEmojis: strictObject({
             success: emoji('gameCheckIn.resultEmojis.success'),
             already: emoji('gameCheckIn.resultEmojis.already'),
@@ -217,13 +221,6 @@ const commandsConfigSchema = strictObject({
         batchDelayMinMs: integerRange('gameCheckIn.batchDelayMinMs', 0, 60000).default(5000),
         batchDelayMaxMs: integerRange('gameCheckIn.batchDelayMaxMs', 0, 60000).default(15000)
     }).superRefine((gameCheckIn, context) => {
-        if (gameCheckIn.enable && !gameCheckIn.credentialEncryptionKey) {
-            context.addIssue({
-                code: 'custom',
-                path: ['credentialEncryptionKey'],
-                message: '啟用遊戲簽到時必須設定 64 字元十六進位加密金鑰'
-            });
-        }
         if (gameCheckIn.userDelayMinMs > gameCheckIn.userDelayMaxMs) {
             context.addIssue({
                 code: 'custom',
@@ -340,17 +337,23 @@ function resolveConfigDirectory() {
         : path.resolve(PROJECT_ROOT, configured);
 }
 
-function assertSecurePermissions(filePath, displayName) {
+function assertSecurePermissions(filePath, displayName, directory = false) {
     if (process.platform === 'win32') return;
 
     let stat;
     try {
-        stat = fs.statSync(filePath);
+        stat = fs.lstatSync(filePath);
     } catch (error) {
         throw new ConfigError(`無法存取設定檔 ${displayName}，請確認檔案存在且可讀取。`, { cause: error });
     }
 
-    const permissions = stat.mode & 0o777;
+    const permissions = stat.mode & 0o7777;
+    if (directory) {
+        if (!stat.isDirectory() || permissions !== 0o700) {
+            throw new ConfigError('設定目錄必須是一般目錄，且權限必須精確設為 0700。');
+        }
+        return;
+    }
     if (!stat.isFile() || permissions !== 0o600) {
         throw new ConfigError(`設定檔 ${displayName} 必須是一般檔案，且權限必須精確設為 0600。`);
     }
@@ -367,14 +370,14 @@ function readYaml(filePath, displayName) {
     }
 
     try {
-        const parsed = yaml.parse(source);
+        const parsed = yaml.parse(source, { logLevel: 'error', prettyErrors: false });
         if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
             throw new ConfigError(`設定檔 ${displayName} 的最上層必須是物件。`);
         }
         return parsed;
     } catch (error) {
         if (error instanceof ConfigError) throw error;
-        throw new ConfigError(`設定檔 ${displayName} 不是有效的 YAML，請檢查格式。`, { cause: error });
+        throw new ConfigError(`設定檔 ${displayName} 不是有效的 YAML，請檢查格式。`);
     }
 }
 
@@ -391,7 +394,13 @@ function parseSection(schema, value, displayName) {
     const result = schema.safeParse(value);
     if (result.success) return result.data;
 
-    const issues = result.error.issues.map(describeIssue).join('；');
+    const issues = result.error.issues.map(issue => {
+        // 誤貼為鍵名的憑證也不得出現在診斷中。
+        if (displayName === 'secrets.yml' && issue.code === 'unrecognized_keys') {
+            return (issue.path.join('.') || '最上層') + ' 含有不支援的設定鍵';
+        }
+        return describeIssue(issue);
+    }).join('；');
     throw new ConfigError(`設定檔 ${displayName} 驗證失敗：${issues}`);
 }
 
@@ -399,6 +408,7 @@ function loadConfig() {
     if (cachedConfig) return cachedConfig;
 
     const directory = resolveConfigDirectory();
+    assertSecurePermissions(directory, '設定目錄', true);
     const baseRaw = readYaml(path.join(directory, CONFIG_FILES.base), CONFIG_FILES.base);
     const commandsRaw = readYaml(path.join(directory, CONFIG_FILES.commands), CONFIG_FILES.commands);
     const modulesRaw = readYaml(path.join(directory, CONFIG_FILES.modules), CONFIG_FILES.modules);
@@ -407,8 +417,20 @@ function loadConfig() {
     const commands = parseSection(commandsConfigSchema, commandsRaw, CONFIG_FILES.commands);
     const modules = parseSection(modulesConfigSchema, modulesRaw, CONFIG_FILES.modules);
 
+    const secrets = parseSection(
+        createSecretsSchema(base.backup.enabled, commands.gameCheckIn.enable),
+        readYaml(path.join(directory, 'secrets.yml'), 'secrets.yml'),
+        'secrets.yml'
+    );
+
+    Object.assign(base.backup.r2, secrets.r2);
+    commands.stream.twitchClientId = secrets.twitch.clientId;
+    commands.stream.twitchClientSecret = secrets.twitch.clientSecret;
+    commands.packageTracking.trackTwToken = secrets.trackTw.token;
+    commands.gameCheckIn.credentialEncryptionKey = secrets.gameCheckIn.credentialEncryptionKey;
+
     cachedConfig = Object.freeze({
-        startup: { ...base.startup, backup: base.backup },
+        startup: { ...base.startup, token: secrets.discord.token, backup: base.backup },
         log: base.log,
         embed: base.embed,
         emoji: base.emoji,
@@ -426,6 +448,7 @@ function _resetConfigCacheForTests() {
 module.exports = {
     ConfigError,
     PROJECT_ROOT,
+    CONFIG_FILES,
     resolveConfigDirectory,
     loadConfig,
     _resetConfigCacheForTests

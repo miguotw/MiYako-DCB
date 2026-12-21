@@ -3,7 +3,7 @@ const { createReadStream } = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const { createHash, createHmac, randomUUID } = require('node:crypto');
-const { resolveConfigDirectory } = require('../core/config');
+const { resolveConfigDirectory, CONFIG_FILES } = require('../core/config');
 
 const sha256 = value => createHash('sha256').update(value).digest('hex');
 const hmac = (key, value) => createHmac('sha256', key).update(value).digest();
@@ -27,11 +27,17 @@ function signPut(r2, filename, digest, now) {
     return { url: 'https://' + host + uri, headers };
 }
 
-async function copyTree(source, target, signal) {
+async function copyTree(source, target, signal, allowedFiles) {
     const stat = await fs.lstat(source);
     if (!stat.isDirectory()) throw new Error('來源必須是目錄');
     await fs.mkdir(target, { recursive: true, mode: 0o700 });
-    for (const entry of await fs.readdir(source, { withFileTypes: true })) {
+    const entries = await fs.readdir(source, { withFileTypes: true });
+    if (allowedFiles?.some(name => !entries.some(entry => entry.name === name))) {
+        throw new Error('缺少必要設定檔');
+    }
+    for (const entry of entries) {
+        if (allowedFiles && !allowedFiles.includes(entry.name)) continue;
+        if (allowedFiles && !entry.isFile()) throw new Error('設定來源必須是一般檔案');
         signal.throwIfAborted();
         const from = path.join(source, entry.name);
         const to = path.join(target, entry.name);
@@ -76,14 +82,19 @@ async function runBackup(context, signal, { configRoot = resolveConfigDirectory(
             for (const source of [configRoot, dataRoot]) {
                 if (path.resolve(source) === path.parse(source).root || root.startsWith(path.resolve(source) + path.sep)) throw new Error('備份目錄重疊');
             }
-            await copyTree(configRoot, path.join(root, 'config'), signal);
+            await copyTree(configRoot, path.join(root, 'config'), signal, Object.values(CONFIG_FILES));
             const target = path.join(root, 'runtime/data');
             const exists = await fs.lstat(dataRoot).catch(error => {
                 if (error.code !== 'ENOENT') throw error;
                 return null;
             });
-            if (exists) await copyTree(dataRoot, target, signal);
-            else await fs.mkdir(target, { recursive: true, mode: 0o700 });
+            if (exists) {
+                const dataPath = await fs.realpath(dataRoot);
+                if (configPath === dataPath || configPath.startsWith(dataPath + path.sep)) {
+                    throw new Error('設定目錄不得位於資料目錄內');
+                }
+                await copyTree(dataRoot, target, signal);
+            } else await fs.mkdir(target, { recursive: true, mode: 0o700 });
         });
         stage = '壓縮快照';
         await context.processManager.run('tar', ['-czf', filename, 'config', 'runtime/data'], {

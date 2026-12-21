@@ -54,11 +54,11 @@ function build(t, fault) {
     const files = [
         '.npmrc', '.nvmrc', 'index.js', 'package.json', 'package-lock.json', 'LICENSE',
         'core/a.js', 'src/b.js', 'util/c.js', 'assets/minecraft/default_icon.png', 'assets/gameCheckIn/banner.png',
-        'config_example/config.yml', 'config_example/configCommands.yml', 'config_example/configModules.yml',
+        'config_example/config.yml', 'config_example/configCommands.yml', 'config_example/configModules.yml', 'config_example/secrets.yml',
         'scripts/commandDeployment.js', 'scripts/deployGlobalCommands.js', 'scripts/deployGuildCommands.js',
         'scripts/undeployGlobalCommands.js', 'scripts/undeployGuildCommands.js'
     ];
-    const extra = ['config/config.yml', 'runtime/data/private', 'assets/legacy', 'scripts/verifyCoverage.js', NOTES];
+    const extra = ['config/config.yml', 'config/secrets.yml', 'runtime/data/private', 'assets/legacy', 'scripts/verifyCoverage.js', NOTES];
     const hash = createHash('sha1').update('blob 1\0x').digest('hex');
     function run(bin, args) {
         if (bin === 'git') {

@@ -2,9 +2,6 @@
 # 啟動設定：
 startup:
 
-  # 機器人的 token
-  token: "請替換為 Discord Bot Token"
-
   # 機器人的 ID
   clientId: "123456789012345678"
 
@@ -58,7 +55,7 @@ emoji:
   error: "❌"
   loading: "..."
 
-# R2 整包備份包含此檔和憑證。啟用前設定私有 Bucket 與 30 天生命週期，變更開關後重新部署指令。
+# R2 備份包含此檔，憑證請填在 secrets.yml。啟用前設定私有 Bucket 與 30 天生命週期，變更開關後重新部署指令。
 backup:
   enabled: false
   times:
@@ -66,8 +63,5 @@ backup:
     - "16:00"
   timezone: "Asia/Taipei"
   r2:
-    accountId: ""
-    accessKeyId: ""
-    secretAccessKey: ""
     bucket: ""
     prefix: "MiYako-DCB"
