@@ -215,7 +215,7 @@ check_brief node --require ./test/setupConfig.js --test test/commandLifecycle.te
 
 ### 合併、發布與清理
 
-- 發布前先閱讀並遵循[發布規範](docs/RELEASE.md)。採語意化版本，正式版使用 `vX.Y.Z` 附註標籤，去掉 `v` 後須與 `package.json` 及 `package-lock.json` 的專案版本一致。
+- 發布前先閱讀並遵循[發布規範](docs/RELEASE.md)。以語意化版本為基礎，若不相容變更僅涉及部署設定結構，且版本說明已置頂提醒並提供明確遷移步驟，可採用次版本。正式版使用 `vX.Y.Z` 附註標籤，去掉 `v` 後須與 `package.json` 及 `package-lock.json` 的專案版本一致。
 - 每版在 `docs/releases/` 人工整理繁體中文版本說明，不直接引用提交紀錄。正式 Release 附白名單部署包及 SHA256 校驗檔。
 - 建立或推送標籤、公開 Release 均須使用者明確授權。推送正式版標籤會觸發 `.github/workflows/release.yml` 驗證並建立草稿，公開與部署須另行處理。不得移動或覆寫已發布標籤。
 
