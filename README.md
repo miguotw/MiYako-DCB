@@ -45,14 +45,27 @@ yt-dlp 不由 npm 管理；音樂功能首次需要時會下載 Linux binary 至
 
 ## 設定檔
 
-從範例建立三份設定：
+首次安裝時從範例建立四份設定：
 
 ```bash
 cp -R config_example config
-chmod 600 config/config.yml config/configCommands.yml config/configModules.yml
+chmod 700 config
+chmod 600 config/config.yml config/configCommands.yml config/configModules.yml config/secrets.yml
 ```
 
-填入部署環境的 Token、Discord ID、頻道與功能設定後再啟動。三份 YAML 都採 strict schema；未知鍵、舊式大小寫鍵、錯誤 Snowflake、URL、色碼、Discord enum、長度、範圍或跨欄位關係都會使啟動失敗。POSIX 上三份實際設定必須精確為 `0600`，程式不會自動修改權限。
+填入部署環境的 Token、Discord ID、頻道與功能設定後再啟動。四份 YAML 都採 strict schema；未知鍵、舊式大小寫鍵、錯誤 Snowflake、URL、色碼、Discord enum、長度、範圍或跨欄位關係都會使啟動失敗。POSIX 上須使用一般目錄與檔案，設定目錄權限為 `0700`，四份實際設定必須精確為 `0600`，程式不會自動修改權限。
+
+**從三份設定升級**：先停機，將原設定與執行資料分開安全備份。只將 [secrets.yml 範例](config_example/secrets.yml) 複製到實際設定目錄，先依上方指令限制權限再填值。依下表移動欄位，從原檔刪除舊鍵，包含留空的欄位。舊鍵或缺檔會阻止啟動與指令部署。若要回退舊版，須一併還原該版設定。
+
+| 原檔 | 原欄位 | `secrets.yml` 欄位 |
+| --- | --- | --- |
+| `config.yml` | `startup.token` | `discord.token`（必填） |
+| `config.yml` | `backup.r2` 下的 `accountId`、`accessKeyId`、`secretAccessKey` | `r2` 下同名欄位，啟用備份時必填 |
+| `configCommands.yml` | `stream.twitchClientId`、`stream.twitchClientSecret` | `twitch.clientId`、`twitch.clientSecret`（同填或同留空） |
+| `configCommands.yml` | `packageTracking.trackTwToken` | `trackTw.token`（可留空） |
+| `configCommands.yml` | `gameCheckIn.credentialEncryptionKey` | `gameCheckIn.credentialEncryptionKey`（啟用時必填） |
+
+`secrets.yml` 是明文檔，請單獨安全保存，不要分享、提交或放入執行資料目錄。**已有簽到資料時務必沿用原金鑰**，否則無法解密。請保留 YAML 字串引號。
 
 設定路徑預設為專案根目錄的 `config/`。可用 `MIYAKO_CONFIG_DIR` 指定其他目錄；相對路徑仍以專案根目錄解析，不受啟動 CWD 影響。
 
@@ -68,7 +81,7 @@ Bot 啟動時會取得一次隨機一言作為 Discord 活動狀態。預設每 
 - `gameCheckIn.checkInTime`：每日簽到的 `HH:mm` 時間；時區校正沿用 `config.yml` 的 `log.timezone`，語意與自動抽選相同：`0` 代表主機本機時間，其他數值是在主機時間上人工校正的小時數。
 - `gameCheckIn.userDelayMinMs/userDelayMaxMs`：同一批第二位使用者相對第一位的隨機啟動間隔，預設 500–2500ms，允許 0–10000ms。
 - `gameCheckIn.batchDelayMinMs/batchDelayMaxMs`：前一批完成至下一批開始的隨機間隔，預設 5000–15000ms，允許 0–60000ms。
-- `gameCheckIn.credentialEncryptionKey`：遊戲簽到憑證的 AES-256-GCM 主金鑰。功能啟用時必須填入 64 字元十六進位字串，可用 `openssl rand -hex 32` 產生；不得提交或傳送給他人。
+- `secrets.yml` 的 `gameCheckIn.credentialEncryptionKey`：遊戲簽到憑證的 AES-256-GCM 主金鑰。功能啟用時必須填入 64 字元十六進位字串，首次建立時可用 `openssl rand -hex 32` 產生；不得提交或傳送給他人。
 - `gameCheckIn.resultEmojis`：分別設定簽到成功、重複簽到、未綁定遊戲與錯誤的結果標題 Emoji。
 - `gameCheckIn.toggleEmojis`：設定啟用/停用簽到 Embed 圖例中「啟用」與「停用」狀態的 Emoji；遊戲按鈕固定以綠色表示啟用、紅色表示停用。
 - `music.maxQueueTracks`：每個 Guild 的序列上限。
@@ -143,7 +156,7 @@ npm run undeploy:guild
 
 ### Config、Manifest 與 Router
 
-`loadConfig()` 一次載入三份 YAML，回傳 `{ startup, log, embed, emoji, commands, modules }`。runtime 與 deploy 都使用 enabled feature manifests 產生相同 command catalog；manifest 的 `start(context)`／`stop(context)` 擁有自己的 controller 與週期工作。
+`loadConfig()` 一次載入四份 YAML，回傳 `{ startup, log, embed, emoji, commands, modules }`。runtime 與 deploy 都使用 enabled feature manifests 產生相同 command catalog；manifest 的 `start(context)`／`stop(context)` 擁有自己的 controller 與週期工作。
 
 固定 context 為：
 
@@ -252,14 +265,14 @@ Minecraft 玩家外觀資訊透過 Mojang 查詢玩家名稱、UUID 與模型。
 
 ### Cloudflare R2 線上備份
 
-預設關閉。在 [config.yml 範例](config_example/config.yml) 的頂層 `backup` 填寫 R2 帳戶 ID、S3 存取金鑰和私有 Bucket，設定 `enabled: true`。主機需有 tar、gzip 及足夠的系統暫存空間。使用 R2 標準端點、單次 PUT，不需新增 npm 套件。變更開關後重啟並重新部署指令。
+預設關閉。在 [config.yml 範例](config_example/config.yml) 的頂層 `backup.r2` 填寫私有 Bucket，在 `secrets.yml` 的 `r2` 填寫帳戶 ID 與 S3 存取金鑰，回到 `config.yml` 的 `backup`，設定 `enabled: true`。主機需有 tar、gzip 及足夠的系統暫存空間。使用 R2 標準端點、單次 PUT，不需新增 npm 套件。變更開關後重啟並重新部署指令。
 
 - `times` 接受一個以上加引號的 24 小時制時間，重複值自動去重。省略時為 04:00，預設時區為 Asia/Taipei。每 15 秒檢查一次，程序內同一時段只觸發一次。停機錯過或已有備份進行時不補跑，同分鐘重啟可能再備份一次。
 - 各伺服器管理員可用 `/admin 立即備份` 觸發整個 Bot 的備份，管理指令名稱依 startup.adminCommandName 而定。僅私密回報結果，不提供下載。單次工作上限 5 分鐘，失敗可手動重試。
-- 等待指令、互動、排程與 repository 操作空檔後，複製完整的設定目錄（含外部 MIYAKO_CONFIG_DIR）和 runtime/data，期間暫停這些操作。壓縮與上傳前解除暫停。僅備份已落盤資料，請勿同時手動編輯檔案。來源須為專用目錄，不能含符號連結或特殊檔案。
+- 等待指令、互動、排程與 repository 操作空檔後，僅複製實際設定目錄中的 `config.yml`、`configCommands.yml`、`configModules.yml`和 runtime/data，期間暫停這些操作。壓縮與上傳前解除暫停。僅備份已落盤資料，請勿同時手動編輯檔案。來源須為專用目錄，不能含符號連結或特殊檔案。
 - 每份 `.tar.gz` 以 UTC 時間與 UUID 命名，存於 `prefix/` 下。請在 R2 為此路徑（預設 `MiYako-DCB/`）設定 [30 天到期規則](https://developers.cloudflare.com/r2/buckets/object-lifecycles/)。Bot 不建立規則或刪除歷史物件，未設定時不會自動到期。
-- **整包未另行加密，包含 Discord Token、R2 憑證和遊戲簽到主金鑰**。此模式將資料和金鑰放在一起，僅在接受此風險時啟用。限制 Bucket 存取權，保持私有。若程序異常中斷，請檢查主機暫存目錄內的 miyako-backup- 前綴資料夾。
-- 還原時先停機，解壓到隔離目錄。核對 config/ 內的設定、金鑰與版本後放回實際設定目錄，三份 YAML 設為 0600，再按下方流程還原 runtime/data。不要直接覆寫現行憑證。
+- **排程與手動備份均不含 `secrets.yml`**。舊快照仍含憑證及簽到金鑰，請檢查存取權與到期清理。限制 Bucket 存取權，保持私有。若程序異常中斷，請檢查主機暫存目錄內的 miyako-backup- 前綴資料夾。
+- 還原時先停機，解壓到隔離目錄。核對版本後放回三份一般設定，另從安全備份補回 `secrets.yml`，確認簽到金鑰與資料相符。設定目錄設為 `0700`、四份 YAML 設為 `0600`，再按下方流程還原 runtime/data。不要直接覆寫現行憑證。
 
 ### 離線備份與還原
 

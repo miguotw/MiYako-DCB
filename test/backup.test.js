@@ -116,6 +116,8 @@ test('快照保留設定、隱藏目錄與資料權限，簽署 PUT，失敗清�
         processManager: { async run(command, args, { cwd }) {
             assert.equal(command, 'tar');
             assert.deepEqual(args.slice(2), ['config', 'runtime/data']);
+            assert.deepEqual((await fs.readdir(path.join(cwd, 'config'))).sort(),
+                ['config.yml', 'configCommands.yml', 'configModules.yml']);
             assert.equal((await fs.stat(path.join(cwd, 'config/config.yml'))).mode & 0o777, 0o600);
             assert.equal((await fs.stat(path.join(cwd, 'runtime/data/.hidden'))).mode & 0o777, 0o700);
             assert.match(await fs.readFile(path.join(cwd, 'runtime/data/raffle/123.json'), 'utf8'), /value/);
@@ -148,6 +150,9 @@ test('快照保留設定、隱藏目錄與資料權限，簽署 PUT，失敗清�
         signal.throwIfAborted();
     };
     await assert.rejects(runBackup(context, controller.signal, { tempRoot }), /取消/);
+    await assert.rejects(runBackup(context, new AbortController().signal, {
+        tempRoot, configRoot: dataRoot
+    }), /建立快照失敗/);
     await fs.symlink(dataRoot, path.join(dataRoot, 'loop'));
     await assert.rejects(run(), /建立快照失敗/);
     assert.deepEqual(await fs.readdir(tempRoot), []);
