@@ -62,7 +62,7 @@ npm run undeploy:guild
 
 ## 模組與架構邊界
 
-- `loadConfig()` 一次載入三份 YAML，回傳 `{ startup, log, embed, emoji, commands, modules }`；production 不得使用測試專用的 config cache reset。
+- `loadConfig()` 一次載入四份 YAML，回傳 `{ startup, log, embed, emoji, commands, modules }`；production 不得使用測試專用的 config cache reset。
 - Runtime 與 deploy 必須透過 `createFeatureManifests(config)` 和 `buildCommandCatalog(...)` 共用 enabled catalog。不要在 `index.js` 或 deploy script 建立第二份指令清單。
 - Feature manifest 的原子邊界是 `{ name, enabled, intents, commands, interactions, start, stop }`；listener、scheduler 與 controller 由擁有它的 feature 啟停。
 - 固定 runtime context 是 `{ client, config, logger, router, http, store, scheduler, processManager, signal }`。Command 與 interaction handler 維持 `(interaction, context)`，不得依賴全域 config、`client.commands` 或新的動態 client 屬性。
@@ -78,7 +78,7 @@ npm run undeploy:guild
 
 - 唯一由 production 讀取的環境變數是 `MIYAKO_CONFIG_DIR`。相對值仍以專案根目錄解析；沒有已確認的 `.env` loader。
 - `core/config.js` 使用 Zod strict schema。選填的 `startup.guildId` 只供 guild command deploy/undeploy 使用，runtime 不依賴它。新增或修改設定時，同步更新 schema、`config_example/`、config tests，以及受影響的 README 說明。
-- 不得讀取、列印、修改或提交 `config/` 中的 token、secret、ID 或部署值；除非使用者明確授權針對本機設定的操作。POSIX 上三份實際 YAML 必須精確為 `0600`。
+- 不得讀取、列印、修改或提交 `config/` 中的 token、secret、ID 或部署值；除非使用者明確授權針對本機設定的操作。POSIX 上設定目錄必須為 `0700`，四份實際 YAML 必須精確為 `0600`。
 - 測試一律透過 `MIYAKO_CONFIG_DIR` 使用由 `test/helpers/configFixture.js` 建立的臨時 `0600` fixture，不得讀真實設定。
 - `runtime/data/` 是唯一持久資料來源；repository 目錄／檔案權限為 `0700`／`0600`。cache、binary、tmp 可重建，但仍不得在一般修改中任意清除。
 - 壞 repository 會建立 blocked marker 並移入 `.quarantine/`。解除封鎖與資料遷移只能人工處理；不要新增靜默修復、覆寫或自動 migration。
@@ -215,7 +215,7 @@ check_brief node --require ./test/setupConfig.js --test test/commandLifecycle.te
 
 ### 合併、發布與清理
 
-- 發布前先閱讀並遵循[發布規範](docs/RELEASE.md)。採語意化版本，正式版使用 `vX.Y.Z` 附註標籤，去掉 `v` 後須與 `package.json` 及 `package-lock.json` 的專案版本一致。
+- 發布前先閱讀並遵循[發布規範](docs/RELEASE.md)。以語意化版本為基礎，若不相容變更僅涉及部署設定結構，且版本說明已置頂提醒並提供明確遷移步驟，可採用次版本。正式版使用 `vX.Y.Z` 附註標籤，去掉 `v` 後須與 `package.json` 及 `package-lock.json` 的專案版本一致。
 - 每版在 `docs/releases/` 人工整理繁體中文版本說明，不直接引用提交紀錄。正式 Release 附白名單部署包及 SHA256 校驗檔。
 - 建立或推送標籤、公開 Release 均須使用者明確授權。推送正式版標籤會觸發 `.github/workflows/release.yml` 驗證並建立草稿，公開與部署須另行處理。不得移動或覆寫已發布標籤。
 

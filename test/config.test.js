@@ -200,8 +200,8 @@ test('設定只載入一次並回傳相同快取物件', () => {
     const fixture = useFixture();
     try {
         const first = loadConfig();
-        fixture.documents['config.yml'].startup.token = '另一個不應被重新載入的值';
-        rewriteDocument(fixture.directory, 'config.yml', fixture.documents['config.yml']);
+        fixture.documents['secrets.yml'].discord.token = '另一個不應被重新載入的值';
+        rewriteDocument(fixture.directory, 'secrets.yml', fixture.documents['secrets.yml']);
         const second = loadConfig();
         assert.equal(second, first);
         assert.equal(second.startup.token, '請替換為 Discord Bot Token');
@@ -228,7 +228,7 @@ test('packageTracking.maxActivePackages 未填時預設 20，邊界 1 與 100 �
 test('遊戲簽到加密金鑰啟用時必須是 32-byte hex，停用時可留空', () => {
     for (const value of [TEST_GAME_CHECK_IN_ENCRYPTION_KEY, TEST_GAME_CHECK_IN_ENCRYPTION_KEY.toUpperCase()]) {
         const documents = createValidConfigDocuments();
-        documents['configCommands.yml'].gameCheckIn.credentialEncryptionKey = value;
+        documents['secrets.yml'].gameCheckIn.credentialEncryptionKey = value;
         const fixture = useFixture({ documents });
         try {
             assert.equal(loadConfig().commands.gameCheckIn.credentialEncryptionKey, value);
@@ -240,8 +240,8 @@ test('遊戲簽到加密金鑰啟用時必須是 32-byte hex，停用時可留�
 
     for (const value of ['', 'a'.repeat(63), 'z'.repeat(64), undefined]) {
         const documents = createValidConfigDocuments();
-        if (value === undefined) delete documents['configCommands.yml'].gameCheckIn.credentialEncryptionKey;
-        else documents['configCommands.yml'].gameCheckIn.credentialEncryptionKey = value;
+        if (value === undefined) delete documents['secrets.yml'].gameCheckIn.credentialEncryptionKey;
+        else documents['secrets.yml'].gameCheckIn.credentialEncryptionKey = value;
         const fixture = useFixture({ documents });
         try {
             assert.throws(() => loadConfig(), error => {
@@ -258,7 +258,7 @@ test('遊戲簽到加密金鑰啟用時必須是 32-byte hex，停用時可留�
 
     const disabled = createValidConfigDocuments();
     disabled['configCommands.yml'].gameCheckIn.enable = false;
-    disabled['configCommands.yml'].gameCheckIn.credentialEncryptionKey = '';
+    disabled['secrets.yml'].gameCheckIn.credentialEncryptionKey = '';
     const fixture = useFixture({ documents: disabled });
     try {
         assert.equal(loadConfig().commands.gameCheckIn.credentialEncryptionKey, '');
@@ -328,7 +328,7 @@ test('舊設定鍵與未知鍵會被 strict schema 拒絕', () => {
     }
 });
 
-test('POSIX 上三份 YAML 必須精確為 0600', { skip: process.platform === 'win32' }, () => {
+test('POSIX 上四份 YAML 必須精確為 0600', { skip: process.platform === 'win32' }, () => {
     const fixture = useFixture({ modes: { 'configCommands.yml': 0o640 } });
     try {
         assert.throws(() => loadConfig(), /configCommands\.yml.*0600/);
@@ -437,7 +437,6 @@ test('Snowflake、HTTP(S) URL 與 Discord enum 會被驗證', () => {
 
 test('跨欄位規則拒絕半套 Twitch 憑證、反向音樂時長與無效關於指令名稱', () => {
     const cases = [
-        document => { document.stream.twitchClientId = 'client-id'; },
         document => {
             document.music.minDurationMinutes = 10;
             document.music.maxDurationMinutes = 5;
@@ -472,9 +471,9 @@ test('跨欄位規則拒絕半套 Twitch 憑證、反向音樂時長與無效關
 test('中文錯誤不會包含設定中的敏感值', () => {
     const documents = createValidConfigDocuments();
     const secret = 'DO-NOT-LEAK-THIS-SECRET';
-    documents['config.yml'].startup.token = secret;
-    documents['configCommands.yml'].stream.twitchClientSecret = secret;
-    documents['configCommands.yml'].stream.twitchClientId = '';
+    documents['secrets.yml'].discord.token = secret;
+    documents['secrets.yml'].twitch.clientSecret = secret;
+    documents['secrets.yml'].twitch.clientId = '';
     const fixture = useFixture({ documents });
     try {
         assert.throws(() => loadConfig(), error => {
@@ -486,4 +485,106 @@ test('中文錯誤不會包含設定中的敏感值', () => {
     } finally {
         removeConfigFixture(fixture.directory);
     }
+});
+
+test('R2 設定相容舊版、驗證欄位與時區並去重排序', t => {
+    function read(backup) {
+        const documents = createValidConfigDocuments();
+        documents['secrets.yml'].r2 = { accountId: 'a'.repeat(32), accessKeyId: 'access', secretAccessKey: 'secret' };
+        if (backup) documents['config.yml'].backup = backup;
+        else delete documents['config.yml'].backup;
+        const fixture = useFixture({ documents });
+        t.after(() => removeConfigFixture(fixture.directory));
+        return loadConfig().startup.backup;
+    }
+    assert.equal(read().enabled, false);
+    const r2 = { bucket: 'test-bucket' };
+    const valid = { enabled: true, times: ['16:00', '04:00', '16:00'], r2 };
+    assert.deepEqual(read(valid).times, ['04:00', '16:00']);
+    for (const invalid of [{ times: [] }, { times: ['24:00'] }, { timezone: 'bad/zone' }, { r2: {} },
+        { r2: { ...r2, prefix: '../bad' } }, { extra: true }, { r2: { ...r2, invalid: true } }]) {
+        assert.throws(() => read({ ...valid, ...invalid }), /backup/);
+    }
+});
+
+test('一言排程支援舊設定與局部預設，拒絕未知欄位及無效間隔', () => {
+    for (const [input, expected] of [
+        [undefined, { enabled: true, intervalMinutes: 60 }],
+        [{ enabled: false }, { enabled: false, intervalMinutes: 60 }],
+        [{ intervalMinutes: 1440 }, { enabled: true, intervalMinutes: 1440 }],
+        [{ enabled: 1 }], [{ unknown: true }], [{ intervalMinutes: 0 }],
+        [{ intervalMinutes: 1.5 }], [{ intervalMinutes: 1441 }]
+    ]) {
+        const documents = createValidConfigDocuments();
+        if (input) documents['config.yml'].startup.hitokotoRefresh = input;
+        else delete documents['config.yml'].startup.hitokotoRefresh;
+        const fixture = useFixture({ documents });
+        try {
+            if (expected) assert.deepEqual(loadConfig().startup.hitokotoRefresh, expected);
+            else assert.throws(() => loadConfig(), ConfigError);
+        } finally {
+            removeConfigFixture(fixture.directory);
+        }
+    }
+});
+
+test('憑證載入後沿用既有介面、遮罩所有服務並解密遷移前資料', t => {
+    const { createGameCheckInCredentialCodec } = require('../util/gameCheckInCredentialCodec');
+    const { createLogTools } = require('../core/sendLog');
+    const metadata = { userID: '123456789012345678', platform: 'hoyolab', revision: 1, updatedAt: '2026-07-22T01:02:03.000Z' };
+    const encrypted = createGameCheckInCredentialCodec(TEST_GAME_CHECK_IN_ENCRYPTION_KEY).encrypt('cookie', metadata);
+    const documents = createValidConfigDocuments();
+    const secrets = documents['secrets.yml'];
+    secrets.twitch = { clientId: 'fake-id', clientSecret: 'fake-client-secret' };
+    secrets.trackTw.token = 'fake-track';
+    secrets.r2 = { accountId: 'a'.repeat(32), accessKeyId: 'fakeAccess', secretAccessKey: 'fakeR2' };
+    const fixture = useFixture({ documents });
+    t.after(() => removeConfigFixture(fixture.directory));
+    const config = loadConfig();
+    const { stream, packageTracking, gameCheckIn } = config.commands;
+    assert.equal(stream.twitchClientId, secrets.twitch.clientId);
+    assert.equal(stream.twitchClientSecret, secrets.twitch.clientSecret);
+    assert.equal(packageTracking.trackTwToken, secrets.trackTw.token);
+    assert.equal(createGameCheckInCredentialCodec(gameCheckIn.credentialEncryptionKey).decrypt(encrypted, metadata), 'cookie');
+    const logger = createLogTools(config);
+    for (const value of Object.values(secrets).flatMap(Object.values)) {
+        assert.equal(logger.sanitizeLogText(value), '[已遮罩]');
+    }
+});
+
+test('拒絕舊欄位、未知鍵、無效憑證及缺檔，YAML 錯誤不帶原文', t => {
+    for (const mutate of [
+        docs => { docs['config.yml'].startup.token = 'legacy'; },
+        docs => { docs['configCommands.yml'].gameCheckIn.credentialEncryptionKey = 'legacy'; },
+        docs => { docs['secrets.yml'].discord.extra = true; },
+        docs => { docs['secrets.yml'].discord.token = ''; },
+        docs => { docs['secrets.yml'].twitch.clientId = 'alone'; },
+        docs => {
+            docs['config.yml'].backup = { enabled: true, r2: { bucket: 'valid-bucket' } };
+        }
+    ]) {
+        const documents = createValidConfigDocuments();
+        mutate(documents);
+        const fixture = useFixture({ documents });
+        t.after(() => removeConfigFixture(fixture.directory));
+        assert.throws(loadConfig, ConfigError);
+    }
+    const fixture = useFixture();
+    t.after(() => removeConfigFixture(fixture.directory));
+    const file = path.join(fixture.directory, 'secrets.yml');
+    fixture.documents['secrets.yml'].discord['fake-private-token'] = '';
+    rewriteDocument(fixture.directory, 'secrets.yml', fixture.documents['secrets.yml']);
+    assert.throws(loadConfig, error => error instanceof ConfigError && !error.message.includes('fake-private-token'));
+    fs.writeFileSync(file, 'discord: [fake-private-token');
+    assert.throws(loadConfig, error => error instanceof ConfigError && !error.cause && !error.message.includes('fake-private-token'));
+    fs.unlinkSync(file);
+    assert.throws(loadConfig, /secrets.yml/);
+});
+
+test('POSIX 拒絕過寬的憑證檔與設定目錄權限', { skip: process.platform === 'win32' }, t => {
+    const fixture = useFixture({ modes: { 'secrets.yml': 0o640 } });
+    t.after(() => removeConfigFixture(fixture.directory));
+    assert.throws(loadConfig, /secrets.yml.*0600/);
+    fs.chmodSync(fixture.directory, 0o750);
+    assert.throws(loadConfig, /0700/);
 });

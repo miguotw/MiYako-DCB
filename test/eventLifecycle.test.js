@@ -228,7 +228,9 @@ test('presence 與 keyword initializer 只使用注入 transport，停止後移�
         setActivity: (...args) => activities.push(['activity', ...args]),
         setStatus: value => activities.push(['status', value])
     };
-    const presence = createPresenceManifest(config);
+    const presence = createPresenceManifest({
+        ...config, startup: { ...config.startup, hitokotoRefresh: { enabled: false } }
+    });
     await presence.start({
         client,
         signal: new AbortController().signal,
@@ -301,4 +303,47 @@ test('部分註冊失敗回滾，非同步啟動期間加入的外部 listener �
     });
     assert.throws(() => createMemberLifecycle(config)(client), /registration failed/);
     assert.equal(client.listenerCount(Events.GuildMemberAdd), 0);
+});
+
+test('一言首次失敗仍排程，略過重複內容並取消停止中的更新', async () => {
+    const client = new FakeClient();
+    const activities = [];
+    const statuses = [];
+    client.user = {
+        setActivity: (text, options) => activities.push([text, options.type]),
+        setStatus: status => statuses.push(status)
+    };
+    const presence = createPresenceManifest({
+        ...config, startup: { ...config.startup, hitokotoRefresh: { enabled: true, intervalMinutes: 1 } }
+    });
+    const controller = new AbortController();
+    const quotes = [null, '第一句', null, '第一句', '第二句', '第三句'];
+    let job;
+    await presence.start({
+        client,
+        signal: new AbortController().signal,
+        scheduler: {
+            register(options) {
+                job = options;
+                return { stop: () => controller.abort() };
+            }
+        },
+        http: {
+            async get(_url, { signal }) {
+                const hitokoto = quotes.shift();
+                if (!hitokoto) throw new Error('API unavailable');
+                if (!quotes.length) {
+                    assert.equal(signal, controller.signal);
+                    await presence.stop();
+                }
+                return { data: { hitokoto, from: '來源' } };
+            }
+        }
+    });
+    assert.equal(job.intervalMs, 60_000);
+    assert.equal(activities.length, 0);
+    for (let i = 0; i < 5; i++) await job.run({ signal: controller.signal });
+    assert.deepEqual(activities, [['第一句', config.startup.activityType], ['第二句', config.startup.activityType]]);
+    assert.deepEqual(statuses, [config.startup.statusType]);
+    assert.equal(controller.signal.aborted, true);
 });

@@ -22,7 +22,7 @@ const FEATURE_FILES = [
     'about', 'hitokoto', 'ipQuery', 'minecraft', 'ping', 'unixTimestamp',
     'announcement', 'globalAnnouncement', 'messageDelete', 'userInfo', 'music', 'packageTracking',
     'gameCheckIn', 'dataCollection', 'raffle', 'temporaryVoice', 'twitchStream', 'keywords',
-    'memberLifecycle', 'memberLogger', 'messageLogger', 'roleLogger', 'voiceLogger', 'presence'
+    'memberLifecycle', 'memberLogger', 'messageLogger', 'roleLogger', 'voiceLogger', 'backup', 'presence'
 ];
 
 const COMMAND_FEATURES = new Map([
@@ -230,17 +230,17 @@ test('物流、音樂新舊 ID 保持 exact，動態 ID 保留 prefix 與權限'
     }
 });
 
-test('24 個功能的指令及互動權限一致，管理功能僅開放指定的成員操作', () => {
+test('所有功能的指令及互動權限一致，管理功能僅開放指定的成員操作', () => {
     const manifests = createFeatureManifests(loadConfig());
     assert.deepEqual(manifests.map(item => item.name).sort(), [...FEATURE_FILES].sort());
-    const admin = new Set(['announcement', 'messageDelete', 'userInfo', 'dataCollection', 'raffle', 'temporaryVoice', 'twitchStream']);
+    const admin = new Set(['backup', 'announcement', 'messageDelete', 'userInfo', 'dataCollection', 'raffle', 'temporaryVoice', 'twitchStream']);
     const publicActions = new Set([
         'raffle:raffle_join', 'dataCollection:data_collection_submit', 'dataCollection:data_collection_modal',
         'dataCollection:data_collection_delete', 'dataCollection:data_collection_delete_modal'
     ]);
     for (const { name, commands, interactions } of manifests) {
         const access = name === 'globalAnnouncement' ? 'provider' : admin.has(name) ? 'admin' : 'public';
-        assert.equal(commands.length, COMMAND_FEATURES.has(name) ? 1 : 0, name);
+        assert.equal(commands.length, (name === 'backup' || COMMAND_FEATURES.has(name)) ? 1 : 0, name);
         for (const command of commands) assert.equal(command.access, access, name);
         for (const route of interactions) {
             const key = name + ':' + route.id;

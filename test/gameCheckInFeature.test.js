@@ -27,7 +27,7 @@ const {
     createGameCheckInCredentialCodec
 } = require('../util/gameCheckInCredentialCodec');
 const { createGameCheckInRepository } = require('../util/gameCheckInRepository');
-const { createValidConfigDocuments } = require('./helpers/configFixture');
+const { loadConfig } = require('../core/config');
 
 const v2Flags = { has: flag => flag === MessageFlags.IsComponentsV2 };
 
@@ -38,12 +38,7 @@ function cardParts(payload) {
     return payload.components[0].toJSON().components;
 }
 
-const configDocuments = createValidConfigDocuments();
-const config = {
-    ...configDocuments['config.yml'],
-    commands: configDocuments['configCommands.yml'],
-    modules: configDocuments['configModules.yml']
-};
+const config = structuredClone(loadConfig());
 
 function createCredentialCodec() {
     return createGameCheckInCredentialCodec(config.commands.gameCheckIn.credentialEncryptionKey);

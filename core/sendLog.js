@@ -17,7 +17,11 @@ const getTimePrefix = (level) => {
 function getConfiguredSecrets() {
     return [
         config.startup?.token,
+        config.startup?.backup?.r2?.accountId,
+        config.startup?.backup?.r2?.accessKeyId,
+        config.startup?.backup?.r2?.secretAccessKey,
         configCommands.packageTracking?.trackTwToken,
+        configCommands.stream?.twitchClientId,
         configCommands.stream?.twitchClientSecret,
         configCommands.gameCheckIn?.credentialEncryptionKey
     ];

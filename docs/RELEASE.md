@@ -4,14 +4,17 @@
 
 ## 版本與標籤
 
-採語意化版本。以使用者和部署者需要做的調整判斷升版幅度。
+以語意化版本為基礎，依使用者和部署者需要做的調整判斷升版幅度。設定結構變更適用下列專案例外。
 
 | 變更 | 自 4.1.0 起的範例 |
 | --- | --- |
 | 相容的錯誤修復 | `v4.1.1` |
 | 相容的新功能 | `v4.2.0` |
-| 不相容的設定、資料格式或操作介面變更 | `v5.0.0` |
+| 需人工遷移的設定結構變更，附明確遷移說明時可採次版本 | `v4.2.0` → `v4.3.0` |
+| 不符合上述例外的不相容設定變更，或不相容的持久資料格式、操作介面變更 | `v5.0.0` |
 | 選用的候選版 | `v4.2.0-rc.1` |
+
+**設定結構例外**僅適用於不相容的範圍限於部署設定時。即使舊設定無法直接啟動新版，只要依下方「版本說明」第 3 點置頂提醒，並列出新舊檔案與欄位對照、舊值的保留或移除方式及具體升級步驟，即可採用次版本。例如 `v4.3.0` 將憑證移至 `secrets.yml`，部署者須沿用原遊戲簽到主金鑰，既有簽到資料可直接沿用。
 
 正式版在 `main` 發布提交建立附註標籤（annotated tag）。候選版如需標記，指向已驗證的 `pre-release` 提交並標示為預發布。標籤去掉開頭的 `v` 後，須與 `package.json` 的 `version`、`package-lock.json` 的 `version` 及 `packages[""].version` 完全相符，含候選版後綴。
 
@@ -33,7 +36,7 @@
 | 啟動與依賴 | `index.js`、`package.json`、`package-lock.json`、`.npmrc`、`.nvmrc` |
 | 程式 | `core/`、`src/`、`util/` 下全部受追蹤檔案 |
 | 靜態圖片 | `assets/gameCheckIn/banner.png`、`assets/minecraft/default_icon.png` |
-| 設定範例 | `config_example/config.yml`、`config_example/configCommands.yml`、`config_example/configModules.yml` |
+| 設定範例 | `config_example/config.yml`、`config_example/configCommands.yml`、`config_example/configModules.yml`、`config_example/secrets.yml` |
 | 指令管理 | `scripts/commandDeployment.js`、`scripts/deployGlobalCommands.js`、`scripts/deployGuildCommands.js`、`scripts/undeployGlobalCommands.js`、`scripts/undeployGuildCommands.js` |
 | 授權 | `LICENSE` |
 
@@ -68,6 +71,6 @@
 
 1. 確認主機具備[執行環境](../README.md#執行環境與安裝)及安裝依賴的能力。下載同版 ZIP 和校驗檔，比對 SHA256，解壓到空目錄，避免殘留舊程式。
 2. 在新版目錄執行 `npm ci --omit=dev --omit=peer`，保留安裝腳本與平台選用依賴。核對[正式部署包複查](DEPENDENCY-SECURITY.md#正式部署包複查)及版本說明，不以設定範例覆蓋正式設定。
-3. 停止舊程序，確認已退出，備份實際設定目錄與 `runtime/data/` 並確認可還原。保留舊程式版本及原 `runtime/`，切換時確認外部設定路徑與三份 YAML 的 `0600` 權限。
+3. 停止舊程序，確認已退出，分開備份 `secrets.yml`、一般設定與 `runtime/data/` 並確認可還原。保留舊程式版本及原 `runtime/`，切換時確認設定目錄路徑與 `0700` 權限，並核對四份 YAML 的 `0600` 權限。
 4. 僅啟動一個新版程序。核對登入、功能面板、背景工作與既有資料。Slash 結構或啟用項目有變更時，另經授權在正確範圍重新發布指令。
 5. 回退時先停新版，另存最新資料，核對舊版能否讀取現有設定與資料。相容時切回舊程式及對應依賴。不相容時先評估備份後新增的資料及 Discord 端變更，經確認後才人工還原相符備份。啟動後重新核對指令、面板與排程。

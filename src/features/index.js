@@ -22,6 +22,7 @@ const featureModules = [
     require('./messageLogger'),
     require('./roleLogger'),
     require('./voiceLogger'),
+    require('./backup'),
     require('./presence')
 ];
 
