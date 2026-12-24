@@ -23,6 +23,7 @@ const featureModules = [
     require('./roleLogger'),
     require('./voiceLogger'),
     require('./backup'),
+    require('./aiChat'),
     require('./presence')
 ];
 

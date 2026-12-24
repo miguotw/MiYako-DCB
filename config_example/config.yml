@@ -55,6 +55,8 @@ emoji:
   error: "❌"
   loading: "..."
 
+
+#-------------------------------
 # R2 備份包含此檔，憑證請填在 secrets.yml。啟用前設定私有 Bucket 與 30 天生命週期，變更開關後重新部署指令。
 backup:
   enabled: false
@@ -65,3 +67,21 @@ backup:
   r2:
     bucket: ""
     prefix: "MiYako-DCB"
+
+
+#-------------------------------
+aiChat:
+  enabled: false
+  primaryModel: ""
+  fallbackModel: ""
+  embeddingModel: ""
+  monthlyUsd: 8
+  # ownerChannelId: "123456789012345678"
+  contextLimit: 30
+  idleMinutes: 30
+  imageLimit: 3
+  documentLimit: 5000
+  pinPercent: 30
+  cleanupDays: 7
+  detailDays: 90
+  reportMonths: 12

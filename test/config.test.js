@@ -537,6 +537,7 @@ test('憑證載入後沿用既有介面、遮罩所有服務並解密遷移前�
     const secrets = documents['secrets.yml'];
     secrets.twitch = { clientId: 'fake-id', clientSecret: 'fake-client-secret' };
     secrets.trackTw.token = 'fake-track';
+    secrets.openai.apiKey = 'fake-openai';
     secrets.r2 = { accountId: 'a'.repeat(32), accessKeyId: 'fakeAccess', secretAccessKey: 'fakeR2' };
     const fixture = useFixture({ documents });
     t.after(() => removeConfigFixture(fixture.directory));
@@ -587,4 +588,31 @@ test('POSIX 拒絕過寬的憑證檔與設定目錄權限', { skip: process.plat
     assert.throws(loadConfig, /secrets.yml.*0600/);
     fs.chmodSync(fixture.directory, 0o750);
     assert.throws(loadConfig, /0700/);
+});
+
+test('AI 設定相容舊版、拒絕覆寫並遮罩金鑰', () => {
+    for (const variant of ['legacy', 'enabled', 'missing', 'budget', 'override']) {
+        const documents = createValidConfigDocuments();
+        const ai = documents['config.yml'].aiChat;
+        if (variant === 'legacy') {
+            delete documents['config.yml'].aiChat;
+            delete documents['secrets.yml'].openai;
+        }
+        if (variant === 'budget') ai.monthlyUsd = 0.09;
+        if (variant === 'override') ai.guilds = {};
+        if (['enabled', 'missing'].includes(variant)) ai.enabled = true;
+        if (variant === 'enabled') documents['secrets.yml'].openai.apiKey = 'synthetic-key';
+        const fixture = useFixture({ documents });
+        try {
+            if (['budget', 'override', 'missing'].includes(variant)) assert.throws(loadConfig, ConfigError);
+            else {
+                const config = loadConfig();
+                assert.equal(config.startup.aiChat.enabled, variant === 'enabled');
+                assert.equal(config.startup.aiChat.monthlyUsd, 8);
+                if (ai.enabled) assert.equal(require('../core/sendLog').createLogTools(config).sanitizeLogText('synthetic-key'), '[已遮罩]');
+            }
+        } finally {
+            removeConfigFixture(fixture.directory);
+        }
+    }
 });

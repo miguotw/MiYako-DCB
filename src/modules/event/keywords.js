@@ -61,10 +61,14 @@ async function respond(message, groupName, group, foundKeyword) {
     }
 }
 
-const initializer = client => {
+const initializer = (client, context) => {
     const listener = async message => {
         try {
             if (message.author.bot || !shouldRespondInChannel(message.channel.id)) return;
+            if (config.startup?.aiChat?.enabled && message.guildId) {
+                const guild = await context.store.aiChat.read('guild-' + message.guildId);
+                if (guild?.channels.includes(String(message.channel.id)) || context.signal?.aborted) return;
+            }
             const content = message.content.toLowerCase();
             for (const [groupName, group] of Object.entries(settings.triggers)) {
                 const found = group.keywords.find(keyword => content.includes(keyword.toLowerCase()));

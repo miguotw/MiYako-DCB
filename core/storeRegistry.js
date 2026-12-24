@@ -13,6 +13,7 @@ function createStoreRegistry({ gate, dataRoot = path.join(PROJECT_ROOT, 'runtime
     }
     return Object.freeze({
         ...(gate && { snapshot: (signal, copy) => gate.snapshot(signal, () => copy(dataRoot)) }),
+        aiChat: repository({ directory: path.join(dataRoot, 'ai-chat'), schemaVersion: 1 }),
         packageTracking: repository({ directory: path.join(dataRoot, 'package-tracking'), schemaVersion: 1 }),
         gameCheckIn: repository({ directory: path.join(dataRoot, 'game-check-in'), schemaVersion: 1 }),
         dataCollection: repository({ directory: path.join(dataRoot, 'data-collection'), schemaVersion: 1 }),

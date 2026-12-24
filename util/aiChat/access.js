@@ -1,0 +1,74 @@
+'use strict';
+
+function id(value) {
+    if (!/^\d{1,20}$/.test(String(value))) throw new Error('invalid-id');
+    return String(value);
+}
+
+function capacity({ size, pinned, pinPercent = 30, limit = 300 }) {
+    return { add: size < limit, pin: pinned < Math.floor(limit * pinPercent / 100) };
+}
+
+function createAccess(store, { now = Date.now, cancel, excluded = [] }) {
+    const grants = new Map();
+    const key = guild => 'guild-' + id(guild);
+    function change(guild, mutate) {
+        return store.update(key(guild), current => {
+            const state = current ?? { channels: [], modes: {} };
+            mutate(state);
+            return state;
+        });
+    }
+
+    async function channel(guild, channelId, enabled) {
+        const target = id(channelId);
+        await change(guild, state => {
+            const channels = new Set(state.channels);
+            if (enabled && excluded.includes(target)) throw new Error('excluded');
+            if (enabled) channels.add(target);
+            else channels.delete(target);
+            if (channels.size > 3) throw new Error('channel-limit');
+            state.channels = [...channels];
+        });
+        if (!enabled) {
+            for (const [token, grant] of grants) {
+                if (grant.binding[0] === id(guild) && grant.binding[4] === target) grants.delete(token);
+            }
+            cancel(id(guild), target);
+        }
+    }
+
+    async function mode(guild, user, value) {
+        if (!['normal', 'live', 'out'].includes(value)) throw new Error('mode');
+        await change(guild, state => { state.modes[id(user)] = value; });
+        for (const [token, grant] of grants) {
+            if (grant.binding[0] === id(guild) && grant.binding[1] === id(user)) grants.delete(token);
+        }
+        cancel(id(guild));
+    }
+
+    function confirm({ guild, author, actor, source, version, channelId }) {
+        if (id(actor) !== id(author) || !version) throw new Error('consent');
+        const token = Symbol();
+        for (const [k, grant] of grants) if (grant.until <= now()) grants.delete(k);
+        grants.set(token, { binding: [id(guild), id(author), id(source), String(version), id(channelId)], until: now() + 60000 });
+        return token;
+    }
+
+    async function allows({ guild, channelId, author, actor, source, version, token, purpose, authorized }) {
+        const grant = grants.get(token);
+        grants.delete(token);
+        if (authorized !== true || excluded.includes(id(channelId))) return false;
+        const state = await store.read(key(guild));
+        if (!state?.channels.includes(id(channelId))) return false;
+        const privacy = state.modes[id(author)] ?? 'normal';
+        if (privacy === 'normal') return ['chat', 'learn', 'teach'].includes(purpose);
+        if (privacy !== 'live') return false;
+        if (purpose === 'chat') return true;
+        return Boolean(purpose === 'teach' && grant && grant.until > now() && id(actor) === id(author)
+            && [id(guild), id(author), id(source), String(version), id(channelId)].every((v, i) => v === grant.binding[i]));
+    }
+    return { channel, mode, confirm, allows, revoke: token => grants.delete(token) };
+}
+
+module.exports = { createAccess, id, capacity };

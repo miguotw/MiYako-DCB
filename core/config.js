@@ -69,6 +69,7 @@ function createSecretsSchema(backupEnabled, checkInEnabled) {
         return backupEnabled ? field.regex(pattern, '請填寫有效的 R2 設定') : field.default('');
     };
     return strictObject({
+        openai: strictObject({ apiKey: optionalSecret(512).default('') }).prefault({}),
         discord: strictObject({ token: trimmedText('discord.token', 512) }),
         twitch: strictObject({
             clientId: optionalSecret(255),
@@ -109,6 +110,22 @@ const backupSchema = strictObject({
 });
 
 const baseConfigSchema = strictObject({
+    aiChat: strictObject({
+        enabled: z.boolean().default(false),
+        primaryModel: optionalSecret(128).default(''),
+        fallbackModel: optionalSecret(128).default(''),
+        embeddingModel: optionalSecret(128).default(''),
+        monthlyUsd: z.number().min(0.1).max(100000).default(8),
+        ownerChannelId: snowflake('aiChat.ownerChannelId').optional(),
+        contextLimit: z.int().positive().default(30),
+        idleMinutes: z.int().positive().default(30),
+        imageLimit: z.int().positive().default(3),
+        documentLimit: z.int().positive().default(5000),
+        pinPercent: z.int().min(0).max(100).default(30),
+        cleanupDays: z.int().positive().default(7),
+        detailDays: z.int().positive().default(90),
+        reportMonths: z.int().positive().default(12)
+    }).prefault({}),
     backup: backupSchema.prefault({}),
     startup: strictObject({
         clientId: snowflake('startup.clientId'),
@@ -423,6 +440,8 @@ function loadConfig() {
         'secrets.yml'
     );
 
+    base.aiChat.apiKey = secrets.openai.apiKey;
+    if (base.aiChat.enabled && !base.aiChat.apiKey) throw new ConfigError('secrets.yml 缺少 openai.apiKey');
     Object.assign(base.backup.r2, secrets.r2);
     commands.stream.twitchClientId = secrets.twitch.clientId;
     commands.stream.twitchClientSecret = secrets.twitch.clientSecret;
@@ -430,7 +449,7 @@ function loadConfig() {
     commands.gameCheckIn.credentialEncryptionKey = secrets.gameCheckIn.credentialEncryptionKey;
 
     cachedConfig = Object.freeze({
-        startup: { ...base.startup, token: secrets.discord.token, backup: base.backup },
+        startup: { ...base.startup, aiChat: base.aiChat, token: secrets.discord.token, backup: base.backup },
         log: base.log,
         embed: base.embed,
         emoji: base.emoji,

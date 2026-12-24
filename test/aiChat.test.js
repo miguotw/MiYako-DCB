@@ -1,0 +1,312 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { EventEmitter } = require('node:events');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { createStoreRegistry } = require('../core/storeRegistry');
+const { createManifest } = require('../src/features/aiChat');
+const { createService } = require('../util/aiChat/service');
+const { createProvider, createOpenAI } = require('../util/aiChat/provider');
+const { tools, decide } = require('../util/aiChat/tools');
+const { createQueue } = require('../util/aiChat/queue');
+const { createLedger, cost, period, policy } = require('../util/aiChat/ledger');
+
+const signal = new AbortController().signal;
+const config = { startup: { aiChat: { enabled: true, monthlyUsd: 8, primaryModel: 'main',
+    fallbackModel: 'cheap', embeddingModel: 'vector', ownerChannelId: '98' } }, log: { channel: '99' } };
+const job = { guild: '1', channelId: '2', maximum: 100, kind: 'chat', signal,
+    authorize: () => true, allowed: () => true, input: '合成', persona: '測試' };
+const usage = { input: 10, output: 5, cached: 2, reasoning: 3 };
+const price = { input: 2, cached: 1, output: 4, maximum: 50 };
+const send = { id: 'a', name: 'sendMessage', args: { segments: ['測試'], replyTo: null } };
+const read = { id: 'b', name: 'readContext', args: { target: 'm1' } };
+function fixture(t) {
+    const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ai-test-'));
+    t.after(() => fs.rmSync(dataRoot, { recursive: true, force: true }));
+    return { config, store: createStoreRegistry({ dataRoot }), signal, client: new EventEmitter() };
+}
+
+test('啟停不產生外部請求，分服隱私、單次確認與頻道上限', async t => {
+    const ctx = fixture(t);
+    const feature = createManifest(config);
+    assert.equal(createManifest({ startup: {} }).enabled, false);
+    await feature.start(ctx);
+    await feature.stop(ctx);
+    await feature.stop(ctx);
+    assert.deepEqual(ctx.client.eventNames(), []);
+    const service = createService(ctx);
+    const a = service.access;
+    for (const channel of [2, 3, 4]) await a.channel(1, channel, true);
+    await assert.rejects(a.channel(1, 5, true), /limit/);
+    await assert.rejects(a.channel(1, 99, true), /excluded/);
+    const source = { guild: 1, channelId: 2, author: 3, actor: 3, source: 5, version: 1, purpose: 'teach', authorized: true };
+    assert.equal(await a.allows(source), true);
+    assert.equal(await a.allows({ ...source, guild: 2 }), false);
+    assert.equal(await a.allows({ ...source, authorized: false }), false);
+    await a.mode(1, 3, 'live');
+    assert.throws(() => a.confirm({ ...source, actor: 4 }));
+    const token = a.confirm(source);
+    assert.equal(await a.allows({ ...source, token }), true);
+    assert.equal(await a.allows({ ...source, token }), false);
+    assert.equal(await a.allows({ ...source, token: a.confirm(source), version: 2 }), false);
+    await a.mode(1, 3, 'out');
+    assert.equal(await a.allows({ ...source, purpose: 'chat' }), false);
+    await a.channel(1, 2, false);
+    await service.stop();
+});
+
+test('工具整批驗證、觀察兩輪及一次行動替換', async () => {
+    assert.equal(tools.length, 11);
+    const sent = [];
+    const handlers = { readContext: () => ['合成'], sendMessage: args => sent.push(args) };
+    const run = (responses, extra) => decide({ ...job, handlers, ask: () => responses.shift(), ...extra });
+    for (const batch of [[read, send], [send, send], [{ ...send, name: 'toString' }],
+        [{ ...send, args: { ...send.args, extra: 1 } }], [{ ...send, args: { segments: ['1','2','3','4'], replyTo: null } }]]) {
+        await assert.rejects(run([batch]));
+    }
+    await assert.rejects(run([[send]], { allowed: () => false }));
+    await assert.rejects(run([[read], [read]]));
+    assert.equal(sent.length, 0);
+    const latest = { ...send, id: 'd', args: { ...send.args, segments: ['新'] } };
+    await run([[read], [{ ...read, id: 'c' }], [send], [latest]], { refresh: () => '更新' });
+    assert.deepEqual(sent, [latest.args]);
+});
+
+test('OpenAI 使用注入 HTTP，解析工具、向量及拒絕，不洩漏原始錯誤', async () => {
+    const data = { usage: { prompt_tokens: 10, completion_tokens: 5 }, choices: [{ finish_reason: 'tool_calls',
+        message: { tool_calls: [{ id: 'a', function: { name: send.name, arguments: JSON.stringify(send.args) } }] } }] };
+    const ask = createOpenAI({ post: async () => ({ data }) }, 'fake');
+    assert.deepEqual((await ask({ signal })).calls, [send]);
+    data.choices[0].message.refusal = '拒絕';
+    assert.equal((await ask({ signal })).error, 'refused');
+    data.data = [{ embedding: [1, 2] }];
+    assert.deepEqual((await ask({ signal, input: '合成' })).vector, [1, 2]);
+    delete data.usage;
+    await assert.rejects(ask({ signal }), /usage/);
+    for (const status of [401, 429, 500, 403]) {
+        const fail = createOpenAI({ post: async () => { throw { response: { status }, message: 'fake' }; } }, 'fake');
+        await assert.rejects(fail({ signal }), status === 403 ? /refused/ : status === 500 ? /unknown/ : /unavailable/);
+    }
+});
+
+test('主備退避只透過後續正常工作復原，背景不切主模型', async () => {
+    let time = 0, down = true;
+    const provider = createProvider(config.startup.aiChat, ({ model }) => {
+        if (model === 'main' && down) throw Object.assign(new Error(), { code: 'unavailable' });
+        return model;
+    }, () => time);
+    const ask = (params = {}) => provider.run({ ...job, ...params }, (_, send) => send());
+    for (const delay of [5, 15, 30, 60, 60]) {
+        assert.equal(await ask(), 'cheap');
+        time += delay * 60000;
+        assert.equal(provider.health.get('main').until, time);
+    }
+    down = false;
+    assert.equal(await ask({ kind: 'learn' }), 'cheap');
+    assert.equal(await ask({ lowCost: true }), 'cheap');
+    assert.equal(await ask(), 'main');
+    assert.equal(provider.health.size, 0);
+});
+
+test('台灣 04:00、價格及預算門檻', () => {
+    assert.equal(period(Date.parse('2026-12-31T19:59:59Z')).month, '2026-12');
+    assert.equal(period(Date.parse('2026-12-31T20:00:00Z')).month, '2027-01');
+    assert.equal(cost(usage, price), 38);
+    assert.throws(() => cost(usage));
+    for (const [percent, field] of [[70,'notify'], [90,'lowCost'], [95,'directOnly'], [100,'exhausted']]) {
+        assert.equal(policy(percent * 80000 - 1, 8000000)[field], false);
+        assert.equal(policy(percent * 80000, 8000000)[field], true);
+    }
+    assert.equal(policy(6400000, 8000000).probability, 0.75);
+});
+
+test('兩服競爭全域最後預算、專款、跨月結算及重啟', async t => {
+    const store = fixture(t).store.aiChat;
+    let time = Date.parse('2026-12-31T12:00Z');
+    const ledger = createLedger(store, 8, () => time);
+    const results = await Promise.allSettled([1, 2].map(guild => ledger.reserve({ ...job, guild, maximum: 7900000 })));
+    assert.equal(results.filter(r => r.status === 'fulfilled').length, 1);
+    const { key } = results.find(r => r.value).value;
+    const restarted = createLedger(store, 8, () => time);
+    await assert.rejects(restarted.reserve({ ...job, direct: true }), /budget/);
+    await restarted.reserve({ ...job, kind: 'recall', maximum: 100000 });
+    await assert.rejects(restarted.reserve({ ...job, kind: 'recall' }), /budget/);
+    time += 86400000;
+    await restarted.settle(key, { amount: 10, counted: true });
+    await restarted.settle(key, { amount: 0, counted: false });
+    assert.equal((await store.read('ledger')).entries[key].amount, 10);
+    assert.equal((await restarted.reserve(job)).month, '2027-01');
+});
+
+test('十個觸發只剩一次，反應、暫停及跨服額度獨立', async t => {
+    const ledger = createLedger(fixture(t).store.aiChat, 8, () => 0);
+    for (let i = 0; i < 49; i++) await ledger.reserve(job);
+    const results = await Promise.allSettled(Array.from({ length: 10 }, () => ledger.reserve(job)));
+    assert.equal(results.filter(r => r.status === 'fulfilled').length, 1);
+    await ledger.reserve({ ...job, kind: 'reaction' });
+    await ledger.reserve({ ...job, guild: 2 });
+    await ledger.pause('global', true);
+    await ledger.pause('guild-1', true);
+    await ledger.pause('global', false);
+    await assert.rejects(ledger.reserve(job), /paused/);
+});
+
+test('排隊、背壓、即時優先、限速及取消', async () => {
+    const q = createQueue({ parallel: 1, capacity: 2, rpm: 1 });
+    const options = { scopes: ['global'], signal };
+    const order = [];
+    const block = Promise.withResolvers();
+    const first = q.enqueue(options, () => block.promise);
+    const slow = q.enqueue({ ...options, background: true }, () => order.push(2));
+    const fast = q.enqueue(options, () => order.push(1));
+    await assert.rejects(q.enqueue(options, () => {}), /busy/);
+    block.resolve();
+    await Promise.all([first, fast, slow]);
+    assert.deepEqual(order, [1, 2]);
+    q.permit();
+    assert.throws(q.permit, /rate/);
+    await q.stop();
+    await assert.rejects(q.enqueue(options, () => {}));
+});
+
+test('沉默、部分送達及未知支出分開結算', async t => {
+    const ctx = fixture(t);
+    let calls = [send];
+    const service = createService(ctx, { prices: { main: price }, request: () => {
+        if (!calls) throw new Error('unknown');
+        return { calls, usage };
+    } });
+    const handlers = { sendMessage: (_, _signal, mark) => { mark(); throw new Error('partial'); }, staySilent: () => {} };
+    await assert.rejects(service.run({ ...job, handlers }), /partial/);
+    calls = [{ name: 'staySilent', id: 's', args: {} }];
+    await service.run({ ...job, handlers });
+    calls = null;
+    await assert.rejects(service.run({ ...job, handlers }), /unknown/);
+    await service.pause('global', true);
+    await assert.rejects(service.run({ ...job, handlers }), /paused/);
+    const entries = Object.values((await ctx.store.aiChat.read('ledger')).entries);
+    assert.deepEqual(entries.map(e => [e.count, e.amount, e.pending]), [[true,38,false],[false,38,false],[true,100,true]]);
+    await service.stop();
+});
+
+test('同服 AI 頻道互斥，暫停不回退，移除後恢復文字與反應', async t => {
+    const ctx = fixture(t);
+    const service = createService(ctx);
+    const sent = [];
+    const init = require('../src/modules/event/keywords').createInitializer({
+        ...config, commands: {}, modules: { keywords: { channels: [], whitelist: false, cooldown: 0,
+            triggers: { hello: { keywords: ['hi'], reaction: ['a'], message: ['hello'] } } } }
+    });
+    const stop = init(ctx.client, ctx);
+    const listener = ctx.client.listeners('messageCreate')[0];
+    const trigger = id => listener({ content: 'hi', guildId: '1', author: {},
+        channel: { id, send: async () => sent.push(id) }, react: async () => sent.push(id) });
+    await service.access.channel(1, 2, true);
+    await service.pause('global', true);
+    await trigger('2');
+    await trigger('3');
+    await service.access.channel(1, 2, false);
+    await trigger('2');
+    assert.deepEqual(sent, ['3','3','2','2']);
+    stop();
+    await service.stop();
+});
+
+test('所有工具依契約執行，跨批目標及相依失敗阻止發言', async () => {
+    const args = { sendMessage: send.args, staySilent: {}, searchMemory: { query: 'hi' },
+        createMemory: { source: 'm1', summary: 'hi' }, updateMemory: { target: 'm1', source: 'm1', summary: 'hi' },
+        setReaction: { target: 'm1', emoji: '👍', remove: false } };
+    for (const { function: { name } } of tools) {
+        const call = { name, id: 'x', args: args[name] ?? read.args };
+        const calls = [];
+        await decide({ ...job, handlers: { sendMessage: () => {}, [name]: () => { calls.push(name); return []; } },
+            ask: () => calls.length ? [send] : [call] });
+        assert.deepEqual(calls, [name]);
+    }
+    let sent = false;
+    const handlers = { sendMessage: () => { sent = true; }, createMemory: () => { throw new Error('write'); } };
+    const ask = () => [{ id: 'm', name: 'createMemory', args: args.createMemory }, send];
+    await assert.rejects(decide({ ...job, ask, handlers, allowed: call => call.args.source !== 'm1' }), /denied/);
+    await assert.rejects(decide({ ...job, ask, handlers }), /write/);
+    assert.equal(sent, false);
+});
+
+test('降低記憶限制只阻止新增，背景及教導獨立計次', async t => {
+    const { capacity } = require('../util/aiChat/access');
+    assert.deepEqual(capacity({ size: 300, pinned: 90, pinPercent: 20 }), { add: false, pin: false });
+    assert.deepEqual(capacity({ size: 299, pinned: 89 }), { add: true, pin: true });
+    const ledger = createLedger(fixture(t).store.aiChat, 8);
+    for (const [kind, limit] of [['learn', 3], ['teach', 5]]) {
+        const reserve = () => ledger.reserve({ ...job, kind, user: 3 });
+        for (let i = 0; i < limit; i++) await reserve();
+        await assert.rejects(reserve(), /quota/);
+    }
+});
+
+test('模式變更取消進行中的付費工作，不發送晚到結果', async t => {
+    const ctx = fixture(t);
+    const started = Promise.withResolvers();
+    const finish = Promise.withResolvers();
+    const service = createService(ctx, { prices: { main: price }, request: async () => {
+        started.resolve();
+        await finish.promise;
+        return { calls: [send], usage };
+    } });
+    let sent = false;
+    const work = service.run({ ...job, handlers: { sendMessage: () => { sent = true; } } });
+    await started.promise;
+    await service.access.mode(1, 3, 'out');
+    finish.resolve();
+    await assert.rejects(work, { name: 'AbortError' });
+    assert.equal(sent, false);
+    await service.stop();
+});
+
+test('格式修正最多一次，兩次用量入帳', async t => {
+    const ctx = fixture(t);
+    const service = createService(ctx, { prices: { main: price }, request: () => ({ error: 'format', usage }) });
+    await assert.rejects(service.run({ ...job, handlers: {} }), /format/);
+    const [entry] = Object.values((await ctx.store.aiChat.read('ledger')).entries);
+    assert.equal(entry.amount, 76);
+    assert.equal(entry.count, false);
+    await service.stop();
+});
+
+test('日額、月額、供應商暫停與調整預算後的固定專款', async t => {
+    const store = fixture(t).store.aiChat;
+    let time = Date.parse('2026-12-01T12:00Z');
+    const ledger = createLedger(store, 1, () => time);
+    await assert.rejects(ledger.reserve({ ...job, maximum: 43549 }), /budget/);
+    await ledger.reserve({ ...job, maximum: 43548 });
+    await ledger.pause('provider-openai', true);
+    await assert.rejects(ledger.reserve(job), /paused/);
+    await ledger.pause('provider-openai', false);
+    time += 86400000;
+    await ledger.reserve(job);
+    await store.update('ledger', state => {
+        const record = Object.values(state.entries)[0];
+        for (let i = 0; i < 1000; i++) state.entries['seed' + i] = { ...record, amount: 0 };
+        return state;
+    });
+    await assert.rejects(ledger.reserve(job), /quota/);
+    const dedicated = createLedger(store, 0.1, () => time + 32 * 86400000);
+    await dedicated.reserve({ ...job, kind: 'recall', maximum: 70000 });
+    await assert.rejects(dedicated.reserve({ ...job, kind: 'recall', maximum: 30001 }), /budget/);
+    await dedicated.reserve({ ...job, kind: 'recall', maximum: 30000 });
+});
+
+test('未定價、授權不明、日誌頻道和隨機篩選均不呼叫模型', async t => {
+    const ctx = fixture(t);
+    let count = 0;
+    const service = createService(ctx, { request: () => count++, random: () => 0.51 });
+    const handlers = { sendMessage: () => {} };
+    await assert.rejects(service.run({ ...job, handlers }), /request-limit/);
+    await assert.rejects(service.run({ ...job, handlers, authorize: () => undefined }), /denied/);
+    await assert.rejects(service.run({ ...job, handlers, channelId: 99 }), /excluded/);
+    await service.run({ ...job, handlers, randomTrigger: true });
+    assert.equal(count, 0);
+    await service.stop();
+});

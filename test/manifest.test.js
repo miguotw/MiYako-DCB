@@ -22,7 +22,7 @@ const FEATURE_FILES = [
     'about', 'hitokoto', 'ipQuery', 'minecraft', 'ping', 'unixTimestamp',
     'announcement', 'globalAnnouncement', 'messageDelete', 'userInfo', 'music', 'packageTracking',
     'gameCheckIn', 'dataCollection', 'raffle', 'temporaryVoice', 'twitchStream', 'keywords',
-    'memberLifecycle', 'memberLogger', 'messageLogger', 'roleLogger', 'voiceLogger', 'backup', 'presence'
+    'memberLifecycle', 'memberLogger', 'messageLogger', 'roleLogger', 'voiceLogger', 'backup', 'aiChat', 'presence'
 ];
 
 const COMMAND_FEATURES = new Map([

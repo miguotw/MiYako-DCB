@@ -67,6 +67,10 @@ chmod 600 config/config.yml config/configCommands.yml config/configModules.yml c
 
 `secrets.yml` 是明文檔，請單獨安全保存，不要分享、提交或放入執行資料目錄。**已有簽到資料時務必沿用原金鑰**，否則無法解密。請保留 YAML 字串引號。
 
+**AI 群友（開發中）**　舊設定無須變更。[config.yml 範例](config_example/config.yml) 的頂層 `aiChat` 提供 14 項全域設定，預設停用。啟用時須在 [secrets.yml](config_example/secrets.yml) 填入 `openai.apiKey`。模型尚未定案，缺少價格會拒絕付費請求。現階段沒有 AI 指令或聊天監聽，請保持停用。啟用時，已指定 AI 的頻道會排除關鍵字回應，即使 AI 暫停亦同。
+
+`runtime/data/ai-chat/` 隨完整資料備份，包含分服隱私選擇及全域帳本。還原前隔離快照，核對最新退出、刪除、未結預留和實際支出。沒有獨立證據時保持停用。詳見[開發與驗收紀錄](docs/AI-CHAT-ROADMAP.md)。
+
 設定路徑預設為專案根目錄的 `config/`。可用 `MIYAKO_CONFIG_DIR` 指定其他目錄；相對路徑仍以專案根目錄解析，不受啟動 CWD 影響。
 
 `config.yml` 的 `embed.showStatusAccentColor` 預設為 `false`。設為 `true` 並重啟 Bot 後，共用成功卡片使用 `embed.color.success`，驗證失敗與系統錯誤卡片使用 `embed.color.error`。
