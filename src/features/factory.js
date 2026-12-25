@@ -1,6 +1,7 @@
 const { GatewayIntentBits, PermissionFlagsBits } = require('discord.js');
 
 const PREFIX_ROUTES = new Set([
+    'button:ai_admin', 'select:ai_admin', 'button:ai_self', 'select:ai_self',
     'button:music_queue_open', 'button:music_queue_page', 'select:music_queue_remove',
     'modal:music_queue_clear_modal', 'button:package_panel_refresh', 'button:package_panel_note',
     'button:package_panel_archive', 'button:package_panel_delete', 'button:package_panel_wake',

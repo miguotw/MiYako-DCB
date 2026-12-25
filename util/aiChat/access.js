@@ -68,7 +68,29 @@ function createAccess(store, { now = Date.now, cancel, excluded = [] }) {
         return Boolean(purpose === 'teach' && grant && grant.until > now() && id(actor) === id(author)
             && [id(guild), id(author), id(source), String(version), id(channelId)].every((v, i) => v === grant.binding[i]));
     }
-    return { channel, mode, confirm, allows, revoke: token => grants.delete(token) };
+    async function background(guild, channelId, resolveChannel, authorized) {
+        const target = id(channelId);
+        if (authorized !== true || excluded.includes(target)) return null;
+        const state = await store.read(key(guild));
+        if (!state?.channels.includes(target)) return null;
+        const channel = await resolveChannel(target);
+        if (!channel || channel.id !== target || channel.guildId !== id(guild) || !channel.readable) return null;
+        return { name: channel.name, topic: channel.topic ?? '' };
+    }
+
+    async function erase(guild, user, leave) {
+        const current = (await store.read(key(guild)))?.modes[id(user)] ?? 'normal';
+        await mode(guild, user, leave && current === 'normal' ? 'live' : current);
+        // 帳務保留原週期與金額，移除教導紀錄中的本人關聯。
+        await store.update('ledger', value => {
+            const state = value ?? { entries: {}, paused: [] };
+            for (const entry of Object.values(state.entries)) {
+                if (entry.account === id(guild) + '-' + id(user)) entry.account = id(guild) + '-removed';
+            }
+            return state;
+        });
+    }
+    return { channel, mode, background, erase, confirm, allows, revoke: token => grants.delete(token) };
 }
 
 module.exports = { createAccess, id, capacity };

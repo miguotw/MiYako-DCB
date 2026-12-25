@@ -52,6 +52,7 @@ function createOpenAI(http, apiKey) {
 
 function createProvider(config, request, now = Date.now) {
     const health = new Map();
+    const verified = new Set();
     async function run(job, attempt) {
         const models = job.kind === 'embedding' ? [config.embeddingModel]
             : job.lowCost || ['learn', 'cleanup'].includes(job.kind) ? [config.fallbackModel]
@@ -62,6 +63,7 @@ function createProvider(config, request, now = Date.now) {
             if (!model || state?.until > now()) continue;
             try {
                 const value = await attempt(model, () => request({ ...job, model }));
+                verified.add(model);
                 health.delete(model);
                 return value;
             } catch (error) {
@@ -72,7 +74,7 @@ function createProvider(config, request, now = Date.now) {
         }
         throw failure('offline');
     }
-    return { run, health };
+    return { run, health, verified };
 }
 
 module.exports = { createOpenAI, createProvider };

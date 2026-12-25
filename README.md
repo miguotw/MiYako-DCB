@@ -67,7 +67,11 @@ chmod 600 config/config.yml config/configCommands.yml config/configModules.yml c
 
 `secrets.yml` 是明文檔，請單獨安全保存，不要分享、提交或放入執行資料目錄。**已有簽到資料時務必沿用原金鑰**，否則無法解密。請保留 YAML 字串引號。
 
-**AI 群友（開發中）**　舊設定無須變更。[config.yml 範例](config_example/config.yml) 的頂層 `aiChat` 提供 14 項全域設定，預設停用。啟用時須在 [secrets.yml](config_example/secrets.yml) 填入 `openai.apiKey`。模型尚未定案，缺少價格會拒絕付費請求。現階段沒有 AI 指令或聊天監聽，請保持停用。啟用時，已指定 AI 的頻道會排除關鍵字回應，即使 AI 暫停亦同。
+**AI 群友（開發中）**　舊設定無須變更。[config.yml 範例](config_example/config.yml) 的頂層 `aiChat` 提供 14 項全域設定，預設停用。啟用時須在 [secrets.yml](config_example/secrets.yml) 填入 `openai.apiKey`。模型尚未定案，缺少價格會拒絕付費請求。目前只提供管理介面，尚未監聽 AI 對話。正式資料條件確認前請保持停用。啟用時，已指定 AI 的頻道會排除關鍵字回應，即使 AI 暫停亦同。
+
+- 啟停 AI 後需重新部署對應範圍的指令。管理員用 `/admin ai-chat setup 頻道` 建立或重建常駐面板，`admin` 依實際管理指令名稱替換。建議選擇管理員專用文字頻道，Bot 需檢視、發送及讀取訊息歷史權限。移除面板不會移除 AI 頻道。
+- 群友用 `/ai` 私密管理隱私、確認刪除或匿名回報問題類別。私密操作五分鐘內有效，操作後可再次使用指令。教導及記憶入口暫未開放。
+- 選填 `aiChat.ownerChannelId` 指向獨立私人文字頻道，操作人沿用 `configCommands.yml` 的 `about.provider`。頻道須明確拒絕 everyone 檢視，只允許指定擁有者與 Bot 的個別檢視覆寫，避免其他角色的允許覆寫。請選擇信任所有管理員的私人伺服器，管理員權限仍可看見頻道。未設定或不符合檢查時不發布擁有者面板與通知。費用為估算，未知支出保留預留額。
 
 `runtime/data/ai-chat/` 隨完整資料備份，包含分服隱私選擇及全域帳本。還原前隔離快照，核對最新退出、刪除、未結預留和實際支出。沒有獨立證據時保持停用。詳見[開發與驗收紀錄](docs/AI-CHAT-ROADMAP.md)。
 

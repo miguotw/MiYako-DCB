@@ -97,7 +97,7 @@ function createService(context, { now = Date.now, prices = {}, request, random =
             }
         });
     }
-    return { run, pause, access, stop: queue.stop, health: provider.health };
+    return { run, pause, access, queueStatus: queue.status, stop: queue.stop, health: provider.health, verified: provider.verified };
 }
 
 module.exports = { createService };

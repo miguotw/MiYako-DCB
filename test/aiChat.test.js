@@ -26,7 +26,8 @@ const read = { id: 'b', name: 'readContext', args: { target: 'm1' } };
 function fixture(t) {
     const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ai-test-'));
     t.after(() => fs.rmSync(dataRoot, { recursive: true, force: true }));
-    return { config, store: createStoreRegistry({ dataRoot }), signal, client: new EventEmitter() };
+    return { config: { ...config, commands: { about: { provider: '9' } }, emoji: {}, embed: { color: {} } },
+        scheduler: { register: () => ({ stop: async () => {} }) }, store: createStoreRegistry({ dataRoot }), signal, client: new EventEmitter() };
 }
 
 test('啟停不產生外部請求，分服隱私、單次確認與頻道上限', async t => {

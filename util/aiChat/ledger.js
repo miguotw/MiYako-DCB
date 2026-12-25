@@ -32,7 +32,7 @@ function cost(usage, price) {
 }
 
 function scopes({ guild, channelId, kind }) {
-    return ['global', 'provider-openai', 'guild-' + id(guild), 'channel-' + id(channelId), 'kind-' + kind];
+    return ['global', 'provider-openai', 'ownerGuild-' + id(guild), 'guild-' + id(guild), 'channel-' + id(channelId), 'kind-' + kind];
 }
 
 function createLedger(store, monthlyUsd, now = Date.now) {
@@ -43,7 +43,7 @@ function createLedger(store, monthlyUsd, now = Date.now) {
         return state;
     });
     async function pause(scope, enabled) {
-        if (!/^(global|provider-openai|(?:guild|channel)-[0-9]{1,20}|kind-(?:chat|learn|teach|reaction|recall|cleanup|embedding))$/.test(scope)) {
+        if (!/^(global|provider-openai|(?:guild|ownerGuild|channel)-[0-9]{1,20}|kind-(?:chat|learn|teach|reaction|recall|cleanup|embedding))$/.test(scope)) {
             throw new Error('invalid-scope');
         }
         await change(state => {

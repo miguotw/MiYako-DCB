@@ -57,7 +57,7 @@ function createQueue({ now = Date.now, parallel = 2, capacity = 20, rpm = 30 } =
         for (const job of [...pending, ...active]) job.controller.abort();
         await Promise.all([...active].map(job => job.done));
     }
-    return { enqueue, cancel, stop, permit };
+    return { enqueue, cancel, stop, permit, status: () => ({ active: active.size, pending: pending.length }) };
 }
 
 module.exports = { createQueue };
