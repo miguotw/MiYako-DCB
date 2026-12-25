@@ -71,14 +71,17 @@ async function decide({ ask, handlers, allowed, signal, input, persona, refresh 
                 continue;
             }
         }
-        if (observing) history.push({ role: 'assistant', tool_calls: checked.map(call => ({
-            id: call.id, type: 'function', function: { name: call.name, arguments: JSON.stringify(call.args) }
+        if (observing) history.push({ role: 'assistant', content: checked.map(call => ({
+            type: 'tool-call', toolCallId: call.id, toolName: call.name, input: call.args
         })) });
         for (const call of checked) {
             await verify(call);
             const result = await handlers[call.name](call.args, signal);
             if (!observing && result === false) throw new Error('action-failed');
-            if (observing) history.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify(result) });
+            if (observing) history.push({ role: 'tool', content: [{
+                type: 'tool-result', toolCallId: call.id, toolName: call.name,
+                output: { type: 'text', value: JSON.stringify(result) }
+            }] });
         }
         if (!observing) return checked.map(call => call.name);
     }

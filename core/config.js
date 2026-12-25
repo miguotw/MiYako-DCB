@@ -4,6 +4,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const yaml = require('yaml');
 const { z } = require('zod');
+const { names, registry, validEndpoint } = require('../util/aiChat/providers');
+const { runtimeOptions, flashRate } = require('../util/aiChat/models');
 
 const PROJECT_ROOT = path.resolve(__dirname, '..');
 const CONFIG_FILES = Object.freeze({
@@ -69,7 +71,8 @@ function createSecretsSchema(backupEnabled, checkInEnabled) {
         return backupEnabled ? field.regex(pattern, '請填寫有效的 R2 設定') : field.default('');
     };
     return strictObject({
-        openai: strictObject({ apiKey: optionalSecret(512).default('') }).prefault({}),
+        ...Object.fromEntries(names.map(name => [name,
+            strictObject({ apiKey: optionalSecret(512).default('') }).prefault({})])),
         discord: strictObject({ token: trimmedText('discord.token', 512) }),
         twitch: strictObject({
             clientId: optionalSecret(255),
@@ -109,12 +112,37 @@ const backupSchema = strictObject({
     }
 });
 
+const modelId = z.string().trim().max(128).regex(/^[a-zA-Z0-9._:-]*$/);
+const compatibleModel = strictObject({ provider: z.literal('compatible'),
+    model: z.string().trim().max(128).regex(/^[a-zA-Z0-9._:-]+(?:\/[a-zA-Z0-9._:-]+)*$/) });
+function modelSchema(provider) {
+    return z.union([modelId, strictObject({ provider, model: modelId })]).default('');
+}
+const chatModel = z.union([compatibleModel, modelSchema(z.enum(names))]).default('');
+
 const baseConfigSchema = strictObject({
     aiChat: strictObject({
         enabled: z.boolean().default(false),
-        primaryModel: optionalSecret(128).default(''),
-        fallbackModel: optionalSecret(128).default(''),
-        embeddingModel: optionalSecret(128).default(''),
+        mode: z.enum(['panel', 'trial', 'live']).optional(),
+        trialBudgetUsd: z.number().min(0.001).max(100000).default(0.1),
+        liveGuildId: snowflake('aiChat.liveGuildId').optional(),
+        liveUserIds: z.array(snowflake('aiChat.liveUserIds')).default([]),
+        compatibleBaseUrl: z.string().max(512).refine(v => !v || validEndpoint(v)).default(''),
+        allowedProviders: z.array(z.enum(names)).default(['deepseek']),
+        offPeakDates: z.array(z.iso.date()).default([]),
+        rates: z.array(strictObject({
+            model: compatibleModel.shape.model.refine(v => v !== '__proto__'),
+            provider: z.enum(names), tools: z.boolean(),
+            cacheWrite: z.number().positive().max(100000).optional(),
+            input: z.number().positive().max(100000), cached: z.number().nonnegative(),
+            output: z.number().nonnegative().max(100000), offPeakFactor: z.number().positive().max(1).default(1)
+        }).refine(r => (r.provider === 'compatible' || !r.model.includes('/')) && r.cached <= r.input && (!r.tools || r.output > 0) && (r.provider === 'deepseek' || r.offPeakFactor === 1)))
+            .refine(rows => new Set(rows.map(r => r.provider + '/' + r.model)).size === rows.length)
+            .default([flashRate]),
+        trialGuildId: snowflake('aiChat.trialGuildId').optional(),
+        primaryModel: chatModel,
+        fallbackModel: chatModel,
+        embeddingModel: modelSchema(z.enum(names.filter(name => registry[name].embedding))),
         monthlyUsd: z.number().min(0.1).max(100000).default(8),
         ownerChannelId: snowflake('aiChat.ownerChannelId').optional(),
         contextLimit: z.int().positive().default(30),
@@ -440,8 +468,22 @@ function loadConfig() {
         'secrets.yml'
     );
 
+    base.aiChat.keys = Object.fromEntries(names.map(name => [name, secrets[name].apiKey]));
     base.aiChat.apiKey = secrets.openai.apiKey;
-    if (base.aiChat.enabled && !base.aiChat.apiKey) throw new ConfigError('secrets.yml 缺少 openai.apiKey');
+    base.aiChat.deepseekApiKey = secrets.deepseek.apiKey;
+    if (base.aiChat.enabled) {
+        const { primaryModel, fallbackModel, embeddingModel } = base.aiChat;
+        try { runtimeOptions(base.aiChat, commands.about.provider); }
+        catch (error) { throw new ConfigError(error.message); }
+        const providers = new Set([primaryModel, fallbackModel, embeddingModel]
+            .filter(value => typeof value === 'string' ? value : value.model)
+            .map(value => value.provider ?? 'openai'));
+        if (!providers.size) providers.add(primaryModel.provider ?? 'openai');
+        if (providers.has('compatible') && !base.aiChat.compatibleBaseUrl) throw new ConfigError('缺少 compatibleBaseUrl');
+        for (const provider of providers) {
+            if (!secrets[provider].apiKey) throw new ConfigError('secrets.yml 缺少 ' + provider + '.apiKey');
+        }
+    }
     Object.assign(base.backup.r2, secrets.r2);
     commands.stream.twitchClientId = secrets.twitch.clientId;
     commands.stream.twitchClientSecret = secrets.twitch.clientSecret;

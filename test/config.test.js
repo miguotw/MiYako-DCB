@@ -538,6 +538,8 @@ test('憑證載入後沿用既有介面、遮罩所有服務並解密遷移前�
     secrets.twitch = { clientId: 'fake-id', clientSecret: 'fake-client-secret' };
     secrets.trackTw.token = 'fake-track';
     secrets.openai.apiKey = 'fake-openai';
+    secrets.deepseek.apiKey = 'fake-deepseek';
+    for (const name of ['anthropic', 'google', 'compatible']) secrets[name].apiKey = 'fake-' + name;
     secrets.r2 = { accountId: 'a'.repeat(32), accessKeyId: 'fakeAccess', secretAccessKey: 'fakeR2' };
     const fixture = useFixture({ documents });
     t.after(() => removeConfigFixture(fixture.directory));
@@ -614,5 +616,99 @@ test('AI 設定相容舊版、拒絕覆寫並遮罩金鑰', () => {
         } finally {
             removeConfigFixture(fixture.directory);
         }
+    }
+});
+
+test('E.1 雙供應商設定、舊字串、必要金鑰、遮罩與嚴格模型欄位', () => {
+    const deep = { provider: 'deepseek', model: 'deepseek-flash' };
+    const open = { provider: 'openai', model: 'fake' };
+    for (const [primary, fallback, embedding, openKey, deepKey, valid] of [
+        [deep, '', '', false, true, true],
+        [deep, open, '', true, true, true],
+        ['old-model', '', '', true, false, true],
+        [open, deep, '', true, false, false],
+        [deep, open, '', false, true, false],
+        [deep, '', deep, true, true, false],
+        [{ ...deep, provider: 'unknown' }, '', '', true, true, false],
+        [{ ...deep, url: 'https://invalid.test' }, '', '', true, true, false]
+    ]) {
+        const documents = createValidConfigDocuments();
+        Object.assign(documents['config.yml'].aiChat, {
+            enabled: true, primaryModel: primary, fallbackModel: fallback, embeddingModel: embedding
+        });
+        const secrets = documents['secrets.yml'];
+        if (openKey) secrets.openai.apiKey = 'synthetic-open';
+        if (deepKey) secrets.deepseek.apiKey = 'synthetic-deep';
+        else delete secrets.deepseek;
+        const fixture = useFixture({ documents });
+        try {
+            if (!valid) assert.throws(loadConfig, ConfigError);
+            else {
+                const config = loadConfig();
+                assert.deepEqual(config.startup.aiChat.primaryModel, primary);
+                if (deepKey) assert.equal(require('../core/sendLog').createLogTools(config).sanitizeLogText('synthetic-deep'), '[已遮罩]');
+            }
+        } finally { removeConfigFixture(fixture.directory); }
+    }
+});
+
+test('E.3 限定驗收服及 DeepSeek Flash，禁止跨供應商備援', () => {
+    for (const [trialGuildId, fallbackModel, valid] of [
+        ['123456789012345678', '', true], ['bad', '', false], ['123456789012345678', 'other', false]
+    ]) {
+        const documents = createValidConfigDocuments();
+        Object.assign(documents['config.yml'].aiChat, { enabled: true, mode: 'trial', trialGuildId, fallbackModel,
+            primaryModel: { provider: 'deepseek', model: 'deepseek-flash' } });
+        documents['secrets.yml'].deepseek.apiKey = 'synthetic';
+        documents['secrets.yml'].openai.apiKey = 'synthetic';
+        const fixture = useFixture({ documents });
+        try {
+            if (valid) assert.equal(loadConfig().startup.aiChat.trialGuildId, trialGuildId);
+            else assert.throws(loadConfig, ConfigError);
+        } finally { removeConfigFixture(fixture.directory); }
+    }
+});
+
+test('E.4 模式及價目表嚴格驗證，拒絕未授權的備援及空白名單', () => {
+    for (const [patch, valid] of [
+        [{}, true], [{ mode: 'unknown' }, false], [{ liveUserIds: [] }, false],
+        [{ trialBudgetUsd: 0 }, false], [{ rates: [] }, false], [{ fallbackModel: 'other' }, false],
+        [{ allowedProviders: ['openai'] }, false], [{ offPeakDates: ['bad'] }, false]
+    ]) {
+        const documents = createValidConfigDocuments();
+        Object.assign(documents['config.yml'].aiChat, { enabled: true, mode: 'live',
+            liveGuildId: '123456789012345678', liveUserIds: ['123456789012345679'],
+            primaryModel: { provider: 'deepseek', model: 'deepseek-flash' }, ...patch });
+        documents['secrets.yml'].deepseek.apiKey = 'synthetic';
+        documents['secrets.yml'].openai.apiKey = 'synthetic';
+        const fixture = useFixture({ documents });
+        try {
+            if (valid) assert.equal(loadConfig().startup.aiChat.mode, 'live');
+            else assert.throws(loadConfig, ConfigError);
+        } finally { removeConfigFixture(fixture.directory); }
+    }
+});
+
+test('E.4.1 供應商註冊、第三方端點、獨立金鑰遮罩與向量授權', () => {
+    for (const [url, ok] of [['https://example.org/v1', true], ['', false], ['http://example.org', false],
+        ['https://user@example.org', false], ['https://example.org?key=x', false], ['https://127.0.0.1', false]]) {
+        const documents = createValidConfigDocuments();
+        const primaryModel = { provider: 'anthropic', model: 'claude-test' };
+        const fallbackModel = { provider: 'compatible', model: 'team/test' };
+        const embeddingModel = { provider: 'google', model: 'gemini-test' };
+        const refs = [primaryModel, fallbackModel, embeddingModel];
+        Object.assign(documents['config.yml'].aiChat, { enabled: true, mode: 'trial', trialGuildId: '123456789012345678',
+            primaryModel, fallbackModel, embeddingModel, compatibleBaseUrl: url, allowedProviders: refs.map(r => r.provider),
+            rates: refs.map(r => ({ ...r, tools: r !== embeddingModel, input: 1, cached: 0, output: r === embeddingModel ? 0 : 1 })) });
+        for (const r of refs) documents['secrets.yml'][r.provider].apiKey = 'synthetic-' + r.provider;
+        const fixture = useFixture({ documents });
+        try {
+            if (!ok) assert.throws(loadConfig, ConfigError);
+            else {
+                const config = loadConfig();
+                const log = require('../core/sendLog').createLogTools(config);
+                for (const r of refs) assert.equal(log.sanitizeLogText('synthetic-' + r.provider), '[已遮罩]');
+            }
+        } finally { removeConfigFixture(fixture.directory); }
     }
 });

@@ -1,10 +1,12 @@
 'use strict';
 
+const { pauseScopes } = require('./providers');
+
 const { randomBytes } = require('node:crypto');
 const { ChannelType, PermissionFlagsBits: P, MessageFlags, ButtonStyle, ModalBuilder,
     ActionRowBuilder, TextInputBuilder, TextInputStyle } = require('discord.js');
 const { createReplyTools } = require('../../core/Reply');
-const { reports, summarize, guildView, ownerView, personalView, details, modes, kinds, card, button, row } = require('./panelViews');
+const { modeLabel, reports, summarize, guildView, ownerView, personalView, details, modes, kinds, card, button, row } = require('./panelViews');
 
 const nonce = () => randomBytes(9).toString('hex');
 const stale = '操作已過期或無效，請重新開啟面板。';
@@ -107,7 +109,7 @@ function createPanels(context, service, now = Date.now) {
             }, true);
             if (!metadata) unavailable.push(id);
         }
-        return guildView(color, guild, state, stats, token, unavailable);
+        return guildView(color, guild, state, stats, token, unavailable, modeLabel(settings, guild));
     }
 
     async function setup(i) {
@@ -217,7 +219,7 @@ function createPanels(context, service, now = Date.now) {
             mode = action;
             invalidatePersonal(i);
         }
-        return i.editReply(personalView(color, session(i, { type: 'self', mode }), mode));
+        return i.editReply(personalView(color, session(i, { type: 'self', mode }), mode, modeLabel(settings, i.guildId) + ' · 教導尚未開放'));
     }
 
     async function ownerRoom() {
@@ -291,7 +293,7 @@ function createPanels(context, service, now = Date.now) {
             check(match);
             const [, operation, scope] = match;
             if (action === 'kind') check(scope.startsWith('kind-') && Object.hasOwn(kinds, scope.slice(5)));
-            else check(['global', 'provider-openai'].includes(scope));
+            else check(['global', ...pauseScopes].includes(scope));
             await service.pause(scope, operation === 'pause');
         }
         revision++;

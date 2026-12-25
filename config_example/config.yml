@@ -70,18 +70,66 @@ backup:
 
 
 #-------------------------------
+# AI 群友全域設定（所有伺服器共用）
 aiChat:
+  # panel 僅面板、trial 擁有者驗收、live 指定成員直接提及。變更後重啟。
+  mode: panel
+  # trial 使用既有 trialGuildId，僅 Bot 擁有者可用。累計美元上限含未結預扣，不按月重置。
+  trialBudgetUsd: 0.10
+  # live 限定一個伺服器，僅已啟用的一般文字頻道。
+  # liveGuildId: "123456789012345678"
+  # live 僅填已確認資料用途與供應商傳輸授權的成員 ID（字串陣列）。
+  liveUserIds: []
+  # OpenAI 相容服務專用，僅填已審核的 HTTPS API 根網址（含版本路徑），不可含金鑰、查詢參數或片段。
+  compatibleBaseUrl: ""
+  # 已授權的聊天、備援及向量供應商。可選 openai、deepseek、anthropic、google、compatible。
+  allowedProviders: [deepseek]
+  # 每百萬 Token 美元，依原廠調價更新。新增模型時複製整個項目。
+  rates:
+    - provider: deepseek  # 供應商
+      model: deepseek-flash  # 模型 ID
+      tools: true  # 聊天須支援強制工具呼叫，向量另列並設 false（output 填 0）
+      input: 0.30  # 一般輸入
+      cached: 0.006  # 快取命中
+      # cacheWrite: 1.0  # 若供應商另計快取寫入，取消註解並改填實際正數費率（每百萬 Token 美元）
+      output: 1.20  # 輸出（含推理）
+      offPeakFactor: 0.5  # DeepSeek 離峰倍率，無折扣填 1
+  # 原廠公告的中國假日（UTC 日期，YYYY-MM-DD 字串陣列），空白按平日尖峰保守估算。
+  offPeakDates: []
+  # trial 必填。僅這個伺服器的已啟用頻道可驗收。改為 panel 並重啟即可關閉。
+  # trialGuildId: "123456789012345678"
+  # Vercel AI SDK 直連官方 API。主備可分別選下列供應商。金鑰填在 secrets.yml，無需 Vercel 帳號。
+  # 全域開關。啟用時須在 secrets.yml 填寫所選供應商的 API 金鑰，切換後須重新部署指令。預設僅管理面板。
   enabled: false
-  primaryModel: ""
-  fallbackModel: ""
-  embeddingModel: ""
+  # 主要模型 ID，用於即時對話。留空表示尚未指定模型。
+  primaryModel:
+    provider: openai  # 可選 openai、deepseek、anthropic、google、compatible
+    model: ""  # 模型 ID，留空表示未設定
+  # 備用模型 ID，供主模型故障或預算節流時使用，後續也用於背景學習及記憶整理。
+  fallbackModel:
+    provider: openai  # 可選 openai、deepseek、anthropic、google、compatible
+    model: ""  # 模型 ID，留空表示未設定
+  # 語意檢索用的 Embedding 模型 ID（功能待開放）。
+  embeddingModel:
+    provider: openai  # 可選 openai 或 google
+    model: ""  # 模型 ID，留空表示未設定
+  # 所有伺服器共用的每月美元預算（0.10～100000），內含 0.10 美元撤回專款。每月 1 日台灣時間 04:00 重置。
   monthlyUsd: 8
+  # 選填。取消下一行註解並填入擁有者私人文字頻道 ID，保留引號。省略時不建立擁有者面板或發送警示。
   # ownerChannelId: "123456789012345678"
+  # 每個頻道保留的即時上下文訊息上限（則，正整數），僅存於記憶體。
   contextLimit: 30
+  # 頻道閒置多久後清空即時上下文（分鐘，正整數）。
   idleMinutes: 30
+  # 每次分析的圖片、GIF 首幀及影片縮圖合計上限（張，正整數，功能待開放）。
   imageLimit: 3
+  # 每次讀取純文字附件的合計上限（字元，正整數，功能待開放）。
   documentLimit: 5000
+  # 每服可釘選的記憶比例（整數百分比 0～100，功能待開放）。每服容量 300 筆時，30 代表最多 90 筆。
   pinPercent: 30
+  # 自動整理群體記憶的間隔（天，正整數，功能待開放）。
   cleanupDays: 7
+  # AI 使用明細的保留期限（天，正整數，自動清理待開放）。
   detailDays: 90
+  # 去識別化月費彙總的保留期限（月，正整數，自動清理待開放）。
   reportMonths: 12

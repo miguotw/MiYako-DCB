@@ -1,19 +1,27 @@
 'use strict';
 
-const { SlashCommandBuilder, ChannelType } = require('discord.js');
+const { SlashCommandBuilder, ChannelType, GatewayIntentBits } = require('discord.js');
 const { createFeature } = require('./factory');
 const { createService } = require('../../util/aiChat/service');
 const { createPanels } = require('../../util/aiChat/panels');
 const { createReplyTools } = require('../../core/Reply');
+const { modelRef, priceFor, runtimeOptions } = require('../../util/aiChat/models');
+const { createLiveChat } = require('../../util/aiChat/liveChat');
 
-function createManifest(config) {
+function createManifest(config, { live } = {}) {
     const enabled = config.startup?.aiChat?.enabled === true;
     if (!enabled) return createFeature({ name: 'aiChat', enabled: false });
+    const primary = modelRef(config.startup.aiChat.primaryModel);
+    live ??= runtimeOptions(config.startup.aiChat, config.commands?.about?.provider);
+    const price = priceFor(live?.prices, primary);
+    const listen = Boolean(primary.model) && typeof live?.authorize === 'function' && Number.isSafeInteger(price?.maximum)
+        && price.maximum > 0 && Number.isSafeInteger(live.maximum) && live.maximum >= price.maximum;
     let panels;
     const handle = type => interaction => panels ? panels.execute(interaction, type)
         : createReplyTools(config).validationReply(interaction, 'AI 管理功能尚未就緒。', { ephemeral: true });
     const admin = createFeature({
         name: 'aiChat', scope: 'admin',
+        intents: listen ? live.directGuild ? [GatewayIntentBits.GuildMessages] : [GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent] : [],
         command: {
             data: new SlashCommandBuilder().setName('ai-chat').setDescription('AI 群友管理')
                 .addSubcommand(sub => sub.setName('setup').setDescription('建立或重建 AI 群友管理面板')
@@ -24,20 +32,22 @@ function createManifest(config) {
             componentHandlers: { ai_admin: handle('admin') }
         },
         async initializer(_client, context) {
-            const service = createService(context);
+            let chat, task;
+            const service = createService(context, { ...live, invalidate: scope => chat?.invalidate(scope) });
             try {
                 const controller = createPanels(context, service);
-                const task = context.scheduler.register({
+                task = context.scheduler.register({
                     name: 'aiChat.panels', intervalMs: 60000, timeoutMs: 55000, immediate: true, run: controller.tick
                 });
+                if (listen) chat = createLiveChat(context, service, live);
                 panels = controller;
                 return async () => {
                     panels = null;
                     try { await task.stop(); }
-                    finally { await Promise.all([controller.stop(), service.stop()]); }
+                    finally { await Promise.all([chat?.stop(), controller.stop(), service.stop()]); }
                 };
             } catch (error) {
-                await service.stop();
+                await Promise.allSettled([chat?.stop(), task?.stop(), service.stop()]);
                 throw error;
             }
         }

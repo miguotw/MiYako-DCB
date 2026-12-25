@@ -67,13 +67,53 @@ chmod 600 config/config.yml config/configCommands.yml config/configModules.yml c
 
 `secrets.yml` 是明文檔，請單獨安全保存，不要分享、提交或放入執行資料目錄。**已有簽到資料時務必沿用原金鑰**，否則無法解密。請保留 YAML 字串引號。
 
-**AI 群友（開發中）**　舊設定無須變更。[config.yml 範例](config_example/config.yml) 的頂層 `aiChat` 提供 14 項全域設定，預設停用。啟用時須在 [secrets.yml](config_example/secrets.yml) 填入 `openai.apiKey`。模型尚未定案，缺少價格會拒絕付費請求。目前只提供管理介面，尚未監聽 AI 對話。正式資料條件確認前請保持停用。啟用時，已指定 AI 的頻道會排除關鍵字回應，即使 AI 暫停亦同。
+**AI 群友（開發中）**　[設定範例](config_example/config.yml) 的 aiChat.enabled 預設關閉。啟用後已指定的 AI 頻道排除關鍵字回應，即使暫停亦同。更改 enabled 影響指令目錄，單獨改模式只需重啟。API Key 只放 secrets.yml。
+
+| mode | 運作範圍 |
+|---|---|
+| panel | 僅管理面板 |
+| trial | trialGuildId 指定服的 Bot 擁有者。trialBudgetUsd 預設 US$0.10，含未結預扣，跨月及重啟繼續累計 |
+| live | liveGuildId 指定服的 liveUserIds 成員名單。須先確認各成員對所有接收方的資料傳輸授權。使用一般月額及日額 |
+
+E.3 舊設定省略 mode 且有 trialGuildId 時沿用 trial，其他預設 panel。欲停止聊天請明確改為 panel 並重啟。兩種聊天模式都僅接收已啟用文字頻道的直接提及，受隱私選擇及暫停控制。最近五則驗收對話（每則前 450 字元，包含同頻道其他獲授權參與者的提及及 Bot 回覆）可能傳給主備模型。只開放文字回覆，不自動接話或學習。
+
+主備供應商都必須在 allowedProviders 並有對應 rates，tools 必須為 true。費率按每百萬 Token 美元填寫，SDK 請求以文字大小及 512 輸出上限估算，按較高費率預留兩輪。以請求開始時間估算 DeepSeek 尖離峰，平日 UTC 01–04、06–10 為尖峰，offPeakDates 可補原廠例外日期。未結項目保留預扣，跨月在擁有者費用明細核對，不自動退款或重送。實際費用以供應商帳單為準。
+
+**統一 AI SDK**　Vercel AI SDK 直連各供應商，無需 Vercel 帳號。SDK 不重試、不執行工具，Bot 透過共用 HTTP 管理取消和逾時。每個 provider 在 secrets.yml 有同名的 apiKey 區塊。切換時請同步設定 allowedProviders、模型 ID、費率及資料傳輸授權，重啟後生效。
+
+| provider | 服務 | 聊天 | Embedding |
+|---|---|---|---|
+| openai | OpenAI | 支援 | 支援 |
+| deepseek | DeepSeek | 非思考模式 | 未接入 |
+| anthropic | Anthropic Claude | 支援 | 未接入 |
+| google | Google Gemini | 支援 | 支援 |
+| compatible | 一個經審核的 OpenAI 相容 HTTPS 端點 | 支援 | 未接入 |
+
+相容服務填寫 compatibleBaseUrl，例如 `https://api.example.org/v1`，不含 /chat/completions。僅使用信任且支援強制工具呼叫、Bearer 金鑰及完整用量的服務，端點由部署者審核。切換端點須一併更換專用金鑰、授權及價格。禁止重導。
+
+Claude 的快取讀取計入 cached；若有快取寫入，另填 cacheWrite 每百萬 Token 費率，缺價時保留預扣。Gemini 的推理計入輸出一次。向量模型使用獨立 rates 項目，tools 填 false、output 填 0。Gemini 向量缺少用量時以 UTF-8 位元組數估算輸入，費用明細標註估算。向量僅接通介面，長期記憶尚未開放。
+
+**主備模型**　各自設定 provider 與 model。例如下列設定將 DeepSeek 作為主模型，備用模型留空。實際部署時請保留其他設定。
+
+```yaml
+aiChat:
+  primaryModel:
+    provider: deepseek
+    model: "deepseek-flash"
+  fallbackModel:
+    provider: openai
+    model: ""
+```
+
+舊字串仍代表 OpenAI。啟用時按非空模型要求相應供應商金鑰，若所有模型空白則沿用主要供應商金鑰檢查。只用 DeepSeek 不需要 OpenAI 金鑰。`embeddingModel` 支援 OpenAI 或 Google，可留空。變更供應商或金鑰後重啟服務。正式資料對每個接收方均須另確認授權，跨供應商備援可能傳送同一批上下文。
 
 - 啟停 AI 後需重新部署對應範圍的指令。管理員用 `/admin ai-chat setup 頻道` 建立或重建常駐面板，`admin` 依實際管理指令名稱替換。建議選擇管理員專用文字頻道，Bot 需檢視、發送及讀取訊息歷史權限。移除面板不會移除 AI 頻道。
 - 群友用 `/ai` 私密管理隱私、確認刪除或匿名回報問題類別。私密操作五分鐘內有效，操作後可再次使用指令。教導及記憶入口暫未開放。
 - 選填 `aiChat.ownerChannelId` 指向獨立私人文字頻道，操作人沿用 `configCommands.yml` 的 `about.provider`。頻道須明確拒絕 everyone 檢視，只允許指定擁有者與 Bot 的個別檢視覆寫，避免其他角色的允許覆寫。請選擇信任所有管理員的私人伺服器，管理員權限仍可看見頻道。未設定或不符合檢查時不發布擁有者面板與通知。費用為估算，未知支出保留預留額。
 
 `runtime/data/ai-chat/` 隨完整資料備份，包含分服隱私選擇及全域帳本。還原前隔離快照，核對最新退出、刪除、未結預留和實際支出。沒有獨立證據時保持停用。詳見[開發與驗收紀錄](docs/AI-CHAT-ROADMAP.md)。
+
+**M1 離線驗證**　使用專案 Node 版本，在專案根目錄執行 `node --require ./test/setupConfig.js --test test/aiLiveChat.test.js`。測試注入模擬 Discord、授權判斷、模型價格、回應及時間，無須真實金鑰。正式多人資料用途授權需另行確認。詳見[第三階段驗收範圍](docs/AI-CHAT-ROADMAP.md)。
 
 設定路徑預設為專案根目錄的 `config/`。可用 `MIYAKO_CONFIG_DIR` 指定其他目錄；相對路徑仍以專案根目錄解析，不受啟動 CWD 影響。
 

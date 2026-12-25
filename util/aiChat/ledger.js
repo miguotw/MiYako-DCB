@@ -1,5 +1,7 @@
 'use strict';
 
+const { pauseScopes } = require('./providers');
+
 const { randomUUID } = require('node:crypto');
 const { id } = require('./access');
 
@@ -28,11 +30,15 @@ function cost(usage, price) {
         || cached > input || reasoning > output || !price
         || ![price.input, price.cached, price.output].every(v => Number.isFinite(v) && v >= 0)
         || !price.input) throw new Error('pricing');
-    return Math.ceil((input - cached) * price.input + cached * price.cached + output * price.output);
+    const write = usage.cacheWrite ?? 0;
+    if (!Number.isSafeInteger(write) || write < 0 || cached + write > input
+        || (write && !(price.cacheWrite > 0))) throw new Error('pricing');
+    return Math.ceil((input - cached - write) * price.input + write * (price.cacheWrite ?? 0)
+        + cached * price.cached + output * price.output);
 }
 
 function scopes({ guild, channelId, kind }) {
-    return ['global', 'provider-openai', 'ownerGuild-' + id(guild), 'guild-' + id(guild), 'channel-' + id(channelId), 'kind-' + kind];
+    return ['global', 'ownerGuild-' + id(guild), 'guild-' + id(guild), 'channel-' + id(channelId), 'kind-' + kind];
 }
 
 function createLedger(store, monthlyUsd, now = Date.now) {
@@ -43,7 +49,7 @@ function createLedger(store, monthlyUsd, now = Date.now) {
         return state;
     });
     async function pause(scope, enabled) {
-        if (!/^(global|provider-openai|(?:guild|ownerGuild|channel)-[0-9]{1,20}|kind-(?:chat|learn|teach|reaction|recall|cleanup|embedding))$/.test(scope)) {
+        if (!pauseScopes.includes(scope) && !/^(global|(?:guild|ownerGuild|channel)-[0-9]{1,20}|kind-(?:chat|learn|teach|reaction|recall|cleanup|embedding))$/.test(scope)) {
             throw new Error('invalid-scope');
         }
         await change(state => {
@@ -64,9 +70,13 @@ function createLedger(store, monthlyUsd, now = Date.now) {
         const { day, month, days } = period(time);
         const account = id(guild) + (kind === 'teach' ? '-' + id(user) : '');
         const state = await change(state => {
-            if (scopes(job).some(s => state.paused.includes(s))) throw new Error('paused');
+            const providers = job.providers ?? ['openai'];
+            const available = providers.filter(p => !state.paused.includes('provider-' + p));
+            if (!available.length || scopes(job).some(s => state.paused.includes(s))) throw new Error('paused');
+            let trialSpent = 0;
             let regular = 0, special = 0, today = 0, daily = 0, monthly = 0;
             for (const item of Object.values(state.entries)) {
+                if (job.trial && item.trial) trialSpent += item.amount;
                 if (item.month !== month) continue;
                 if (item.special) special += item.amount;
                 else {
@@ -78,6 +88,7 @@ function createLedger(store, monthlyUsd, now = Date.now) {
                     if (item.day === day) daily++;
                 }
             }
+            if (job.trial && trialSpent + maximum > (job.trialBudget ?? 100000)) throw new Error('budget');
             const rules = policy(regular + special, budget);
             if (rules.directOnly && kind !== 'recall' && !(kind === 'chat' && direct === true)) throw new Error('restricted');
             const remaining = budget - reservePool - regular;
@@ -86,10 +97,12 @@ function createLedger(store, monthlyUsd, now = Date.now) {
             if (rules.exhausted || (dedicated ? special + maximum > reservePool : maximum > remaining || today + maximum > dailyLimit)) {
                 throw new Error('budget');
             }
-            if (limits[kind] && (daily >= limits[kind][0] || monthly >= limits[kind][1])) throw new Error('quota');
+            if (limits[kind] && (daily >= limits[kind][0] || monthly >= limits[kind][1])) {
+                throw Object.assign(new Error('quota'), { chatQuota: kind === 'chat' });
+            }
             state.entries[key] = {
-                time, day, month, account, provider: 'openai', channel: id(channelId), kind, special: dedicated, amount: maximum,
-                count: Boolean(limits[kind]), pending: true, rules
+                time, day, month, account, provider: available[0], channel: id(channelId), kind, special: dedicated, amount: maximum,
+                ...(job.trial ? { trial: true } : {}), count: Boolean(limits[kind]), pending: true, rules
             };
         });
         return { key, ...state.entries[key] };
@@ -102,8 +115,10 @@ function createLedger(store, monthlyUsd, now = Date.now) {
             item.amount = amount;
             item.count = item.count && counted === true;
             item.pending = false;
-            item.attempts = attempts.map(({ model, input, output, cached, reasoning, amount, success, fallback }) =>
-                ({ model, input, output, cached, reasoning, amount, success, fallback }));
+            if (attempts.length) item.provider = attempts.at(-1).provider ?? item.provider;
+            item.attempts = attempts.map(({ provider, model, input, output, cached, reasoning, cacheWrite, estimated, amount, success, fallback }) =>
+                ({ provider: provider ?? item.provider, model, input, output, cached, reasoning,
+                    ...(cacheWrite && { cacheWrite }), ...(estimated && { estimated }), amount, success, fallback }));
         });
     }
     return { pause, reserve, settle };

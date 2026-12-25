@@ -9,7 +9,7 @@ const path = require('node:path');
 const { createStoreRegistry } = require('../core/storeRegistry');
 const { createManifest } = require('../src/features/aiChat');
 const { createService } = require('../util/aiChat/service');
-const { createProvider, createOpenAI } = require('../util/aiChat/provider');
+const { createProvider, createSdkRequest } = require('../util/aiChat/provider');
 const { tools, decide } = require('../util/aiChat/tools');
 const { createQueue } = require('../util/aiChat/queue');
 const { createLedger, cost, period, policy } = require('../util/aiChat/ledger');
@@ -77,19 +77,21 @@ test('工具整批驗證、觀察兩輪及一次行動替換', async () => {
 });
 
 test('OpenAI 使用注入 HTTP，解析工具、向量及拒絕，不洩漏原始錯誤', async () => {
-    const data = { usage: { prompt_tokens: 10, completion_tokens: 5 }, choices: [{ finish_reason: 'tool_calls',
-        message: { tool_calls: [{ id: 'a', function: { name: send.name, arguments: JSON.stringify(send.args) } }] } }] };
-    const ask = createOpenAI({ post: async () => ({ data }) }, 'fake');
-    assert.deepEqual((await ask({ signal })).calls, [send]);
+    const data = { usage: { prompt_tokens: 10, total_tokens: 15, completion_tokens: 5 }, choices: [{ index: 0, finish_reason: 'tool_calls',
+        message: { role: 'assistant', content: null, tool_calls: [{ id: 'a', type: 'function', function: { name: send.name, arguments: JSON.stringify(send.args) } }] } }] };
+    const params = { signal, provider: 'openai', model: 'mock', tools,
+        messages: [{ role: 'user', content: 'test' }] };
+    const ask = createSdkRequest({ post: async () => ({ data }) }, { apiKey: 'fake' });
+    assert.deepEqual((await ask(params)).calls, [send]);
     data.choices[0].message.refusal = '拒絕';
-    assert.equal((await ask({ signal })).error, 'refused');
-    data.data = [{ embedding: [1, 2] }];
-    assert.deepEqual((await ask({ signal, input: '合成' })).vector, [1, 2]);
+    assert.equal((await ask(params)).error, 'refused');
+    data.data = [{ index: 0, embedding: [1, 2] }];
+    assert.deepEqual((await ask({ ...params, input: '合成' })).vector, [1, 2]);
     delete data.usage;
-    await assert.rejects(ask({ signal }), /usage/);
+    await assert.rejects(ask(params), /usage/);
     for (const status of [401, 429, 500, 403]) {
-        const fail = createOpenAI({ post: async () => { throw { response: { status }, message: 'fake' }; } }, 'fake');
-        await assert.rejects(fail({ signal }), status === 403 ? /refused/ : status === 500 ? /unknown/ : /unavailable/);
+        const fail = createSdkRequest({ post: async () => { throw { response: { status }, message: 'fake' }; } }, { apiKey: 'fake' });
+        await assert.rejects(fail(params), status === 403 ? /refused/ : status === 500 ? /unknown/ : /unavailable/);
     }
 });
 

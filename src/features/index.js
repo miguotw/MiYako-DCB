@@ -1,3 +1,4 @@
+const aiChat = require('./aiChat');
 const featureModules = [
     require('./about'),
     require('./hitokoto'),
@@ -23,13 +24,13 @@ const featureModules = [
     require('./roleLogger'),
     require('./voiceLogger'),
     require('./backup'),
-    require('./aiChat'),
+    aiChat,
     require('./presence')
 ];
 
 /** Runtime 與 deploy 共用同一組 feature factories；建 catalog 不會呼叫 start。 */
-function createFeatureManifests(config) {
-    return featureModules.map(feature => feature.createManifest(config));
+function createFeatureManifests(config, { live } = {}) {
+    return featureModules.map(feature => feature === aiChat ? feature.createManifest(config, { live }) : feature.createManifest(config));
 }
 
 module.exports = { createFeatureManifests };

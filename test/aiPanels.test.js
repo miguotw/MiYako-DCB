@@ -336,7 +336,7 @@ test('D 三類主面板的附註位於操作列與分隔線之後', async t => {
         const items = payload.components[0].components;
         assert.equal(items.at(-3).type, 1);
         assert.deepEqual(items.at(-2), { type: 14, divider: true });
-        assert.match(items.at(-1).content, payload === self.payload ? /^-# 正式聊天/ : /^-# .*更新於/);
+        assert.match(items.at(-1).content, payload === self.payload ? /^-# 僅面板/ : /^-# .*更新於/);
         assert.ok(items.slice(0, -1).every(item => !item.content?.includes('-# ')));
     }
 });

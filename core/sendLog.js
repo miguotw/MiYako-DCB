@@ -17,7 +17,9 @@ const getTimePrefix = (level) => {
 function getConfiguredSecrets() {
     return [
         config.startup?.token,
+        ...Object.values(config.startup?.aiChat?.keys ?? {}),
         config.startup?.aiChat?.apiKey,
+        config.startup?.aiChat?.deepseekApiKey,
         config.startup?.backup?.r2?.accountId,
         config.startup?.backup?.r2?.accessKeyId,
         config.startup?.backup?.r2?.secretAccessKey,

@@ -1,0 +1,223 @@
+'use strict';
+
+const { randomUUID } = require('node:crypto');
+const { ChannelType, Events, PermissionFlagsBits: P } = require('discord.js');
+const { createLiveTools } = require('./liveTools');
+const { scopes } = require('./ledger');
+
+function createLiveChat(context, service, { authorize, maximum, trial, directGuild, estimate, now = Date.now, sleep }) {
+    const { client, config, store, scheduler } = context;
+    const settings = config.startup.aiChat;
+    const rooms = new Map();
+    const pending = new Map();
+    const idle = settings.idleMinutes * 60000;
+    const stop = new AbortController();
+    const root = AbortSignal.any([stop.signal, context.signal]);
+
+    function usable(channel) {
+        return channel?.type === ChannelType.GuildText && !channel.deleted &&
+            channel.permissionsFor(channel.guild.members.me)?.has([P.ViewChannel, P.SendMessages, P.ReadMessageHistory]);
+    }
+
+    async function permitted(channel, authors, signal = root, provider) {
+        const guild = channel.guildId, channelId = channel.id;
+        if (root.aborted || !usable(channel) || [config.log.channel, settings.ownerChannelId].includes(channelId)) return false;
+        const state = await store.aiChat.read('guild-' + guild);
+        if (!state?.channels.includes(channelId)) return false;
+        for (const author of authors) {
+            if (!['normal', 'live'].includes(state.modes[author] ?? 'normal')
+                || await authorize({ guild, channelId, author, purpose: 'chat', provider, signal }) !== true) return false;
+        }
+        const paused = (await store.aiChat.read('ledger'))?.paused ?? [];
+        return !root.aborted && usable(channel) && !scopes({ guild, channelId, kind: 'chat' }).some(s => paused.includes(s));
+    }
+
+    function clear(room) {
+        room.current?.abort();
+        room.items = [];
+        room.fresh.clear();
+        room.due = null;
+        room.spam.clear();
+        room.lastSpeaker = null;
+        room.lastSent = null;
+    }
+
+    function invalidate(scope) {
+        for (const room of rooms.values()) {
+            if (scopes({ guild: room.guild, channelId: room.id, kind: 'chat' }).includes(scope)) clear(room);
+        }
+        for (const entry of pending.values()) {
+            if (scopes({ guild: entry.guild, channelId: entry.channelId, kind: 'chat' }).includes(scope)) entry.cancelled = true;
+        }
+    }
+
+    async function report(error) {
+        if (root.aborted || error.name === 'AbortError' ||
+            ['paused','denied','quota','budget','restricted','busy','rate','offline'].includes(error.message)) return;
+        try { await context.logger.error('AI 即時對話失敗，事件 ID ' + randomUUID()); }
+        catch { /* 日誌失敗不可令 deadline 重播已完成的行動。 */ }
+    }
+
+    async function flush(room, signal) {
+        const channel = client.channels.cache.get(room.id);
+        const items = room.items.slice();
+        const fresh = new Set(room.fresh);
+        room.fresh.clear();
+        room.due = null;
+        const triggers = items.filter(m => fresh.has(m.id));
+        if (!usable(channel)) return clear(room);
+        if (!triggers.length) return;
+        const direct = triggers.some(m => m.direct || items.some(p => p.self && p.id === m.reply));
+        const continuation = triggers.some(m => m.author === room.lastSpeaker && now() - room.lastSent < 30000
+            && /^(那|所以|可是|還有|然後|不過|為什麼|真的嗎)/.test(m.text));
+        const priority = direct || continuation || triggers.some(m => /記住|教你|撤回|收回/.test(m.text));
+        if (!priority && now() < room.cooldown) return;
+        const authors = new Set(items.filter(m => !m.self).map(m => m.author));
+        const current = new AbortController();
+        room.current = current;
+        room.inFlight = new Set(items.map(item => item.id));
+        const combined = AbortSignal.any([root, signal, current.signal]);
+        const valid = async provider => {
+            if (combined.aborted) return false;
+            if (now() >= room.expires || client.channels.cache.get(room.id) !== channel || !await permitted(channel, authors, combined, provider)) {
+                clear(room);
+                return false;
+            }
+            return !combined.aborted;
+        };
+        const tools = createLiveTools({ channel, items, fresh, valid, sleep });
+        if (directGuild) {
+            // 僅保留短期驗收對話，不送暱稱、頻道資訊或原始 ID。
+            tools.input = JSON.stringify({ messages: tools.handlers.readContext().slice(-5)
+                .map(({ target, text, speaker, trigger }) => ({ target, text: text.slice(0, 450), speaker, trigger })) });
+            tools.handlers = { sendMessage: tools.handlers.sendMessage };
+        }
+        const job = {
+            ...tools, kind: 'chat', guild: room.guild, channelId: room.id, signal: combined,
+            trial, maximum, ...estimate?.(tools.input), direct, randomTrigger: !priority, authorize: valid, recheck: valid,
+            persona: directGuild ? '你是 MiYako。使用 sendMessage 回覆直接提問，繁體中文簡短自然，replyTo 可填 null。'
+                : '測試人格：用繁體中文自然簡短接話。可先讀取上下文。尚無教導與撤回功能。表情限 Unicode 或本服表情名稱。',
+            delivered(sent) {
+                if (!sent || combined.aborted) return;
+                room.lastSpeaker = triggers.at(-1).author;
+                room.lastSent = now();
+                room.cooldown = now() + 60000;
+                room.items.push({ id: sent.id, text: sent.content, time: now(), nickname: 'MiYako', self: true });
+                room.items = room.items.slice(-settings.contextLimit);
+            }
+        };
+        try {
+            await service.run(job);
+        } catch (error) {
+            if (directGuild || !error.chatQuota || combined.aborted) throw error;
+            await service.run({ ...job, kind: 'reaction' });
+        } finally {
+            room.current = null;
+            room.inFlight = null;
+        }
+    }
+
+    function arm(room) {
+        const deadlineAt = room.due ?? room.expires;
+        if (room.job) return room.job.reschedule(deadlineAt);
+        room.job = scheduler.scheduleDeadline({
+            name: 'aiChat.live.' + randomUUID(), deadlineAt, timeoutMs: 65000,
+            async run({ signal }) {
+                if (root.aborted || signal.aborted) return;
+                if (now() >= room.expires) {
+                    clear(room);
+                    return;
+                }
+                try {
+                    if (room.due !== null && now() >= room.due) await flush(room, signal);
+                } catch (error) { await report(error); }
+                finally { if (!root.aborted && !signal.aborted) arm(room); }
+            },
+            onComplete() { if (rooms.get(room.id) === room) rooms.delete(room.id); }
+        });
+    }
+
+    function remove(message, edit = false) {
+        const id = message.channelId;
+        const queued = pending.get(message.id);
+        if (queued) queued.cancelled = true;
+        const room = rooms.get(id);
+        const item = room?.items.find(m => m.id === message.id);
+        if (room?.inFlight?.has(message.id)) room.current?.abort();
+        if (!item) return;
+        room.fresh.delete(item.id);
+        if (!room.fresh.size) room.due = null;
+        if (!directGuild && edit && message.content && message.author?.id === item.author && !item.self) {
+            item.text = message.content;
+            item.direct = false;
+        } else room.items = room.items.filter(m => m !== item);
+    }
+
+    async function receive(message) {
+        const { guildId: guild, channelId, author, channel, content, id } = message;
+        if (root.aborted || !guild || !author || author.bot || author.id === client.user.id || message.webhookId ||
+            message.system || !content?.trim() || !usable(channel) || guild !== channel.guildId || channelId !== channel.id ||
+            pending.has(id) || pending.size >= 128 || (content.match(/<@/g)?.length ?? 0) > 4) return;
+        if (directGuild && (guild !== directGuild || !message.mentions?.users?.has(client.user.id)
+            || ![ '<@' + client.user.id + '>', '<@!' + client.user.id + '>' ].some(tag => content.includes(tag)))) return;
+        const queued = { guild, channelId, time: now() };
+        pending.set(id, queued);
+        try {
+            if (!await permitted(channel, [author.id]) || queued.cancelled || root.aborted || now() - queued.time > 10000) return;
+            let room = rooms.get(channelId);
+            if (!room) {
+                room = { guild, id: channelId, items: [], fresh: new Set(), spam: new Map(), cooldown: 0, due: null };
+                rooms.set(channelId, room);
+            }
+            if (now() >= room.expires) clear(room);
+            if (room.items.some(m => m.id === id)) return;
+            const time = queued.time;
+            const recent = room.spam.get(author.id) ?? [];
+            const hits = recent.filter(t => time - t < 10000);
+            if (hits.length >= 5 || room.items.some(m => m.author === author.id && m.text === content && time - m.time < 10000)) return;
+            room.spam.set(author.id, [...hits, time]);
+            for (const [key, times] of room.spam) if (time - times.at(-1) >= 10000) room.spam.delete(key);
+            room.items.push({ id, author: author.id, nickname: message.member?.displayName ?? author.username,
+                time, text: content, reply: message.reference?.messageId, reactions: new Set(),
+                direct: message.mentions?.users?.has(client.user.id) === true ||
+                    (message.reference?.messageId && message.mentions?.repliedUser?.id === client.user.id) });
+            room.items.sort((a, b) => a.time - b.time);
+            room.items = room.items.slice(-settings.contextLimit);
+            room.fresh.add(id);
+            room.fresh = new Set(room.items.filter(m => room.fresh.has(m.id)).map(m => m.id));
+            room.expires = Math.max(room.expires ?? 0, time + idle);
+            room.first = room.due === null ? time : Math.min(room.first, time);
+            room.due = Math.min(room.first + 10000, Math.max(room.due ?? 0, time + 3000));
+            arm(room);
+        } finally { pending.delete(id); }
+    }
+
+    const active = new Set();
+    function listen(message) {
+        const work = receive(message).catch(report).finally(() => active.delete(work));
+        active.add(work);
+        return work;
+    }
+    const handlers = [
+        [Events.MessageCreate, listen], [Events.MessageUpdate, (_, message) => remove(message, true)],
+        [Events.MessageDelete, message => remove(message)],
+        [Events.MessageBulkDelete, messages => { for (const message of messages.values()) remove(message); }],
+        [Events.ChannelUpdate, (_, channel) => {
+            if (rooms.has(channel.id) && !usable(channel)) invalidate('channel-' + channel.id);
+        }],
+        [Events.ChannelDelete, channel => invalidate('channel-' + channel.id)],
+        [Events.GuildDelete, guild => invalidate('guild-' + guild.id)]
+    ];
+    for (const [event, fn] of handlers) client.on(event, fn);
+    return {
+        invalidate,
+        async stop() {
+            stop.abort();
+            for (const [event, fn] of handlers) client.off(event, fn);
+            await Promise.allSettled([...active, ...[...rooms.values()].map(room => room.job.stop())]);
+            rooms.clear();
+        }
+    };
+}
+
+module.exports = { createLiveChat };

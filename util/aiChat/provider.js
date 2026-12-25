@@ -1,52 +1,142 @@
 'use strict';
 
+const { registry, validEndpoint } = require('./providers');
+const { candidates } = require('./models');
 const { parseRetryAfter } = require('../../core/http');
 
 function failure(code, retryAfter = 0) {
     return Object.assign(new Error(code), { code, retryAfter });
 }
 
-function createOpenAI(http, apiKey) {
-    return async ({ model, messages, tools, input, signal, limit = 512 }) => {
+function normalizeUsage(raw, embedding) {
+    const usage = {
+        input: raw?.prompt_tokens, output: embedding ? 0 : raw?.completion_tokens,
+        cached: raw?.prompt_cache_hit_tokens ?? raw?.prompt_tokens_details?.cached_tokens ?? 0,
+        reasoning: raw?.completion_tokens_details?.reasoning_tokens ?? 0
+    };
+    const miss = raw?.prompt_cache_miss_tokens;
+    if (!Object.values(usage).every(n => Number.isSafeInteger(n) && n >= 0)
+        || usage.cached > usage.input || usage.reasoning > usage.output
+        || (miss !== undefined && miss !== usage.input - usage.cached)
+        || (raw.prompt_tokens_details?.cached_tokens ?? usage.cached) !== usage.cached) throw failure('usage');
+    return usage;
+}
+
+function usageFor(provider, raw, input) {
+    if (provider === 'google' && input !== undefined) {
+        const tokens = raw.usageMetadata?.promptTokenCount;
+        const usage = normalizeUsage({ prompt_tokens: tokens ?? Buffer.byteLength(input) }, true);
+        return tokens == null ? { ...usage, estimated: true } : usage;
+    }
+    if (provider === 'google') {
+        const data = raw.usageMetadata;
+        const reasoning = data?.thoughtsTokenCount ?? 0;
+        if (!Number.isSafeInteger(data?.candidatesTokenCount) || data.candidatesTokenCount < 0) throw failure('usage');
+        return normalizeUsage({ prompt_tokens: data.promptTokenCount, completion_tokens: data.candidatesTokenCount + reasoning,
+            prompt_cache_hit_tokens: data.cachedContentTokenCount, completion_tokens_details: { reasoning_tokens: reasoning } });
+    }
+    if (provider === 'anthropic') {
+        const data = raw.usage;
+        const cached = data?.cache_read_input_tokens ?? 0;
+        const cacheWrite = data?.cache_creation_input_tokens ?? 0;
+        if (![data?.input_tokens, cacheWrite].every(n => Number.isSafeInteger(n) && n >= 0)) throw failure('usage');
+        return { ...normalizeUsage({ prompt_tokens: data.input_tokens + cached + cacheWrite,
+            prompt_cache_hit_tokens: cached, completion_tokens: data.output_tokens }), cacheWrite };
+    }
+    return normalizeUsage(raw.usage, input !== undefined);
+}
+
+function callsFor(provider, raw) {
+    if (provider === 'anthropic') return raw.content?.filter(p => p.type === 'tool_use');
+    if (provider === 'google') return raw.candidates?.[0]?.content?.parts?.filter(p => p.functionCall);
+    return raw.choices?.[0]?.message?.tool_calls;
+}
+
+function createSdkRequest(http, config) {
+    return async ({ bytes, provider, model, messages, tools, input, signal, limit = 512 }) => {
         const embedding = input !== undefined;
-        const body = embedding ? { model, input } : {
-            model, messages, tools, tool_choice: 'required', max_completion_tokens: limit, store: false
-        };
-        let data;
+        if (!Object.hasOwn(registry, provider)) throw failure('configuration');
+        const spec = registry[provider];
+        const baseURL = spec.endpoint ?? config.compatibleBaseUrl;
+        const apiKey = config.keys?.[provider] || (provider === 'openai' ? config.apiKey : provider === 'deepseek' && config.deepseekApiKey);
+        if (!apiKey || !model || (embedding && !spec.embedding) || !validEndpoint(baseURL)) throw failure('configuration');
+        let raw, transportError;
+        // SDK 處理模型協定。所有網路請求仍由 runtime 控制逾時、取消與關閉。
+        async function fetch(url, init) {
+            signal.throwIfAborted();
+            if (bytes && Buffer.byteLength(init.body) > bytes) {
+                transportError = failure('budget');
+                throw transportError;
+            }
+            if (new URL(url).origin !== new URL(baseURL).origin) throw failure('configuration');
+            const headers = new Headers(init.headers);
+            const forwarded = { 'Content-Type': 'application/json' };
+            for (const key of ['Authorization', 'x-api-key', 'anthropic-version', 'anthropic-beta', 'x-goog-api-key']) {
+                if (headers.has(key)) forwarded[key] = headers.get(key);
+            }
+            try {
+                const response = await http.post(url, JSON.parse(init.body), {
+                    headers: forwarded,
+                    signal: init.signal ?? signal, maxRedirects: 0
+                });
+                raw = response.data;
+                return Response.json(raw);
+            } catch (error) {
+                const status = error.response?.status;
+                const delay = parseRetryAfter(error.response?.headers?.['retry-after']) ?? 0;
+                const unavailable = status === 429 || status === 401 || (provider === 'deepseek' && status === 402);
+                transportError = error.code === 'ERR_CANCELED' ? failure('cancelled')
+                    : unavailable ? failure('unavailable', delay) : failure(status === 403 ? 'refused' : 'unknown');
+                throw transportError;
+            }
+        }
+        let result;
         try {
             signal.throwIfAborted();
-            ({ data } = await http.post('https://api.openai.com/v1/' + (embedding ? 'embeddings' : 'chat/completions'),
-                body, { headers: { Authorization: 'Bearer ' + apiKey }, signal, maxRedirects: 0 }));
-        } catch (error) {
-            if (signal.aborted || error.code === 'ERR_CANCELED') throw failure('cancelled');
-            const status = error.response?.status;
-            const retry = error.response?.headers?.['retry-after'];
-            const delay = parseRetryAfter(retry) ?? 0;
-            if (status === 429 || status === 401) throw failure('unavailable', delay);
-            throw failure(status === 403 ? 'refused' : 'unknown');
+            const { generateText, embed, jsonSchema } = await import('ai');
+            const client = await spec.load({ apiKey, fetch, baseURL });
+            const common = { maxRetries: 0, abortSignal: signal };
+            signal.throwIfAborted();
+            if (embedding) {
+                result = await embed({ ...common, model: client.embedding(model), value: input });
+            } else {
+                // 不提供 execute，整批工具須先通過 decide 的權限及參數檢查。
+                result = await generateText({
+                    ...common, model: provider === 'openai' ? client.chat(model) : client(model),
+                    instructions: messages.filter(m => m.role === 'system').map(m => m.content).join('\n') || undefined,
+                    messages: messages.filter(m => m.role !== 'system'),
+                    toolChoice: 'required', maxOutputTokens: limit,
+                    tools: Object.fromEntries(tools.map(({ function: fn }) =>
+                        [fn.name, { inputSchema: jsonSchema(fn.parameters) }])),
+                    providerOptions: spec.options
+                });
+            }
+        } catch {
+            if (signal.aborted) throw failure('cancelled');
+            if (transportError) throw transportError;
+            if (!raw) throw failure('unknown');
         }
-        const usage = {
-            input: data?.usage?.prompt_tokens, output: embedding ? 0 : data?.usage?.completion_tokens,
-            cached: data?.usage?.prompt_tokens_details?.cached_tokens ?? 0,
-            reasoning: data?.usage?.completion_tokens_details?.reasoning_tokens ?? 0
-        };
-        if (!Object.values(usage).every(n => Number.isSafeInteger(n) && n >= 0)
-            || usage.cached > usage.input || usage.reasoning > usage.output) throw failure('usage');
+        // 供應商的快取命中與未命中欄位、拒答訊號可能被 SDK 正規化時省略。
+        const usage = usageFor(provider, raw, input);
         if (embedding) {
-            const vector = data.data?.[0]?.embedding;
+            const vector = result?.embedding;
             if (!Array.isArray(vector) || !vector.length || !vector.every(Number.isFinite)) throw failure('vector');
             return { usage, vector };
         }
-        const choice = data.choices?.[0];
-        if (choice?.message?.refusal || choice?.finish_reason === 'content_filter') return { usage, error: 'refused' };
-        try {
-            if (choice?.finish_reason !== 'tool_calls' || !choice.message.tool_calls.length) throw failure('format');
-            return { usage, calls: choice.message.tool_calls.map(call => ({
-                name: call.function.name, args: JSON.parse(call.function.arguments), id: call.id
-            })) };
-        } catch {
-            return { usage, error: 'format' };
+        const choice = raw.choices?.[0];
+        if (choice?.message?.refusal || choice?.finish_reason === 'content_filter' || raw.stop_reason === 'refusal'
+            || raw.promptFeedback?.blockReason || result?.finishReason === 'content-filter'
+            || ['SAFETY', 'BLOCKLIST', 'PROHIBITED_CONTENT', 'RECITATION'].includes(raw.candidates?.[0]?.finishReason)) {
+            return { usage, error: 'refused' };
         }
+        const calls = callsFor(provider, raw);
+        // Gemini 的 functionCall 可省略 ID，由 SDK 在本輪配置。
+        if (result?.finishReason !== 'tool-calls' || !result.toolCalls.length || result.toolCalls.length !== calls?.length
+            || result.toolCalls.some((call, index) => call.invalid
+                || (provider !== 'google' && call.toolCallId !== calls[index].id))) return { usage, error: 'format' };
+        return { usage, calls: result.toolCalls.map(call => ({
+            name: call.toolName, args: call.input, id: call.toolCallId
+        })) };
     };
 }
 
@@ -54,22 +144,20 @@ function createProvider(config, request, now = Date.now) {
     const health = new Map();
     const verified = new Set();
     async function run(job, attempt) {
-        const models = job.kind === 'embedding' ? [config.embeddingModel]
-            : job.lowCost || ['learn', 'cleanup'].includes(job.kind) ? [config.fallbackModel]
-                : [config.primaryModel, config.fallbackModel];
-        for (const model of new Set(models)) {
+        for (const ref of candidates(config, job)) {
+            const { key, model, provider } = ref;
             job.signal.throwIfAborted();
-            const state = health.get(model);
-            if (!model || state?.until > now()) continue;
+            const state = health.get(key);
+            if (state?.until > now() || (job.paused && await job.paused(provider))) continue;
             try {
-                const value = await attempt(model, () => request({ ...job, model }));
-                verified.add(model);
-                health.delete(model);
+                const value = await attempt(model, () => request({ ...job, model, provider }), ref);
+                verified.add(key);
+                health.delete(key);
                 return value;
             } catch (error) {
                 if (error.code !== 'unavailable') throw error;
                 const step = Math.min((state?.step ?? -1) + 1, 3);
-                health.set(model, { step, until: now() + Math.max([5, 15, 30, 60][step] * 60000, error.retryAfter || 0) });
+                health.set(key, { step, until: now() + Math.max([5, 15, 30, 60][step] * 60000, error.retryAfter || 0) });
             }
         }
         throw failure('offline');
@@ -77,4 +165,4 @@ function createProvider(config, request, now = Date.now) {
     return { run, health, verified };
 }
 
-module.exports = { createOpenAI, createProvider };
+module.exports = { createSdkRequest, createProvider };
