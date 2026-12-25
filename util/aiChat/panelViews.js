@@ -33,8 +33,12 @@ function panel(color, title, sections, footer, ...rows) {
 
 function modeLabel(settings, guild) {
     const mode = operatingMode(settings);
-    if (mode === 'trial' && (!guild || guild === settings.trialGuildId)) return '驗收中（僅擁有者 @Bot）';
-    if (mode === 'live' && (!guild || guild === settings.liveGuildId)) return '受控聊天（僅授權成員 @Bot）';
+    const trigger = { conversation: '提及、回覆及延續', auto: '含自主接話' }[settings.chatTrigger] ?? '僅 @Bot';
+    if (mode === 'trial' && (!guild || guild === settings.trialGuildId)) {
+        const who = settings.trialUserIds?.length ? '驗收名單' : '僅擁有者';
+        return '驗收中（' + who + ' · ' + trigger + '）';
+    }
+    if (mode === 'live' && (!guild || guild === settings.liveGuildId)) return '受控聊天（授權成員 · ' + trigger + '）';
     return '僅面板 · 即時聊天尚未開放';
 }
 

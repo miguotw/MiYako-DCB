@@ -20,19 +20,28 @@ function safeText(text, urls) {
 
 function createLiveTools({ channel, items, fresh, valid, sleep = (ms, signal) => wait(ms, undefined, { signal }) }) {
     const prefix = 'm' + randomBytes(6).toString('hex') + '_';
-    const targets = new Map(items.map((item, index) => [prefix + index, item]));
-    const keys = new Map([...targets].map(([key, item]) => [item.id, key]));
+    const targets = new Map();
+    const keys = new Map();
     const speakers = new Map();
     const urls = new Set();
-    const records = [...targets].map(([target, item]) => {
+    function append(batch) {
+        for (const item of batch) {
+            const key = prefix + targets.size;
+            targets.set(key, item);
+            keys.set(item.id, key);
+        }
+        return batch.map(item => record(keys.get(item.id), item));
+    }
+    function record(target, item) {
         if (!speakers.has(item.author)) speakers.set(item.author, 'u' + speakers.size);
         const text = clean(item.text);
         if (!item.self) for (const url of links(item.text)) {
             if (clean(url) === url && URL.canParse(url)) urls.add(url);
         }
         return { target, speaker: item.self ? 'MiYako' : speakers.get(item.author), nickname: clean(item.nickname),
-            text, time: new Date(item.time).toISOString(), replyTo: keys.get(item.reply), trigger: fresh.has(item.id) };
-    });
+            text, time: new Date(item.time).toISOString(), replyTo: keys.get(item.reply), trigger: fresh.has(item.id), direct: !!item.direct };
+    }
+    const records = append(items);
     const input = JSON.stringify({ timezone: 'Asia/Taipei', channel: clean(channel.name ?? ''),
         topic: clean(channel.topic ?? ''), messages: records.filter(r => r.trigger) });
     function canReact(item, emoji) {
@@ -53,6 +62,13 @@ function createLiveTools({ channel, items, fresh, valid, sleep = (ms, signal) =>
         if (!await valid()) throw new Error('denied');
         signal.throwIfAborted();
     }
+    let prepared;
+    async function prepare(args, signal) {
+        await guard(signal);
+        await channel.sendTyping();
+        await sleep(Math.min(6500, 350 + [...args.segments[0]].length * 45), signal);
+        prepared = args;
+    }
     const handlers = {
         readContext: () => records,
         staySilent: () => true,
@@ -64,11 +80,14 @@ function createLiveTools({ channel, items, fresh, valid, sleep = (ms, signal) =>
             await channel.messages.react(item.id, local);
             item.reactions.add(emoji);
         },
-        async sendMessage({ segments, replyTo }, signal, mark) {
+        async sendMessage(args, signal, mark) {
+            const { segments, replyTo } = args;
             for (const [index, content] of segments.entries()) {
                 await guard(signal);
-                await channel.sendTyping();
-                await sleep(Math.min(6500, 350 + [...content].length * 45), signal);
+                if (index || prepared !== args) {
+                    await channel.sendTyping();
+                    await sleep(Math.min(6500, 350 + [...content].length * 45), signal);
+                }
                 await guard(signal);
                 const sent = await channel.send({ content, allowedMentions: { parse: [], repliedUser: false },
                     ...(index === 0 && replyTo && { reply: { messageReference: targets.get(replyTo).id, failIfNotExists: true } }) });
@@ -76,7 +95,7 @@ function createLiveTools({ channel, items, fresh, valid, sleep = (ms, signal) =>
             }
         }
     };
-    return { input, handlers, allowed };
+    return { input, handlers, allowed, prepare, append };
 }
 
 module.exports = { createLiveTools };

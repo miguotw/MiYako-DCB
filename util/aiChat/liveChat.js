@@ -5,7 +5,7 @@ const { ChannelType, Events, PermissionFlagsBits: P } = require('discord.js');
 const { createLiveTools } = require('./liveTools');
 const { scopes } = require('./ledger');
 
-function createLiveChat(context, service, { authorize, maximum, trial, directGuild, estimate, now = Date.now, sleep }) {
+function createLiveChat(context, service, { authorize, maximum, trial, directGuild, group, estimate, now = Date.now, sleep }) {
     const { client, config, store, scheduler } = context;
     const settings = config.startup.aiChat;
     const rooms = new Map();
@@ -68,9 +68,10 @@ function createLiveChat(context, service, { authorize, maximum, trial, directGui
         if (!usable(channel)) return clear(room);
         if (!triggers.length) return;
         const direct = triggers.some(m => m.direct || items.some(p => p.self && p.id === m.reply));
-        const continuation = triggers.some(m => m.author === room.lastSpeaker && now() - room.lastSent < 30000
+        const continuation = triggers.some(m => m.author === room.lastSpeaker && m.time >= room.lastSent && m.time - room.lastSent < 30000
             && /^(那|所以|可是|還有|然後|不過|為什麼|真的嗎)/.test(m.text));
         const priority = direct || continuation || triggers.some(m => /記住|教你|撤回|收回/.test(m.text));
+        if (group && settings.chatTrigger === 'conversation' && !direct && !continuation) return;
         if (!priority && now() < room.cooldown) return;
         const authors = new Set(items.filter(m => !m.self).map(m => m.author));
         const current = new AbortController();
@@ -86,6 +87,42 @@ function createLiveChat(context, service, { authorize, maximum, trial, directGui
             return !combined.aborted;
         };
         const tools = createLiveTools({ channel, items, fresh, valid, sleep });
+        if (group) {
+            // 群聊初始輸入包含直接引用的有效來源，不另抓歷史或退出者的訊息。
+            const initial = JSON.parse(tools.input);
+            const references = new Set(initial.messages.map(m => m.replyTo).filter(Boolean));
+            const context = tools.handlers.readContext();
+            initial.references = context.filter(m => !m.trigger && references.has(m.target));
+            tools.input = JSON.stringify(initial);
+            // 觀察只回送一次近期上下文，避免多個目標重複放大同一份資料。
+            let observed = false;
+            tools.handlers.readContext = () => {
+                if (observed) return { alreadyRead: true };
+                observed = true;
+                const recent = [];
+                let bytes = 0;
+                for (const record of context.slice().reverse()) {
+                    bytes += Buffer.byteLength(JSON.stringify(record));
+                    if (bytes > 9500) break;
+                    recent.unshift(record);
+                }
+                return recent;
+            };
+            tools.refresh = async () => {
+                const added = room.items.filter(item => room.fresh.has(item.id));
+                if (!added.length) return;
+                for (const item of added) {
+                    authors.add(item.author);
+                    room.inFlight.add(item.id);
+                    fresh.add(item.id);
+                    room.fresh.delete(item.id);
+                }
+                if (!room.fresh.size) room.due = null;
+                triggers.push(...added);
+                if (!await valid()) throw new Error('denied');
+                return JSON.stringify({ messages: tools.append(added) });
+            };
+        }
         if (directGuild) {
             // 僅保留短期驗收對話，不送暱稱、頻道資訊或原始 ID。
             tools.input = JSON.stringify({ messages: tools.handlers.readContext().slice(-5)
@@ -96,12 +133,12 @@ function createLiveChat(context, service, { authorize, maximum, trial, directGui
             ...tools, kind: 'chat', guild: room.guild, channelId: room.id, signal: combined,
             trial, maximum, ...estimate?.(tools.input), direct, randomTrigger: !priority, authorize: valid, recheck: valid,
             persona: directGuild ? '你是 MiYako。使用 sendMessage 回覆直接提問，繁體中文簡短自然，replyTo 可填 null。'
-                : '測試人格：用繁體中文自然簡短接話。可先讀取上下文。尚無教導與撤回功能。表情限 Unicode 或本服表情名稱。',
+                : '你是 MiYako，使用繁體中文簡短自然接話。direct 表示點名或回覆你，優先回答。需要前文時用 readContext，回覆用 sendMessage，replyTo 使用 target 或 null。不適合插話用 staySilent。只可新增 Unicode 或本服表情。沒有長期記憶、教導及撤回功能。',
             delivered(sent) {
                 if (!sent || combined.aborted) return;
-                room.lastSpeaker = triggers.at(-1).author;
+                room.lastSpeaker = (triggers.findLast(m => m.direct) ?? triggers.at(-1)).author;
                 room.lastSent = now();
-                room.cooldown = now() + 60000;
+                room.cooldown = now() + (settings.autoCooldownSeconds ?? 60) * 1000;
                 room.items.push({ id: sent.id, text: sent.content, time: now(), nickname: 'MiYako', self: true });
                 room.items = room.items.slice(-settings.contextLimit);
             }
@@ -126,6 +163,8 @@ function createLiveChat(context, service, { authorize, maximum, trial, directGui
                 if (root.aborted || signal.aborted) return;
                 if (now() >= room.expires) {
                     clear(room);
+                    // 即時上下文仍按原期限清空，較長的冷卻只保留截止時間。
+                    if (room.cooldown > now()) room.job.reschedule(room.cooldown);
                     return;
                 }
                 try {
@@ -160,6 +199,7 @@ function createLiveChat(context, service, { authorize, maximum, trial, directGui
             pending.has(id) || pending.size >= 128 || (content.match(/<@/g)?.length ?? 0) > 4) return;
         if (directGuild && (guild !== directGuild || !message.mentions?.users?.has(client.user.id)
             || ![ '<@' + client.user.id + '>', '<@!' + client.user.id + '>' ].some(tag => content.includes(tag)))) return;
+        if (group && guild !== (trial || settings.liveGuildId)) return;
         const queued = { guild, channelId, time: now() };
         pending.set(id, queued);
         try {
@@ -179,7 +219,8 @@ function createLiveChat(context, service, { authorize, maximum, trial, directGui
             for (const [key, times] of room.spam) if (time - times.at(-1) >= 10000) room.spam.delete(key);
             room.items.push({ id, author: author.id, nickname: message.member?.displayName ?? author.username,
                 time, text: content, reply: message.reference?.messageId, reactions: new Set(),
-                direct: message.mentions?.users?.has(client.user.id) === true ||
+                direct: room.items.some(m => m.self && m.id === message.reference?.messageId)
+                    || message.mentions?.users?.has(client.user.id) === true ||
                     (message.reference?.messageId && message.mentions?.repliedUser?.id === client.user.id) });
             room.items.sort((a, b) => a.time - b.time);
             room.items = room.items.slice(-settings.contextLimit);

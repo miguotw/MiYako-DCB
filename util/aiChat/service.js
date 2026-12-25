@@ -90,7 +90,7 @@ function createService(context, { now = Date.now, prices = {}, request, random =
                 return result.calls ?? result.vector;
             }
             try {
-                if (job.randomTrigger && random() >= 0.5 * ticket.rules.probability) return [];
+                if (job.randomTrigger && random() >= (config.autoTriggerPercent ?? 50) / 100 * ticket.rules.probability) return [];
                 if (job.kind === 'embedding') return await ask({ input: job.input });
                 const handlers = {};
                 for (const [name, handler] of Object.entries(job.handlers)) {

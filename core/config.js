@@ -124,6 +124,10 @@ const baseConfigSchema = strictObject({
     aiChat: strictObject({
         enabled: z.boolean().default(false),
         mode: z.enum(['panel', 'trial', 'live']).optional(),
+        autoCooldownSeconds: z.int().nonnegative().max(2147483).default(60),
+        autoTriggerPercent: z.int().min(0).max(100).default(50),
+        chatTrigger: z.enum(['mention', 'conversation', 'auto']).default('mention'),
+        trialUserIds: z.array(snowflake('aiChat.trialUserIds')).default([]),
         trialBudgetUsd: z.number().min(0.001).max(100000).default(0.1),
         liveGuildId: snowflake('aiChat.liveGuildId').optional(),
         liveUserIds: z.array(snowflake('aiChat.liveUserIds')).default([]),

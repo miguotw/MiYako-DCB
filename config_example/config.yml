@@ -74,7 +74,15 @@ backup:
 aiChat:
   # panel 僅面板、trial 擁有者驗收、live 指定成員直接提及。變更後重啟。
   mode: panel
-  # trial 使用既有 trialGuildId，僅 Bot 擁有者可用。累計美元上限含未結預扣，不按月重置。
+  # mention 僅直接提及；conversation 加入回覆及延續；auto 另允許自主接話。後兩者會讀取已授權成員的近期頻道訊息。
+  chatTrigger: mention
+  # auto 模式每批一般訊息送交模型判斷的機率（整數 0～100，預設 50）。不影響直接提及，仍受冷卻及預算節流限制。
+  autoTriggerPercent: 50
+  # 每個頻道最後一段文字送達後的一般接話冷卻秒數（非負整數，預設 60，0 關閉）。不限制優先觸發。
+  autoCooldownSeconds: 60
+  # trial 額外驗收成員（已同意資料傳輸的使用者 ID 字串陣列）。擁有者預設可用。
+  trialUserIds: []
+  # trial 使用 trialGuildId。累計美元上限含未結預扣，不按月重置。
   trialBudgetUsd: 0.10
   # live 限定一個伺服器，僅已啟用的一般文字頻道。
   # liveGuildId: "123456789012345678"

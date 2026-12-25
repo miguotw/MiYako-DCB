@@ -51,7 +51,8 @@ async function fixture(t, options = {}) {
     const context = { config, client, scheduler, store, signal: new AbortController().signal,
         logger: { error: async text => errors.push(text) } };
     const live = {
-        authorize: async () => allowed, now: () => time, random: () => options.random ?? 0,
+        group: !!options.group, trial: options.group ? '1' : undefined,
+        authorize: async ({ author: id }) => allowed && (!options.group || [author, '4'].includes(id)), now: () => time, random: () => options.random ?? 0,
         maximum: 800, prices: { fake: { maximum: 100, input: 1, output: 2, cached: 1 } },
         sleep: options.sleep ?? (async () => {}),
         async request({ messages, tools }) {
@@ -361,4 +362,116 @@ test('E.3 正式入口只接收驗收服擁有者直接提及，使用 SDK 送�
     t.mock.timers.tick(11000);
     await f.run();
     assert.equal(calls.length, 1);
+});
+
+test('E.5 受控多人合併，排除未授權來源，回覆及延續優先，一般發言不送判', async t => {
+    const f = await fixture(t, { group: true, settings: { chatTrigger: 'conversation' },
+        respond: () => [send('收到')] });
+    const other = { id: '4', username: '乙' };
+    await f.post('私密', { author: { id: '5', username: '丙' } });
+    assert.equal(f.jobs.length, 0);
+    await f.post('普通聊天');
+    await f.run();
+    assert.equal(f.requests.length, 0);
+    const first = await f.post('請問', { mentions: { users: new Set([f.client.user.id]) } });
+    await f.post('補充', { author: other, reference: { messageId: first.id } });
+    await f.run();
+    const [a, b] = JSON.parse(f.requests[0].messages[1].content).messages;
+    assert.equal(a.direct, true);
+    assert.notEqual(a.speaker, b.speaker);
+    assert.equal(b.replyTo, a.target);
+    assert.doesNotMatch(JSON.stringify(f.requests), /私密|丙/);
+    await f.post('所以呢');
+    await f.run();
+    await f.post('繼續', { reference: { messageId: 'sent1' } });
+    await f.run();
+    assert.equal(f.sent.length, 3);
+    const input = JSON.parse(f.requests.at(-1).messages[1].content);
+    assert.equal(input.references[0].speaker, 'MiYako');
+    assert.equal(input.messages[0].replyTo, input.references[0].target);
+});
+
+test('E.5 生成中或打字中有新訊息，只替換一次且不重送舊答案', async t => {
+    for (const phase of ['model', 'typing']) {
+        let added = false;
+        const add = async () => {
+            if (!added) {
+                added = true;
+                await f.post('補充', { author: { id: '4', username: '乙' } });
+            }
+        };
+        const f = await fixture(t, { group: true, settings: { chatTrigger: 'auto' },
+            sleep: async () => { if (phase === 'typing') await add(); },
+            respond: async (_, n) => {
+                if (phase === 'model') await add();
+                return [send(n === 1 ? '舊' : '新')];
+            } });
+        await f.post('起始');
+        await f.run();
+        assert.deepEqual(f.sent.map(p => p.content), ['新']);
+        assert.equal(f.requests.length, 2);
+        assert.match(f.requests[1].messages.at(-1).content, /補充/);
+        assert.ok(!f.requests[1].tools.some(item => item.function.name === 'readContext'));
+        assert.equal(Object.values(f.state.ledger.entries)[0].attempts.length, 2);
+    }
+});
+
+test('E.5 已發送第一段後不重生，後續訊息另排', async t => {
+    const f = await fixture(t, { group: true, settings: { chatTrigger: 'auto' },
+        respond: () => [send('一', '二')], afterSend: async n => {
+            if (n === 1) await f.post('後續');
+        } });
+    await f.post('開始');
+    await f.run();
+    assert.deepEqual(f.sent.map(p => p.content), ['一', '二']);
+    assert.equal(f.requests.length, 1);
+});
+
+test('E.5 正式模式需 MessageContent，驗收名單不擴至其他伺服器', async t => {
+    const f = await fixture(t, { settings: { mode: 'trial', trialGuildId: '1', trialUserIds: ['4'],
+        chatTrigger: 'auto', primaryModel: { provider: 'deepseek', model: 'deepseek-flash' } } });
+    const live = require('../util/aiChat/models').runtimeOptions(f.config.startup.aiChat, author);
+    assert.ok(createManifest(f.config).intents.includes(GatewayIntentBits.MessageContent));
+    assert.ok(live.authorize({ guild: '1', author: '4' }));
+    assert.ok(!live.authorize({ guild: '2', author: '4' }));
+    assert.ok(!live.authorize({ guild: '1', author: '5' }));
+    const estimate = live.estimate('短句');
+    assert.equal(estimate.maximum, estimate.bound * 5);
+    assert.ok(estimate.maximum < 100000);
+});
+
+test('E.5 一般送判機率支援 0～100%，不影響提及及預算節流', async t => {
+    for (const [percent, random, expected, spent] of [
+        [0, 0, 0], [25, 0.25, 0], [25, 0.249, 1], [100, 0.999, 1], [100, 0.75, 0, 6400000]
+    ]) {
+        const f = await fixture(t, { group: true, random, settings: { chatTrigger: 'auto', autoTriggerPercent: percent } });
+        if (spent) f.state.ledger = { paused: [], entries: { prior: { amount: spent, month: '1970-01' } } };
+        await f.post('一般聊天');
+        await f.run();
+        assert.equal(f.requests.length, expected);
+        await f.post('點名', { mentions: { users: new Set([f.client.user.id]) } });
+        await f.run();
+        assert.equal(f.requests.length, expected + 1);
+    }
+});
+
+test('E.5 自訂冷卻可停用，超過閒置期限仍保留截止時間', async t => {
+    for (const seconds of [0, 119]) {
+        const f = await fixture(t, { settings: { idleMinutes: 1, autoCooldownSeconds: seconds }, respond: () => [send('好')] });
+        await f.post('開始');
+        await f.run();
+        if (seconds) {
+            await f.run();
+            assert.equal(f.jobs[0].deadlineAt, 122000);
+        }
+        await f.post('一般發言');
+        await f.run();
+        assert.equal(f.sent.length, seconds ? 1 : 2);
+        if (seconds) {
+            f.advance(56000);
+            await f.post('剛好到期');
+            await f.run();
+            assert.equal(f.sent.length, 2);
+        }
+    }
 });

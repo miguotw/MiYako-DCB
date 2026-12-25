@@ -48,7 +48,8 @@ function runtimeOptions(settings, owner) {
     if (mode === 'panel') return;
     const trial = mode === 'trial';
     const guildId = trial ? settings.trialGuildId : settings.liveGuildId;
-    const users = trial ? [owner] : settings.liveUserIds;
+    const group = settings.chatTrigger === 'conversation' || settings.chatTrigger === 'auto';
+    const users = trial ? [owner, ...(settings.trialUserIds ?? [])] : settings.liveUserIds;
     const providers = settings.allowedProviders ?? ['deepseek'];
     const prices = Object.fromEntries(names.map(name => [name, Object.create(null)]));
     const rates = [];
@@ -65,14 +66,15 @@ function runtimeOptions(settings, owner) {
         prices[ref.provider][ref.model] = { ...rate, maximum: Math.ceil(16000 * rate.input) };
     }
     if (!guildId || !users?.length || !users.every(Boolean) || !modelRef(settings.primaryModel).model) throw new Error('AI 缺少伺服器、成員或主模型');
-    // 僅送文字工具，保留 SDK 封裝及一次格式修正空間。實際送出前再次限制序列化大小。
+    // 群聊預留兩輪觀察、行動、一次替換及一次格式修正，仍由傳輸層限制實際大小。
     function estimate(input) {
-        const bytes = Math.min(15000, Buffer.byteLength(input) + 8000);
+        const bytes = group ? Math.min(40000, Buffer.byteLength(input) + 26000)
+            : Math.min(15000, Buffer.byteLength(input) + 8000);
         const bound = Math.max(...rates.map(r => Math.ceil((bytes + 1000) * Math.max(r.input, r.cacheWrite ?? 0) + 512 * r.output)));
-        return { bytes, bound, maximum: bound * 2 };
+        return { bytes, bound, maximum: bound * (group ? 5 : 2) };
     }
     return {
-        trial: trial ? guildId : undefined, directGuild: guildId, prices, estimate,
+        trial: trial ? guildId : undefined, directGuild: group ? undefined : guildId, group, prices, estimate,
         maximum: 2 * Math.max(...rates.map(r => prices[r.provider][r.model].maximum)),
         authorize: ({ guild, author, provider }) => guild === guildId && users.includes(author)
             && (!provider || providers.includes(provider))

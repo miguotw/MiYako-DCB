@@ -72,12 +72,20 @@ chmod 600 config/config.yml config/configCommands.yml config/configModules.yml c
 | mode | 運作範圍 |
 |---|---|
 | panel | 僅管理面板 |
-| trial | trialGuildId 指定服的 Bot 擁有者。trialBudgetUsd 預設 US$0.10，含未結預扣，跨月及重啟繼續累計 |
+| trial | trialGuildId 指定服的 Bot 擁有者及 trialUserIds 額外驗收成員。trialBudgetUsd 預設 US$0.10，含未結預扣，跨月及重啟繼續累計 |
 | live | liveGuildId 指定服的 liveUserIds 成員名單。須先確認各成員對所有接收方的資料傳輸授權。使用一般月額及日額 |
 
-E.3 舊設定省略 mode 且有 trialGuildId 時沿用 trial，其他預設 panel。欲停止聊天請明確改為 panel 並重啟。兩種聊天模式都僅接收已啟用文字頻道的直接提及，受隱私選擇及暫停控制。最近五則驗收對話（每則前 450 字元，包含同頻道其他獲授權參與者的提及及 Bot 回覆）可能傳給主備模型。只開放文字回覆，不自動接話或學習。
+E.3 舊設定省略 mode 且有 trialGuildId 時沿用 trial，其他預設 panel。欲停止聊天請明確改為 panel 並重啟。兩種聊天模式都只在已啟用的一般文字頻道運作。名單請使用已確認傳輸授權的 Discord 使用者 ID 字串。完全退出、暫停及移除頻道仍會阻止處理。
 
-主備供應商都必須在 allowedProviders 並有對應 rates，tools 必須為 true。費率按每百萬 Token 美元填寫，SDK 請求以文字大小及 512 輸出上限估算，按較高費率預留兩輪。以請求開始時間估算 DeepSeek 尖離峰，平日 UTC 01–04、06–10 為尖峰，offPeakDates 可補原廠例外日期。未結項目保留預扣，跨月在擁有者費用明細核對，不自動退款或重送。實際費用以供應商帳單為準。
+| aiChat.chatTrigger | 接話範圍 |
+|---|---|
+| mention | 預設相容 E.4，直接提及才收取，最近五則各前 450 字元，僅文字工具 |
+| conversation | 直接提及、回覆 Bot、同人 30 秒內以「所以」「那」「還有」等開頭的延續對話 |
+| auto | 加入一般自主接話候選。每批一般訊息的送判機率由 `aiChat.autoTriggerPercent` 設定（整數 0～100，預設 50），仍受預算節流限制，一般接話冷卻由 `aiChat.autoCooldownSeconds` 設定（0～2147483 秒，預設 60，0 關閉），自該頻道最後一段文字送達起算。模型可沉默 |
+
+後兩種需 Message Content Intent。授權成員未提及的普通訊息亦可進入記憶體上下文，與暱稱、頻道名稱、主題及引用一起提供給已授權的模型。預設 30 則，閒置 30 分鐘清空，重啟不保留。每批等候 3 秒、最長 10 秒，觀察工具限額內回傳最近上下文。只提供觀察、文字、加表情及沉默，不學習或寫入長期記憶。驗收額度需能先預留最多五次付費生成，餘額不足時即使尚未用完也會阻擋。
+
+主備供應商都必須在 allowedProviders 並有對應 rates，tools 必須為 true。費率按每百萬 Token 美元填寫，SDK 請求以文字大小及 512 輸出上限估算，按較高費率為 mention 預留兩輪，群聊另含觀察與重生。以請求開始時間估算 DeepSeek 尖離峰，平日 UTC 01–04、06–10 為尖峰，offPeakDates 可補原廠例外日期。未結項目保留預扣，跨月在擁有者費用明細核對，不自動退款或重送。實際費用以供應商帳單為準。
 
 **統一 AI SDK**　Vercel AI SDK 直連各供應商，無需 Vercel 帳號。SDK 不重試、不執行工具，Bot 透過共用 HTTP 管理取消和逾時。每個 provider 在 secrets.yml 有同名的 apiKey 區塊。切換時請同步設定 allowedProviders、模型 ID、費率及資料傳輸授權，重啟後生效。
 
