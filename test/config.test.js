@@ -671,6 +671,7 @@ test('E.3 限定驗收服及 DeepSeek Flash，禁止跨供應商備援', () => {
 
 test('E.4 模式及價目表嚴格驗證，拒絕未授權的備援及空白名單', () => {
     for (const [patch, valid] of [
+        [{ memoryEnabled: 'true' }, false], [{ memoryEnabled: true }, true],
         [{ imageLimit: 11 }, false], [{ documentLimit: 10001 }, false], [{ imageLimit: 1, documentLimit: 10 }, true],
         [{ autoCooldownSeconds: 0 }, true], [{ autoCooldownSeconds: 120 }, true],
         [{ autoCooldownSeconds: -1 }, false], [{ autoCooldownSeconds: 1.5 }, false],
@@ -690,6 +691,7 @@ test('E.4 模式及價目表嚴格驗證，拒絕未授權的備援及空白名�
         try {
             if (valid) {
                 assert.equal(loadConfig().startup.aiChat.mode, 'live');
+                assert.equal(loadConfig().startup.aiChat.memoryEnabled, patch.memoryEnabled ?? false);
                 assert.equal(loadConfig().startup.aiChat.autoCooldownSeconds, patch.autoCooldownSeconds ?? 60);
                 assert.equal(loadConfig().startup.aiChat.autoTriggerPercent, patch.autoTriggerPercent ?? 50);
             }

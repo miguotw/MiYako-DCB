@@ -45,7 +45,7 @@ function modeLabel(settings, guild) {
 function summarize(ledger, settings, health, now, verified = new Set()) {
     const { day, month, days } = period(now);
     const all = Object.values(ledger?.entries ?? {});
-    const trialSpent = all.filter(e => e.trial).reduce((sum, e) => sum + e.amount, 0);
+    const trialSpent = (ledger?.archivedTrial ?? 0) + all.filter(e => e.trial).reduce((sum, e) => sum + e.amount, 0);
     const trialLimit = Math.round((settings.trialBudgetUsd ?? 0.1) * 1e6);
     const unresolved = all.filter(e => e.pending);
     const entries = all.filter(e => e.month === month);
@@ -89,7 +89,7 @@ function summarize(ledger, settings, health, now, verified = new Set()) {
             !model ? '未設定' : labels[provider] + ' ・ ' + model + (health.has(key) ? '（故障）' : verified.has(key) ? '（正常）' : '（未確認）')) };
 }
 
-function guildView(color, guild, state, stats, token, unavailable = [], status = '即時聊天尚未開放') {
+function guildView(color, guild, state, stats, token, unavailable = [], status = '即時聊天尚未開放', memory = false) {
     const entries = stats.entries.filter(e => e.account.split('-')[0] === guild && e.count);
     const count = (kind, channel) => {
         const items = entries.filter(e => e.kind === kind && (!channel || e.channel === channel));
@@ -115,17 +115,18 @@ function guildView(color, guild, state, stats, token, unavailable = [], status =
             '背景學習｜' + bd + '/3 ・ ' + bm + '/75', '> 啟用後，該頻道將停止關鍵字回應。移除面板不影響頻道設定。'].join('\n')
     ], '台灣時間每日及每月 1 日 04:00 重置 ・ 更新於 ' + stamp(stats.now), select('add', '啟用文字頻道'), select('remove', '移除指定頻道…'),
     row(button(prefix + (paused ? 'resume' : 'pause'), paused ? '恢復本服' : '暫停本服', B.Primary),
-        button(prefix + 'refresh', '重新整理'), button(prefix + 'reports', '問題回報'), button(prefix + 'delete', '移除面板…', B.Danger)));
+        button(prefix + 'refresh', '重新整理'), button(prefix + 'reports', '問題回報'), ...(memory ? [button(prefix + 'memories', '群體記憶')] : []), button(prefix + 'delete', '移除面板…', B.Danger)));
 }
 
-function personalView(color, token, mode, status = '正式聊天與教導尚未開放。') {
+function personalView(color, token, mode, status = '正式聊天與教導尚未開放。', memory = false, notice) {
     const prefix = 'ai_self:' + token + ':';
     return panel(color, '我的 AI 隱私', [
+        ...(notice ? [notice] : []),
         '**目前模式**：' + modes[mode] + '\n切換模式會保留既有資料。',
-        '**正常參與**｜參與即時對話與群體學習\n**僅參與即時對話**｜不參與自動學習\n**完全退出**｜不參與對話或學習'
+        '**正常參與**｜參與即時對話與群體學習\n**僅參與即時對話**｜' + (memory ? '自然教導不保存，可右鍵「教導 AI」單次確認' : '不參與自動學習') + '\n**完全退出**｜不參與對話或學習'
     ], status,
         row(...Object.entries(modes).map(([key, label]) => button(prefix + key, label, key === mode ? B.Primary : B.Secondary))),
-        row(button(prefix + 'erase', '僅刪除我的資料…', B.Danger), button(prefix + 'leave', '刪除並退出學習…', B.Danger)),
+        row(...(memory ? [button(prefix + 'memories', '我的教導')] : []), button(prefix + 'erase', '僅刪除我的資料…', B.Danger), button(prefix + 'leave', '刪除並退出學習…', B.Danger)),
         row({ type: T.StringSelect, custom_id: prefix + 'report', placeholder: '向本服管理員匿名回報（僅記錄類別）',
             options: Object.entries(reports).map(([value, label]) => ({ value, label })) }));
 }

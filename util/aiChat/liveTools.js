@@ -170,7 +170,7 @@ function createLiveTools({ channel, items, fresh, valid, settings, now, room, ht
             handlers[name] = ({ target }, signal) => reader.readFiles(targets.get(target), image, signal);
         }
     }
-    return { input, handlers, allowed, prepare, append, recallRequest: requests.some(m => m.reply ? eligible(items.find(i => i.id === m.reply)) : m.direct && items.some(eligible)),
+    return { resolve: target => targets.get(target), input, handlers, allowed, prepare, append, recallRequest: requests.some(m => m.reply ? eligible(items.find(i => i.id === m.reply)) : m.direct && items.some(eligible)),
         mandatory: [...mandatory].map(m => keys.get(m.id)) };
 }
 

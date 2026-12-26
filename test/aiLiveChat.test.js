@@ -58,7 +58,7 @@ async function fixture(t, options = {}) {
         async request({ messages, tools }) {
             requests.push({ messages, tools });
             const input = JSON.parse(messages[1].content);
-            const calls = await options.respond?.(input.messages, requests.length, tools) ?? [silent];
+            const calls = await options.respond?.(input.messages, requests.length, tools, input) ?? [silent];
             return { calls: calls.map((c, i) => ({ ...c, id: 'c' + requests.length + i })), usage };
         }
     };
@@ -618,4 +618,61 @@ test('F 換表情單次呼叫、漏給新表情、純取消及新增失敗補償
         await f.run();
         assert.deepEqual(actions, { 換成: ['😄', '刪'], 漏給: [], 取消: ['刪'], 失敗: ['😄'], 已滿: ['刪', '😄', '👍'] }[mode]);
     }
+});
+
+test('G 自然教導先辨識再單獨審核，搜尋及撤銷只碰本人來源', async t => {
+    const f = await fixture(t, { group: true, settings: { memoryEnabled: true }, respond: (messages, n, tools, input) => {
+        if (n === 1 || n === 2) return [{ name: 'createMemory', args: {
+            source: input.source ?? messages[0].target, summary: '雨傘日是週三', category: 'context' } }];
+        if (n === 3) return [{ name: 'searchMemory', args: { query: '雨傘日' } }];
+        return [{ name: 'revokeTeaching', args: { target: f.state['guild-1'].memories[0].key } }];
+    } });
+    await f.post('請記住雨傘日是週三');
+    await f.run();
+    assert.equal(f.state['guild-1'].memories?.length, 1);
+    assert.deepEqual(f.sent, []);
+    assert.deepEqual(f.typing, []);
+    assert.equal(Object.values(f.state.ledger.entries).filter(e => e.kind === 'teach' && e.count).length, 1);
+    await f.post('撤銷雨傘日');
+    await f.run();
+    assert.deepEqual(f.state['guild-1'].memories, []);
+    assert.deepEqual(f.sent, []);
+    assert.ok(!Object.values(f.state.ledger.entries).some(e => e.kind === 'chat' && e.count));
+    assert.deepEqual(f.errors, []);
+});
+
+test('G 右鍵單次授權只讀本人當則，過期與編輯阻擋，未收錄扣一次', async t => {
+    const f = await fixture(t, { group: true, settings: { memoryEnabled: true } });
+    f.state['guild-1'].modes[author] = 'live';
+    await f.post('不相關話題');
+    const m = await f.post('群體迷因是彩虹');
+    f.channel.messages.fetch = async () => m;
+    const i = { ...m, user: m.author, targetId: m.id };
+    const api = f.chat.teaching;
+    await assert.rejects(api.prepare({ ...i, user: { id: '4' } }));
+    const request = await api.prepare(i);
+    assert.equal(request.once, true);
+    await api.review(m.channel, request);
+    assert.equal(f.requests.length, 1);
+    assert.doesNotMatch(JSON.stringify(f.requests), /不相關話題/);
+    assert.equal(Object.values(f.state.ledger.entries)[0].count, true);
+    assert.equal(f.state['guild-1'].modes[author], 'live');
+    f.advance(60001);
+    await assert.rejects(api.review(m.channel, request));
+    const fresh = await api.prepare(i);
+    m.content = '改寫';
+    await assert.rejects(api.review(m.channel, fresh));
+    assert.equal(f.requests.length, 1);
+});
+
+test('G 右鍵教導先辨識本人隱私模式，舊訊息不送審也不公開提示', async t => {
+    const f = await fixture(t, { group: true, settings: { memoryEnabled: true } });
+    const i = { guildId: '1', channelId: '2', channel: f.channel, user: { id: author }, targetId: 'old' };
+    for (const [mode, message] of [['live', /僅參與即時對話.*單次確認.*重新發送/], ['out', /完全退出.*無法使用教導.*ai/]]) {
+        f.state['guild-1'].modes[author] = mode;
+        await assert.rejects(f.chat.teaching.prepare(i), message);
+    }
+    assert.equal(f.requests.length, 0);
+    assert.equal(f.sent.length, 0);
+    assert.equal(f.state.ledger, undefined);
 });

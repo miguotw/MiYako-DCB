@@ -1,6 +1,6 @@
 'use strict';
 
-const { SlashCommandBuilder, ChannelType, GatewayIntentBits } = require('discord.js');
+const { ContextMenuCommandBuilder, ApplicationCommandType, SlashCommandBuilder, ChannelType, GatewayIntentBits } = require('discord.js');
 const { createFeature } = require('./factory');
 const { createService } = require('../../util/aiChat/service');
 const { createPanels } = require('../../util/aiChat/panels');
@@ -40,6 +40,7 @@ function createManifest(config, { live } = {}) {
                     name: 'aiChat.panels', intervalMs: 60000, timeoutMs: 55000, immediate: true, run: controller.tick
                 });
                 if (listen) chat = createLiveChat(context, service, live);
+                service.teaching = chat?.teaching;
                 panels = controller;
                 return async () => {
                     panels = null;
@@ -61,6 +62,11 @@ function createManifest(config, { live } = {}) {
     admin.interactions.push(...self.interactions);
     for (const kind of ['button', 'select', 'modal']) {
         admin.interactions.push({ kind, id: 'ai_owner', access: 'provider', match: 'prefix', execute: handle('owner') });
+    }
+    if (config.startup.aiChat.memoryEnabled && live?.group) {
+        admin.commands.push({ data: new ContextMenuCommandBuilder().setName('教導 AI')
+            .setType(ApplicationCommandType.Message).setDMPermission(false), execute: handle('teach'), access: 'public' });
+        admin.interactions.push({ kind: 'modal', id: 'ai_admin', match: 'prefix', access: 'admin', execute: handle('admin') });
     }
     return admin;
 }

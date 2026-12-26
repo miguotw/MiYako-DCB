@@ -3,7 +3,7 @@
 const { pauseScopes } = require('./providers');
 
 const { randomBytes } = require('node:crypto');
-const { ChannelType, PermissionFlagsBits: P, MessageFlags, ButtonStyle, ModalBuilder,
+const { ComponentType, ChannelType, PermissionFlagsBits: P, MessageFlags, ButtonStyle, ModalBuilder,
     ActionRowBuilder, TextInputBuilder, TextInputStyle } = require('discord.js');
 const { createReplyTools } = require('../../core/Reply');
 const { modeLabel, reports, summarize, guildView, ownerView, personalView, details, modes, kinds, card, button, row } = require('./panelViews');
@@ -36,7 +36,7 @@ function createPanels(context, service, now = Date.now) {
     const rendered = new Map();
     function invalidatePersonal(i) {
         for (const [key, s] of sessions) {
-            if (s.type === 'self' && s.user === i.user.id && s.guild === i.guildId) sessions.delete(key);
+            if (['self','teach'].includes(s.type) && s.user === i.user.id && s.guild === i.guildId) sessions.delete(key);
         }
     }
     const excluded = [settings.ownerChannelId, config.log.channel];
@@ -109,7 +109,7 @@ function createPanels(context, service, now = Date.now) {
             }, true);
             if (!metadata) unavailable.push(id);
         }
-        return guildView(color, guild, state, stats, token, unavailable, modeLabel(settings, guild));
+        return guildView(color, guild, state, stats, token, unavailable, modeLabel(settings, guild), settings.memoryEnabled);
     }
 
     async function setup(i) {
@@ -186,17 +186,18 @@ function createPanels(context, service, now = Date.now) {
         return infoReply(i, '已更新本服面板。');
     }
 
-    async function personal(i, token, action) {
+    async function personal(i, token, action, notice) {
         const state = await store.read('guild-' + i.guildId);
         let mode = state?.modes[i.user.id] ?? 'normal';
         if (token) {
             const s = consume(i, token, 'self');
             check(s.mode === mode);
+            if (action === 'home') return personal(i);
             if (s.operation) {
                 check(action === 'confirm');
                 invalidatePersonal(i);
                 await service.access.erase(i.guildId, i.user.id, s.operation === 'leave');
-                return infoReply(i, '已清除可識別的個人使用紀錄，保留隱私選擇及去識別帳務。');
+                return personal(i, null, null, '已清除可識別的個人使用紀錄，保留隱私選擇及去識別帳務。');
             }
             if (action === 'report') {
                 const category = i.values?.[0];
@@ -206,20 +207,20 @@ function createPanels(context, service, now = Date.now) {
                     counts[category] = (counts[category] ?? 0) + 1;
                     return counts;
                 });
-                return infoReply(i, '已匿名記錄問題類別，供本服管理員查閱。');
+                return personal(i, null, null, '已匿名記錄問題類別，供本服管理員查閱。');
             }
             if (action === 'erase' || action === 'leave') {
                 const key = session(i, { type: 'self', mode, operation: action });
                 return i.editReply(card(color, '確認刪除', '清除本人可識別的使用紀錄，保留去識別帳務。' +
                     (action === 'leave' ? '同時退出學習，完全退出者維持原設定。' : '不變更隱私模式。'),
-                row(button('ai_self:' + key + ':confirm', '確認刪除', ButtonStyle.Danger))));
+                row(button('ai_self:' + key + ':confirm', '確認刪除', ButtonStyle.Danger), button('ai_self:' + key + ':home', '取消'))));
             }
             check(Object.hasOwn(modes, action));
             await service.access.mode(i.guildId, i.user.id, action);
             mode = action;
             invalidatePersonal(i);
         }
-        return i.editReply(personalView(color, session(i, { type: 'self', mode }), mode, modeLabel(settings, i.guildId) + ' · 教導尚未開放'));
+        return i.editReply(personalView(color, session(i, { type: 'self', mode }), mode, modeLabel(settings, i.guildId) + (settings.memoryEnabled ? ' · 右鍵教導每日共 5 次' : ' · 教導尚未開放'), settings.memoryEnabled, notice));
     }
 
     async function ownerRoom() {
@@ -312,15 +313,150 @@ function createPanels(context, service, now = Date.now) {
             '伺服器 · 頻道 · 供應商 · 工作 · 模型\n' + (lines.slice(offset, offset + 10).join('\n') || '尚無紀錄'), ...rows));
     }
 
+    async function teach(i, token, action) {
+        check(settings.memoryEnabled && service.teaching);
+        let request;
+        if (token) {
+            const s = consume(i, token, 'teach');
+            if (action === 'cancel') return personal(i, null, null, '已取消，未保存資料。');
+            check(action === 'agree' && s.request.channel === i.channelId);
+            request = s.request;
+            request.item = request.ref.deref();
+            check(request.item);
+        } else {
+            request = await service.teaching.prepare(i);
+            if (request.once) {
+                const prefix = 'ai_self:' + session(i, { type: 'teach', request: { ...request, item: undefined, ref: new WeakRef(request.item) } }) + ':';
+                return i.editReply(card(color, '單次教導確認', '你目前選擇「僅參與即時對話」，不會自動保存教導。若同意這一次，只將你選取的這則訊息送交模型審核。通過後保存群體摘要與來源定位，供本服或本頻道使用。60 秒內有效，不改變你的隱私模式。',
+                    row(button(prefix + 'agree', '同意這一次', ButtonStyle.Primary), button(prefix + 'cancel', '取消'))));
+            }
+        }
+        try {
+            const answer = await service.teaching.review(i.channel, request);
+            const state = await service.memory.read(i.guildId);
+            const key = session(i, { type: 'self', mode: state.modes[i.user.id] ?? 'normal' });
+            return i.editReply(card(color, '教導結果', answer, row(button('ai_self:' + key + ':memories', '我的教導'),
+                button('ai_self:' + key + ':home', '隱私設定'))));
+        } catch (error) {
+            if (['budget','quota','paused','denied','restricted','offline','rate','busy'].includes(error.message)) {
+                check(false, error.message === 'quota' ? '今日教導次數已用完。' : '目前無法教導，請檢查授權、暫停狀態及可用額度。');
+            }
+            throw error;
+        }
+    }
+
+    async function memories(i, type, token, action) {
+        const size = 25;
+        const guild = i.guildId;
+        const mine = type === 'self';
+        const prefix = mine ? 'ai_self:' : 'ai_admin:';
+        const data = await service.memory.read(guild);
+        const mode = data?.modes[i.user.id] ?? 'normal';
+        check(settings.memoryEnabled && data);
+        let s = { type, page: 0, query: '', mode };
+        if (action === 'memories' && !mine) {
+            const loc = await locator(guild);
+            check(loc?.token === token && loc.message === i.message?.id && loc.channel === i.channelId);
+        } else {
+            s = consume(i, token, type);
+            if (action === 'mEdit' || action === 'mSearch') sessions.set(token, s);
+            check(!mine || s.mode === mode);
+            if (action === 'memories') s = { type, page: 0, query: '', mode };
+            else check(s.memory);
+        }
+        const visible = r => r.sources.some(src => mine ? src.author === i.user.id
+            : client.channels.cache.get(src.channel)?.permissionsFor(i.member)?.has([P.ViewChannel, P.ReadMessageHistory]));
+        const rows = (data.memories ?? []).filter(r => visible(r) && r.summary.toLowerCase().includes(s.query.toLowerCase()));
+        const selected = rows.find(r => r.key === s.target);
+        if (action === 'mSearch' || action === 'mEdit') {
+            check(!mine);
+            const edit = action === 'mEdit';
+            if (edit) check(selected && selected.version === s.version);
+            const input = new TextInputBuilder().setCustomId('value').setLabel(edit ? '群體知識摘要' : '關鍵字（留空顯示全部）')
+                .setStyle(TextInputStyle.Short).setMaxLength(240).setRequired(edit);
+            if (edit) input.setValue(selected.summary);
+            const key = session(i, { ...s, form: action, parent: token });
+            return i.showModal(new ModalBuilder().setCustomId(prefix + key + ':mSubmit').setTitle(edit ? '編輯群體知識' : '搜尋記憶')
+                .addComponents(new ActionRowBuilder().addComponents(input)));
+        }
+        if (action === 'mSubmit') consume(i, s.parent, type);
+        if (action === 'mSubmit' && s.form === 'mSearch') {
+            s.query = i.fields.getTextInputValue('value').trim();
+            s.page = 0;
+            s.form = null;
+            return render((data.memories ?? []).filter(r => visible(r) && r.summary.toLowerCase().includes(s.query.toLowerCase())));
+        }
+        if (action === 'mPick') {
+            const target = i.values?.[0];
+            const index = rows.findIndex(r => r.key === target);
+            check(index >= 0 && s.options?.some(o => o.key === target && o.version === rows[index].version));
+            s.page = index;
+        } else if (action === 'mPrev') s.page = Math.floor(s.page / size) * size - size;
+        else if (action === 'mNext') s.page = Math.floor(s.page / size) * size + size;
+        else if (action === 'mReset' || action === 'mRoom') {
+            check(!mine && selected && selected.version === s.version);
+            const channel = action === 'mRoom' ? selected.sources[0].channel : null;
+            const key = session(i, { ...s, channel, revision: data.memoryRevision ?? 0, reset: true });
+            return i.editReply(card(color, '確認清空記憶', channel ? '將移除 <#' + channel + '> 的全部來源，包含釘選。' : '將清空本服所有記憶，包含釘選及未顯示項目。',
+                row(button(prefix + key + ':mConfirm', '確認清空', ButtonStyle.Danger), button(prefix + key + ':mBack', '取消'))));
+        } else if (action !== 'memories' && action !== 'mBack') {
+            const op = { mSubmit: 'edit', mPin: 'pin', mDelete: 'delete', mRevoke: 'revoke', mConfirm: 'reset' }[action];
+            check(op && (mine ? op === 'revoke' : op !== 'revoke'));
+            check(op === 'reset' ? s.reset : selected && selected.version === s.version);
+            if (op === 'edit') check(s.form === 'mEdit');
+            await service.memory.manage(guild, op, s, mine ? i.user.id : null, op === 'edit' ? i.fields.getTextInputValue('value').trim() : undefined);
+            service.invalidate('guild-' + guild);
+            const latest = await service.memory.read(guild);
+            const filtered = latest.memories.filter(r => visible(r) && r.summary.toLowerCase().includes(s.query.toLowerCase()));
+            const position = filtered.findIndex(r => r.key === s.target);
+            if (position >= 0) s.page = position;
+            const labels = { edit: '已更新摘要', pin: selected?.pinned ? '已解除釘選' : '已釘選',
+                delete: '已刪除記憶', revoke: '已撤銷你的貢獻', reset: '已清空指定範圍' };
+            return render(filtered, labels[op]);
+        }
+        return render(rows);
+        function render(list, notice) {
+            s.page = Math.max(0, Math.min(s.page, list.length - 1));
+            const r = list[s.page];
+            const start = Math.floor(s.page / size) * size;
+            const items = list.slice(start, start + size);
+            const options = items.map(({ key, version }) => ({ key, version }));
+            const key = prefix + session(i, { type, mode, page: s.page, query: s.query, options, memory: true, target: r?.key, version: r?.version }) + ':';
+            const controls = [];
+            if (start) controls.push(button(key + 'mPrev', '上一頁'));
+            if (start + size < list.length) controls.push(button(key + 'mNext', '下一頁'));
+            if (!mine) controls.push(button(key + 'mSearch', '搜尋'));
+            if (mine) controls.push(button(key + 'home', '返回隱私設定'));
+            if (mine && r) controls.push(button(key + 'mRevoke', '撤銷我的貢獻', ButtonStyle.Danger));
+            return i.editReply(card(color, mine ? '我的教導' : '群體記憶',
+                [notice, ...(r ? [(s.page + 1) + '／' + list.length + ' ・ ' + (r.shared ? '群體文化' : '<#' + r.sources[0].channel + '>') +
+                    (r.pinned ? ' ・ 已釘選' : ''), r.summary] : ['沒有符合的記憶。'])].filter(Boolean),
+                ...(r ? [row({ type: ComponentType.StringSelect, custom_id: key + 'mPick',
+                    placeholder: mine ? '選擇我的教導' : '選擇群體記憶',
+                    options: items.map((item, index) => ({
+                        label: (start + index + 1) + ' ・ ' + Array.from(item.summary.trim()).slice(0, 45).join(''),
+                        value: item.key, default: item === r
+                    })) })] : []),
+                ...(controls.length ? [row(...controls)] : []),
+                ...(!mine && r ? [row(button(key + 'mEdit', '編輯'), button(key + 'mPin', r.pinned ? '解除釘選' : '釘選'),
+                    button(key + 'mDelete', '刪除', ButtonStyle.Danger)), row(button(key + 'mRoom', '清空來源頻道…'), button(key + 'mReset', '清空全服…'))] : [])));
+        }
+    }
+
     async function execute(i, type) {
         const parts = i.customId?.split(':') ?? [];
         const [, token, action] = parts;
-        const modal = type === 'owner' && action === 'guild';
-        if (!modal) await i.deferReply({ flags: MessageFlags.Ephemeral });
+        const modal = (type === 'owner' && action === 'guild') || (type === 'admin' && ['mEdit','mSearch'].includes(action));
+        const navigate = !modal && type !== 'teach' && !!token && i.message?.flags?.has?.(MessageFlags.Ephemeral);
+        if (navigate) await i.deferUpdate();
+        else if (!modal) await i.deferReply({ flags: MessageFlags.Ephemeral });
         try {
             check(i.inGuild() && i.guildId, '請在伺服器內使用。');
             if (parts.length) check(parts.length === 3 && token && action);
+            if (type === 'teach' || (type === 'self' && ['agree','cancel'].includes(action))) return await teach(i, token, action);
             return await serial(type === 'owner' ? 'owner' : i.guildId, () => {
+
+                if (['self','admin'].includes(type) && (action === 'memories' || /^m[A-Z]/.test(action))) return memories(i, type, token, action);
                 if (type === 'setup') return setup(i);
                 if (type === 'self') return personal(i, token, action);
                 if (type === 'admin') return admin(i, token, action);
@@ -337,6 +473,11 @@ function createPanels(context, service, now = Date.now) {
         signal.throwIfAborted();
         for (const [key, s] of sessions) if (s.until <= now()) sessions.delete(key);
         const keys = await store.listKeys();
+        if (settings.memoryEnabled) await service.compact();
+        if (settings.memoryEnabled) for (const key of keys.filter(k => /^guild-\d+$/.test(k))) {
+            signal.throwIfAborted();
+            await service.memory.sweep(key.slice(6), id => usable(client.channels.cache.get(id), key.slice(6)));
+        }
         if (settings.ownerChannelId) {
             try { await serial('owner', () => syncOwner(false, signal)); }
             catch { await warn('AI 擁有者面板更新失敗，請檢查私人頻道及權限。'); }

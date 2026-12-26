@@ -1,5 +1,6 @@
 'use strict';
 
+const { createMemory } = require('./memory');
 const { createAccess } = require('./access');
 const { createLedger, scopes, cost } = require('./ledger');
 const { createQueue } = require('./queue');
@@ -61,7 +62,6 @@ function createService(context, { now = Date.now, prices = {}, request, random =
                     const fee = cost(value.usage, rateAt(price, billingTime));
                     amount += fee;
                     Object.assign(record, { ...value.usage, amount: fee, success: !value.error });
-                    if (job.kind === 'teach' && !value.error) counted = true;
                     unknown = false;
                     if (fee > bound) throw new Error('estimate');
                     if (value.error) throw Object.assign(new Error(value.error), { code: value.error });
@@ -110,14 +110,14 @@ function createService(context, { now = Date.now, prices = {}, request, random =
                     };
                 }
                 const result = await decide({ ...job, handlers, ask, signal });
-                if (background) counted = true;
+                if (background || job.kind === 'teach') counted = true;
                 return result;
             } finally {
                 if (!unknown) await ledger.settle(ticket.key, { amount, counted, attempts });
             }
         });
     }
-    return { run, pause, access, queueStatus: queue.status, stop: queue.stop, health: provider.health, verified: provider.verified };
+    return { run, pause, access, invalidate, compact: () => ledger.compact(config), memory: createMemory(store, config, now), queueStatus: queue.status, stop: queue.stop, health: provider.health, verified: provider.verified };
 }
 
 module.exports = { createService };

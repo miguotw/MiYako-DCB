@@ -73,7 +73,7 @@ function createLedger(store, monthlyUsd, now = Date.now) {
             const providers = job.providers ?? ['openai'];
             const available = providers.filter(p => !state.paused.includes('provider-' + p));
             if (!available.length || scopes(job).some(s => state.paused.includes(s))) throw new Error('paused');
-            let trialSpent = 0;
+            let trialSpent = state.archivedTrial ?? 0;
             let regular = 0, special = 0, today = 0, daily = 0, monthly = 0;
             for (const item of Object.values(state.entries)) {
                 if (job.trial && item.trial) trialSpent += item.amount;
@@ -121,7 +121,28 @@ function createLedger(store, monthlyUsd, now = Date.now) {
                     ...(cacheWrite && { cacheWrite }), ...(estimated && { estimated }), amount, success, fallback }));
         });
     }
-    return { pause, reserve, settle };
+    async function compact({ detailDays, reportMonths }) {
+        const time = now();
+        const { month, day } = period(time);
+        const snapshot = await store.read('ledger');
+        if (!snapshot || snapshot.compacted === day) return;
+        const index = value => Number(value.slice(0, 4)) * 12 + Number(value.slice(5, 7));
+        await change(state => {
+            state.compacted = day;
+            state.reports ??= {};
+            for (const [key, item] of Object.entries(state.entries)) {
+                // 未結及本期預算仍以原帳為準，不因清理或重啟放大驗收額度。
+                if (item.pending || item.month >= month || time - item.time < detailDays * 86400000) continue;
+                state.reports[item.month] = (state.reports[item.month] ?? 0) + item.amount;
+                if (item.trial) state.archivedTrial = (state.archivedTrial ?? 0) + item.amount;
+                delete state.entries[key];
+            }
+            for (const key of Object.keys(state.reports)) {
+                if (index(month) - index(key) >= reportMonths) delete state.reports[key];
+            }
+        });
+    }
+    return { pause, reserve, settle, compact };
 }
 
 module.exports = { createLedger, cost, period, policy, scopes };

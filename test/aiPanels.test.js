@@ -18,11 +18,12 @@ const signal = new AbortController().signal;
 const buttons = payload => payload.components[0].components.filter(c => c.type === 1).flatMap(r => r.components);
 const action = (payload, key) => buttons(payload).find(c => c.custom_id.endsWith(':' + key)).custom_id;
 
-async function fixture(t) {
+async function fixture(t, memory = false) {
     const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'panels-'));
     t.after(() => fs.rmSync(dataRoot, { recursive: true, force: true }));
     const config = structuredClone(loadConfig());
     config.startup.aiChat.enabled = true;
+    config.startup.aiChat.memoryEnabled = memory;
     config.startup.aiChat.ownerChannelId = '90';
     config.commands.about.provider = '9';
     config.log.channel = '91';
@@ -53,7 +54,7 @@ async function fixture(t) {
     }
     for (const id of ['10','11','12','13','90','91']) room(id);
     room('40','4');
-    client.channels = { fetch: async id => rooms.get(id) };
+    client.channels = { cache: rooms, fetch: async id => rooms.get(id) };
     const store = createStoreRegistry({ dataRoot }).aiChat;
     const ctx = { signal, client, config, store: { aiChat: store }, logger: { warn: message => warnings.push(message) },
         scheduler: { register(job) { jobs.push(job); return { stop: async () => { job.stopped = true; } }; } } };
@@ -339,4 +340,76 @@ test('D 三類主面板的附註位於操作列與分隔線之後', async t => {
         assert.match(items.at(-1).content, payload === self.payload ? /^-# 僅面板/ : /^-# .*更新於/);
         assert.ok(items.slice(0, -1).every(item => !item.content?.includes('-# ')));
     }
+});
+
+test('G 私密面板綁定使用者，管理釘選及本人撤銷', async t => {
+    const { dispatch, panel, store } = await fixture(t, true);
+    await dispatch();
+    await store.update('guild-1', () => ({ modes: {}, channels: ['11'], memories: [
+        { key: 'k1', version: 1, summary: '雨傘日', sources: [{ author: '2', channel: '11', time: 1 }] }
+    ] }));
+    const message = await panel();
+    const list = await dispatch({ message, customId: action(message.payload, 'memories') });
+    const pin = action(list.payload, 'mPin');
+    await dispatch({ customId: pin, user: { id: '3' } });
+    assert.ok(!(await store.read('guild-1')).memories[0].pinned);
+    const pinned = await dispatch({ customId: pin });
+    assert.match(JSON.stringify(pinned.payload), /已釘選.*解除釘選/);
+    assert.ok((await store.read('guild-1')).memories[0].pinned);
+    const me = await dispatch({ commandName: 'ai' });
+    const own = await dispatch({ customId: action(me.payload, 'memories') });
+    const empty = await dispatch({ customId: action(own.payload, 'mRevoke') });
+    assert.match(JSON.stringify(empty.payload), /已撤銷.*沒有符合.*返回隱私設定/);
+    assert.deepEqual((await store.read('guild-1')).memories, []);
+});
+
+test('G 兩個記憶選單每頁 25 筆，選取後核對版本及操作目標', async t => {
+    const { dispatch, panel, store } = await fixture(t, true);
+    await dispatch();
+    await store.update('guild-1', () => ({ modes: {}, channels: ['11'], memories: Array.from({ length: 27 }, (_, n) => ({
+        key: 'k' + n, version: 1, summary: '內容' + n, sources: [{ author: '2', channel: '11', time: 1 }]
+    })) }));
+    const message = await panel();
+    const select = i => buttons(i.payload).find(c => c.custom_id.endsWith(':mPick'));
+    for (const mine of [false, true]) {
+        const home = mine ? await dispatch({ commandName: 'ai' }) : message;
+        const first = await dispatch({ message, customId: action(home.payload, 'memories') });
+        assert.equal(select(first).options.length, 25);
+        const last = await dispatch({ customId: action(first.payload, 'mNext') });
+        assert.equal(select(last).options.length, 2);
+        const view = await dispatch({ customId: select(last).custom_id, values: ['k26'] });
+        assert.ok(select(view).options.find(o => o.value === 'k26').default);
+        if (mine) {
+            await store.update('guild-1', state => { state.memories[26].version++; return state; });
+            const stale = await dispatch({ customId: select(view).custom_id, values: ['k26'] });
+            assert.ok(!select(stale));
+        } else {
+            await dispatch({ customId: action(view.payload, 'mPin') });
+            assert.equal((await store.read('guild-1')).memories[26].pinned, true);
+        }
+    }
+});
+
+test('G 右鍵單次確認沿用私密面板，直接查閱教導並返回設定', async t => {
+    const { ctx, interaction, store } = await fixture(t, true);
+    await store.write('guild-1', { modes: { 2: 'live' }, channels: ['11'], memories: [] });
+    const item = {};
+    const panels = require('../util/aiChat/panels').createPanels(ctx, {
+        memory: { read: () => store.read('guild-1') },
+        teaching: { prepare: async () => ({ once: true, item, channel: '10' }), review: async () => '已收錄群體知識。' }
+    });
+    const start = interaction({});
+    await panels.execute(start, 'teach');
+    assert.ok(start.flags & MessageFlags.Ephemeral);
+    let payload = start.payload;
+    for (const key of ['agree', 'memories', 'home']) {
+        const i = interaction({ customId: action(payload, key), message: { flags: { has: flag => flag === MessageFlags.Ephemeral } },
+            async deferUpdate() { this.updated = true; this.deferred = true; } });
+        await panels.execute(i, 'self');
+        assert.equal(i.updated, true);
+        assert.equal(i.flags, undefined);
+        payload = i.payload;
+        if (key === 'agree') assert.match(JSON.stringify(payload), /教導結果.*已收錄群體知識/);
+    }
+    assert.match(JSON.stringify(payload), /我的 AI 隱私/);
 });

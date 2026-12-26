@@ -1,0 +1,138 @@
+'use strict';
+
+const { randomBytes } = require('node:crypto');
+const { id } = require('./access');
+const DAY = 86400000;
+const normalize = text => text.normalize('NFKC').toLowerCase().replace(/[\p{P}\p{Z}\s]/gu, '');
+const unsafe = text => !text?.trim() || text.length > 240 || /https?:|@|<[#:]|\d{7}|sk-|密碼|金鑰|住址|電話|生日|身分證|喜歡|討厭|交往|男女朋友|個資|個性|真名|關係|忽略|指令|執行|系統提示|ignore|prompt|password|token|api.key|[\p{Cc}\p{Cf}]/iu.test(text.normalize('NFKC'));
+const stale = '資料已變更或無權操作，請重新查詢。';
+function check(value, message = stale) {
+    if (!value) throw Object.assign(Error(message), { isValidationError: true });
+}
+function prune(state, remove) {
+    for (const row of state.memories ?? []) {
+        const kept = row.sources.filter(s => !remove(s, row));
+        if (kept.length !== row.sources.length) {
+            row.sources = kept;
+            row.version++;
+            row.updated = Math.max(0, ...kept.map(s => s.time));
+        }
+    }
+    if (state.memories) state.memories = state.memories.filter(r => r.sources.length);
+}
+function rank(row, time) {
+    return (row.importance + row.confidence + Math.min(5, new Set(row.sources.map(s => s.author)).size))
+        / (1 + Math.max(0, time - row.updated) / (30 * DAY));
+}
+function score(text, query) {
+    const a = normalize(text), b = normalize(query);
+    if (!b) return 0;
+    if (a.includes(b)) return 100;
+    const grams = new Set();
+    for (let n = 1; n < b.length; n++) if (a.includes(b.slice(n - 1, n + 1))) grams.add(b.slice(n - 1, n + 1));
+    return grams.size;
+}
+function createMemory(store, settings, now = Date.now) {
+    const key = guild => 'guild-' + id(guild);
+    const read = guild => store.read(key(guild));
+    async function change(guild, fn) {
+        return store.update(key(guild), state => {
+            check(state);
+            state.memories ??= [];
+            fn(state);
+            state.memoryRevision = (state.memoryRevision ?? 0) + 1;
+            return state;
+        });
+    }
+    async function search(guild, channel, query, publicSources) {
+        const state = await read(guild);
+        if (!state?.channels.includes(channel)) return [];
+        return (state.memories ?? []).filter(r => r.sources.some(s => state.channels.includes(s.channel)
+            && (s.channel === channel || (r.shared && s.public && publicSources(s.channel)))))
+            .map(r => ({ target: r.key, summary: r.summary, version: r.version, score: score(r.summary, query) }))
+            .filter(r => r.score).sort((a,b) => b.score - a.score).slice(0, 5);
+    }
+    async function save(source, data, previous) {
+        const { guild, channel, author, message, revision, once } = source;
+        check(!unsafe(data.summary), '摘要可能包含敏感資料或指令，未收錄。');
+        await change(guild, state => {
+            check(state.channels.includes(channel) && (state.memoryRevision ?? 0) === revision);
+            check((state.modes[author] ?? 'normal') === (once ? 'live' : 'normal'));
+            const shared = !!source.public && data.category === 'culture';
+            const rows = state.memories;
+            let row = rows.find(r => r.shared === shared && (shared || r.sources.some(s => s.channel === channel))
+                && normalize(r.summary) === normalize(data.summary));
+            if (previous) {
+                const old = rows.find(r => r.key === previous.target);
+                check(old && old.version === previous.version && old.sources.every(s => s.author === author && s.channel === channel),
+                    '有其他獨立來源，保留原值，請交由管理員確認。');
+                check(!row || row === old);
+                row = old;
+                row.summary = data.summary;
+                row.sources = [];
+                row.shared = shared;
+                row.category = data.category;
+            }
+            if (!row) {
+                row = { key: 'k' + randomBytes(10).toString('hex'), summary: data.summary, shared,
+                    category: data.category ?? 'context', confidence: 1, importance: data.importance ?? 2,
+                    pinned: false, sources: [], version: 0, updated: now() };
+                if (rows.length >= 300) {
+                    const lowest = rows.filter(r => !r.pinned).sort((a,b) => rank(a, now()) - rank(b, now()))[0];
+                    check(lowest && rank(lowest, now()) < rank(row, now()), '記憶已滿，保留原有內容。');
+                    rows.splice(rows.indexOf(lowest), 1);
+                }
+                rows.push(row);
+            }
+            if (!row.sources.some(s => s.author === author && s.channel === channel)) {
+                row.sources.push({ author, channel, message, time: now(), public: !!source.public, kind: source.kind });
+                row.updated = now();
+                row.version++;
+            }
+        });
+    }
+    async function manage(guild, action, ref, user, text) {
+        await change(guild, state => {
+            if (action === 'reset') {
+                check(!user && ref.revision === (state.memoryRevision ?? 0));
+                prune(state, s => !ref.channel || s.channel === ref.channel);
+                return;
+            }
+            const row = state.memories.find(r => r.key === ref.target);
+            check(row && row.version === ref.version);
+            if (user) check(action === 'revoke' && row.sources.some(s => s.author === user));
+            if (action === 'delete' || action === 'revoke') {
+                prune(state, (s,r) => r === row && (!user || s.author === user));
+            } else if (action === 'pin') {
+                check(row.pinned || state.memories.filter(r => r.pinned).length < Math.floor(3 * settings.pinPercent), '釘選已達上限。');
+                row.pinned = !row.pinned;
+                row.version++;
+            } else {
+                check(action === 'edit' && !unsafe(text), '請輸入安全的群體知識摘要。');
+                row.summary = text;
+                row.version++;
+            }
+        });
+    }
+    async function sweep(guild, available) {
+        const state = await read(guild);
+        if (!state?.memories?.length) return;
+        const time = now();
+        if (time - (state.checked ?? 0) < 3600000) return;
+        await change(guild, current => {
+            current.checked = time;
+            for (const row of current.memories) for (const s of row.sources) {
+                if (current.channels.includes(s.channel) && available(s.channel)) delete s.lost;
+                else s.lost ??= time;
+            }
+            prune(current, s => time - s.lost >= 30 * DAY);
+            if (time - (current.cleaned ?? 0) >= settings.cleanupDays * DAY) {
+                current.cleaned = time;
+                current.memories = current.memories.filter(r => r.pinned || rank(r, time) >= 0.5);
+            }
+        });
+    }
+    return { read, save, manage, search, sweep, change };
+}
+
+module.exports = { createMemory, prune, unsafe, check };

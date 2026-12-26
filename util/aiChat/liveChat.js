@@ -2,6 +2,7 @@
 
 const { randomUUID } = require('node:crypto');
 const { ChannelType, Events, PermissionFlagsBits: P } = require('discord.js');
+const { createTeaching } = require('./teaching');
 const { capture } = require('./media');
 const persona = require('./persona');
 const { createLiveTools } = require('./liveTools');
@@ -15,6 +16,8 @@ function createLiveChat(context, service, { authorize, maximum, trial, directGui
     const idle = settings.idleMinutes * 60000;
     const stop = new AbortController();
     const root = AbortSignal.any([stop.signal, context.signal]);
+
+    const teaching = createTeaching({ settings, client, rooms, permitted, service, trial, estimate, maximum, root, now });
 
     function usable(channel) {
         return channel?.type === ChannelType.GuildText && !channel.deleted &&
@@ -72,8 +75,9 @@ function createLiveChat(context, service, { authorize, maximum, trial, directGui
         const direct = triggers.some(m => m.direct || items.some(p => p.self && p.id === m.reply));
         const continuation = triggers.some(m => m.author === room.lastSpeaker && m.time >= room.lastSent && m.time - room.lastSent < 30000
             && /^(那|所以|可是|還有|然後|不過|為什麼|真的嗎)/.test(m.text));
-        const priority = direct || continuation || triggers.some(m => /記住|教你|撤回|收回/.test(m.text));
-        if (group && settings.chatTrigger === 'conversation' && !direct && !continuation) return;
+        const instruction = settings.memoryEnabled && triggers.some(m => /記住|教你|請記|記得|學起來|撤銷|忘掉|忘記|教導/.test(m.text));
+        const priority = instruction || direct || continuation || triggers.some(m => /記住|教你|撤回|收回/.test(m.text));
+        if (group && settings.chatTrigger === 'conversation' && !direct && !continuation && !instruction) return;
         if (!priority && now() < room.cooldown) return;
         const authors = new Set(items.filter(m => !m.self).map(m => m.author));
         const current = new AbortController();
@@ -147,7 +151,14 @@ function createLiveChat(context, service, { authorize, maximum, trial, directGui
             }
         };
         try {
+            const after = group && settings.memoryEnabled ? await teaching.connect(job, tools, room, triggers, channel, valid) : null;
             await service.run(job);
+            if (after) {
+                try { await after(); }
+                catch (error) {
+                    if (!error.chatQuota) throw error;
+                }
+            }
         } catch (error) {
             if (directGuild || !error.chatQuota || combined.aborted) throw error;
             await service.run({ ...job, kind: 'reaction' });
@@ -190,6 +201,7 @@ function createLiveChat(context, service, { authorize, maximum, trial, directGui
         room.fresh.delete(item.id);
         if (!room.fresh.size) room.due = null;
         if (!directGuild && edit && message.content && message.author?.id === item.author && !item.self) {
+            item.edited = true;
             item.text = message.content;
             item.direct = item.tagged = false;
             item.files = item.previews = [];
@@ -249,19 +261,25 @@ function createLiveChat(context, service, { authorize, maximum, trial, directGui
         active.add(work);
         return work;
     }
+    function forget(guild, ids, channel) {
+        if (!settings.memoryEnabled) return;
+        const work = teaching.forget(guild, ids, channel).catch(report).finally(() => active.delete(work));
+        active.add(work);
+        return work;
+    }
     const handlers = [
-        [Events.MessageCreate, listen], [Events.MessageUpdate, (_, message) => remove(message, true)],
-        [Events.MessageDelete, message => remove(message)],
-        [Events.MessageBulkDelete, messages => { for (const message of messages.values()) remove(message); }],
+        [Events.MessageCreate, listen], [Events.MessageUpdate, (_, message) => { remove(message, true); return forget(message.guildId, new Set([message.id])); }],
+        [Events.MessageDelete, message => { remove(message); return forget(message.guildId, new Set([message.id])); }],
+        [Events.MessageBulkDelete, messages => { for (const message of messages.values()) remove(message); return forget(messages.values().next().value?.guildId, new Set(messages.keys())); }],
         [Events.ChannelUpdate, (_, channel) => {
             if (rooms.has(channel.id) && !usable(channel)) invalidate('channel-' + channel.id);
         }],
-        [Events.ChannelDelete, channel => invalidate('channel-' + channel.id)],
+        [Events.ChannelDelete, channel => { invalidate('channel-' + channel.id); return forget(channel.guildId, null, channel.id); }],
         [Events.GuildDelete, guild => invalidate('guild-' + guild.id)]
     ];
     for (const [event, fn] of handlers) client.on(event, fn);
     return {
-        invalidate,
+        invalidate, teaching,
         async stop() {
             stop.abort();
             for (const [event, fn] of handlers) client.off(event, fn);

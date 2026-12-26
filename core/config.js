@@ -153,6 +153,7 @@ const baseConfigSchema = strictObject({
         idleMinutes: z.int().positive().default(30),
         imageLimit: z.int().positive().max(10).default(3),
         documentLimit: z.int().positive().max(10000).default(5000),
+        memoryEnabled: z.boolean().default(false),
         pinPercent: z.int().min(0).max(100).default(30),
         cleanupDays: z.int().positive().default(7),
         detailDays: z.int().positive().default(90),
