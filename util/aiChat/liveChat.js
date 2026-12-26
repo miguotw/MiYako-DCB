@@ -2,6 +2,8 @@
 
 const { randomUUID } = require('node:crypto');
 const { ChannelType, Events, PermissionFlagsBits: P } = require('discord.js');
+const { capture } = require('./media');
+const persona = require('./persona');
 const { createLiveTools } = require('./liveTools');
 const { scopes } = require('./ledger');
 
@@ -86,7 +88,7 @@ function createLiveChat(context, service, { authorize, maximum, trial, directGui
             }
             return !combined.aborted;
         };
-        const tools = createLiveTools({ channel, items, fresh, valid, sleep });
+        const tools = createLiveTools({ channel, items, fresh, valid, sleep, settings, now, room, http: context.http });
         if (group) {
             // 群聊初始輸入包含直接引用的有效來源，不另抓歷史或退出者的訊息。
             const initial = JSON.parse(tools.input);
@@ -130,16 +132,17 @@ function createLiveChat(context, service, { authorize, maximum, trial, directGui
             tools.handlers = { sendMessage: tools.handlers.sendMessage };
         }
         const job = {
-            ...tools, kind: 'chat', guild: room.guild, channelId: room.id, signal: combined,
+            ...tools, kind: group && tools.recallRequest ? 'recall' : 'chat', guild: room.guild, channelId: room.id, signal: combined,
             trial, maximum, ...estimate?.(tools.input), direct, randomTrigger: !priority, authorize: valid, recheck: valid,
-            persona: directGuild ? '你是 MiYako。使用 sendMessage 回覆直接提問，繁體中文簡短自然，replyTo 可填 null。'
-                : '你是 MiYako，使用繁體中文簡短自然接話。direct 表示點名或回覆你，優先回答。需要前文時用 readContext，回覆用 sendMessage，replyTo 使用 target 或 null。不適合插話用 staySilent。只可新增 Unicode 或本服表情。沒有長期記憶、教導及撤回功能。',
-            delivered(sent) {
+            persona: persona(client.user.username) + (directGuild ? ' 使用 sendMessage 回覆直接提問，replyTo 可填 null。'
+                : ' 依時間、話題、replyTo 與 speaker 區分交錯對話及同名者。direct 優先，缺前文用 readContext。不適合插話用 staySilent。sendMessage 的 replyTo 填 target 或 null。可用 Unicode 或本服表情，換表情只呼叫一次 setReaction，target 指向原訊息，emoji 填新表情、replace 填舊表情、remove=false。只取消才用 remove=true，新增或取消時 replace 留空。本人明確要求撤回必須用 recallMessage，其他人請自行判斷。只撤可撤的發言，再視情況道歉或更正。附件工具只讀有標記的可用來源，讀不到就說明。沒有長期記憶或教導。'),
+            delivered(sent, recipient) {
                 if (!sent || combined.aborted) return;
-                room.lastSpeaker = (triggers.findLast(m => m.direct) ?? triggers.at(-1)).author;
+                recipient ??= triggers.every(m => m.author === triggers[0].author) ? triggers[0].author : undefined;
+                room.lastSpeaker = recipient ?? (triggers.findLast(m => m.direct) ?? triggers.at(-1)).author;
                 room.lastSent = now();
                 room.cooldown = now() + (settings.autoCooldownSeconds ?? 60) * 1000;
-                room.items.push({ id: sent.id, text: sent.content, time: now(), nickname: 'MiYako', self: true });
+                room.items.push({ id: sent.id, recipient, text: sent.content, time: now(), nickname: 'MiYako', self: true });
                 room.items = room.items.slice(-settings.contextLimit);
             }
         };
@@ -188,14 +191,15 @@ function createLiveChat(context, service, { authorize, maximum, trial, directGui
         if (!room.fresh.size) room.due = null;
         if (!directGuild && edit && message.content && message.author?.id === item.author && !item.self) {
             item.text = message.content;
-            item.direct = false;
+            item.direct = item.tagged = false;
+            item.files = item.previews = [];
         } else room.items = room.items.filter(m => m !== item);
     }
 
     async function receive(message) {
-        const { guildId: guild, channelId, author, channel, content, id } = message;
+        const { guildId: guild, channelId, author, channel, content = '', id } = message;
         if (root.aborted || !guild || !author || author.bot || author.id === client.user.id || message.webhookId ||
-            message.system || !content?.trim() || !usable(channel) || guild !== channel.guildId || channelId !== channel.id ||
+            message.system || (!content?.trim() && (!group || !message.attachments?.size)) || !usable(channel) || guild !== channel.guildId || channelId !== channel.id ||
             pending.has(id) || pending.size >= 128 || (content.match(/<@/g)?.length ?? 0) > 4) return;
         if (directGuild && (guild !== directGuild || !message.mentions?.users?.has(client.user.id)
             || ![ '<@' + client.user.id + '>', '<@!' + client.user.id + '>' ].some(tag => content.includes(tag)))) return;
@@ -214,16 +218,22 @@ function createLiveChat(context, service, { authorize, maximum, trial, directGui
             const time = queued.time;
             const recent = room.spam.get(author.id) ?? [];
             const hits = recent.filter(t => time - t < 10000);
-            if (hits.length >= 5 || room.items.some(m => m.author === author.id && m.text === content && time - m.time < 10000)) return;
+            if (hits.length >= 5 || room.items.some(m => m.author === author.id && content && m.text === content && time - m.time < 10000)) return;
             room.spam.set(author.id, [...hits, time]);
             for (const [key, times] of room.spam) if (time - times.at(-1) >= 10000) room.spam.delete(key);
             room.items.push({ id, author: author.id, nickname: message.member?.displayName ?? author.username,
-                time, text: content, reply: message.reference?.messageId, reactions: new Set(),
+                time, text: content, reply: message.reference?.messageId, reactions: new Map(), ...capture(message),
+                tagged: message.mentions?.users?.has(client.user.id) && ['<@', '<@!'].some(prefix => content.includes(prefix + client.user.id + '>')),
                 direct: room.items.some(m => m.self && m.id === message.reference?.messageId)
                     || message.mentions?.users?.has(client.user.id) === true ||
                     (message.reference?.messageId && message.mentions?.repliedUser?.id === client.user.id) });
             room.items.sort((a, b) => a.time - b.time);
             room.items = room.items.slice(-settings.contextLimit);
+            if (!content.trim()) {
+                room.expires = Math.max(room.expires ?? 0, time + idle);
+                arm(room);
+                return;
+            }
             room.fresh.add(id);
             room.fresh = new Set(room.items.filter(m => room.fresh.has(m.id)).map(m => m.id));
             room.expires = Math.max(room.expires ?? 0, time + idle);

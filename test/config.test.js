@@ -671,6 +671,7 @@ test('E.3 限定驗收服及 DeepSeek Flash，禁止跨供應商備援', () => {
 
 test('E.4 模式及價目表嚴格驗證，拒絕未授權的備援及空白名單', () => {
     for (const [patch, valid] of [
+        [{ imageLimit: 11 }, false], [{ documentLimit: 10001 }, false], [{ imageLimit: 1, documentLimit: 10 }, true],
         [{ autoCooldownSeconds: 0 }, true], [{ autoCooldownSeconds: 120 }, true],
         [{ autoCooldownSeconds: -1 }, false], [{ autoCooldownSeconds: 1.5 }, false],
         [{ autoTriggerPercent: 0 }, true], [{ autoTriggerPercent: 100 }, true],
@@ -717,6 +718,19 @@ test('E.4.1 供應商註冊、第三方端點、獨立金鑰遮罩與向量授�
                 const log = require('../core/sendLog').createLogTools(config);
                 for (const r of refs) assert.equal(log.sanitizeLogText('synthetic-' + r.provider), '[已遮罩]');
             }
+        } finally { removeConfigFixture(fixture.directory); }
+    }
+});
+
+test('F 每個模型分別宣告圖片能力，省略關閉，拒絕字串', () => {
+    for (const vision of [undefined, true, 'true']) {
+        const documents = createValidConfigDocuments();
+        documents['config.yml'].aiChat.rates = [{ provider: 'deepseek', model: 'deepseek-flash', tools: true,
+            input: 1, cached: 0, output: 1, vision }];
+        const fixture = useFixture({ documents });
+        try {
+            if (typeof vision === 'string') assert.throws(loadConfig, ConfigError);
+            else assert.equal(loadConfig().startup.aiChat.rates[0].vision, vision ?? false);
         } finally { removeConfigFixture(fixture.directory); }
     }
 });

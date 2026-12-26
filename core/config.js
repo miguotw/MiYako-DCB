@@ -136,7 +136,7 @@ const baseConfigSchema = strictObject({
         offPeakDates: z.array(z.iso.date()).default([]),
         rates: z.array(strictObject({
             model: compatibleModel.shape.model.refine(v => v !== '__proto__'),
-            provider: z.enum(names), tools: z.boolean(),
+            provider: z.enum(names), tools: z.boolean(), vision: z.boolean().default(false),
             cacheWrite: z.number().positive().max(100000).optional(),
             input: z.number().positive().max(100000), cached: z.number().nonnegative(),
             output: z.number().nonnegative().max(100000), offPeakFactor: z.number().positive().max(1).default(1)
@@ -151,8 +151,8 @@ const baseConfigSchema = strictObject({
         ownerChannelId: snowflake('aiChat.ownerChannelId').optional(),
         contextLimit: z.int().positive().default(30),
         idleMinutes: z.int().positive().default(30),
-        imageLimit: z.int().positive().default(3),
-        documentLimit: z.int().positive().default(5000),
+        imageLimit: z.int().positive().max(10).default(3),
+        documentLimit: z.int().positive().max(10000).default(5000),
         pinPercent: z.int().min(0).max(100).default(30),
         cleanupDays: z.int().positive().default(7),
         detailDays: z.int().positive().default(90),

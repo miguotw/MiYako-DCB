@@ -269,3 +269,21 @@ test('E.4.1 新供應商可獨立暫停，拒絕或用量不明不改送備援',
     await assert.rejects(ask({ ...params, provider: 'anthropic' }), /usage/);
     assert.equal(hits, 2);
 });
+
+test('F DeepSeek SDK 傳送內嵌 PNG，純文字備援移除圖像', async () => {
+    const image = Buffer.from('89504e470d0a1a0a', 'hex');
+    const messages = [{ role: 'user', content: [{ type: 'image', image, mediaType: 'image/png' }] }];
+    let body;
+    const sdk = createSdkRequest({ post: async (_, data) => {
+        body = data;
+        return { data: response() };
+    } }, { deepseekApiKey: 'fake' });
+    await sdk({ provider: 'deepseek', model: 'deepseek-flash', messages, tools, signal });
+    assert.match(JSON.stringify(body), /data:image\/png;base64,/);
+    const provider = createProvider({ primaryModel: 'a', fallbackModel: 'b' }, async job => {
+        if (job.model === 'a') throw { code: 'unavailable' };
+        assert.match(job.messages[0].content, /不支援圖片/);
+        return true;
+    });
+    assert.ok(await provider.run({ messages, signal, vision: r => r.model === 'a' }, (_, run) => run()));
+});

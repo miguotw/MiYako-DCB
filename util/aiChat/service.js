@@ -85,7 +85,7 @@ function createService(context, { now = Date.now, prices = {}, request, random =
                 return requestModel(payload);
             };
             async function requestModel(payload) {
-                const result = await provider.run({ ...payload, bytes: job.bytes, paused, kind: job.kind, lowCost: ticket.rules.lowCost, signal }, attempt);
+                const result = await provider.run({ ...payload, vision: ref => priceFor(prices, ref)?.vision, bytes: job.bytes, paused, kind: job.kind, lowCost: ticket.rules.lowCost, signal }, attempt);
                 signal.throwIfAborted();
                 return result.calls ?? result.vector;
             }
@@ -93,16 +93,18 @@ function createService(context, { now = Date.now, prices = {}, request, random =
                 if (job.randomTrigger && random() >= (config.autoTriggerPercent ?? 50) / 100 * ticket.rules.probability) return [];
                 if (job.kind === 'embedding') return await ask({ input: job.input });
                 const handlers = {};
+                let recalled = false;
                 for (const [name, handler] of Object.entries(job.handlers)) {
-                    if (job.kind !== 'chat' && name === 'sendMessage' && job.kind !== 'teach') continue;
-                    if (job.kind === 'recall' && !['readContext', 'recallMessage', 'staySilent'].includes(name)) continue;
+                    if (job.kind !== 'chat' && name === 'sendMessage' && job.kind !== 'teach' && !(job.kind === 'recall' && !ticket.special)) continue;
+                    if (job.kind === 'recall' && !['readContext', 'recallMessage', 'staySilent', 'sendMessage'].includes(name)) continue;
                     if (job.kind === 'reaction' && !['readContext', 'setReaction', 'staySilent'].includes(name)) continue;
                     handlers[name] = async (args, signal) => {
-                        const mark = sent => {
-                            counted = true;
-                            if (sent) job.delivered?.(sent);
+                        const mark = (sent, recipient) => {
+                            counted = !recalled;
+                            if (sent) job.delivered?.(sent, recipient);
                         };
                         const result = await handler(args, signal, mark);
+                        if (name === 'recallMessage' && result !== false) recalled = true;
                         if (name === 'sendMessage' && result !== false) mark();
                         return result;
                     };

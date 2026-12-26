@@ -68,9 +68,10 @@ function runtimeOptions(settings, owner) {
     if (!guildId || !users?.length || !users.every(Boolean) || !modelRef(settings.primaryModel).model) throw new Error('AI 缺少伺服器、成員或主模型');
     // 群聊預留兩輪觀察、行動、一次替換及一次格式修正，仍由傳輸層限制實際大小。
     function estimate(input) {
-        const bytes = group ? Math.min(40000, Buffer.byteLength(input) + 26000)
+        const bytes = group ? Math.min(48000, Buffer.byteLength(input) + (input.includes('"readAttachment"') ? 40000 : 26000))
             : Math.min(15000, Buffer.byteLength(input) + 8000);
-        const bound = Math.max(...rates.map(r => Math.ceil((bytes + 1000) * Math.max(r.input, r.cacheWrite ?? 0) + 512 * r.output)));
+        const imageAllowance = group && input.includes('"analyzeImage"') ? (settings.imageLimit ?? 3) * 1024 : 0;
+        const bound = Math.max(...rates.map(r => Math.ceil((bytes + 1000 + imageAllowance) * Math.max(r.input, r.cacheWrite ?? 0) + 512 * r.output)));
         return { bytes, bound, maximum: bound * (group ? 5 : 2) };
     }
     return {

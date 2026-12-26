@@ -475,3 +475,147 @@ test('E.5 自訂冷卻可停用，超過閒置期限仍保留截止時間', asyn
         }
     }
 });
+
+const tag = '<@999999999999999999>';
+const ping = { mentions: { users: new Set(['999999999999999999']) } };
+
+test('F 統一角色、本人撤回、已刪冪等，其他人及過期不強撤', async t => {
+    for (const mode of ['本人', '已刪', '逾期', '同名']) {
+        const f = await fixture(t, { group: true, respond: (_, n) => n === 1 ? [send('在咖啡廳')] : [silent] });
+        f.client.user.username = '宮子';
+        const deleted = [];
+        f.channel.messages.delete = async id => {
+            deleted.push(id);
+            if (mode === '已刪') throw { code: 10008 };
+        };
+        await f.post(tag + ' 在嗎', ping);
+        await f.run();
+        assert.match(f.requests[0].messages[0].content, /固定扮演：宮子/);
+        assert.doesNotMatch(f.requests[0].messages[0].content, /{{bot}}|使用說明/);
+        if (mode === '逾期') f.advance(300000);
+        await f.post('請收回這則', { reference: { messageId: 'sent1' },
+            ...(mode === '同名' && { author: { id: '4', username: '群友' } }) });
+        await f.run();
+        assert.deepEqual(deleted, ['本人', '已刪'].includes(mode) ? ['sent1'] : []);
+        assert.deepEqual(f.errors, []);
+    }
+});
+
+test('F 只移除自己剛加的反應並換新表情', async t => {
+    let first;
+    const f = await fixture(t, { group: true, respond: ([m], n) => {
+        if (n === 1) return [react(m.target)];
+        first = m.replyTo;
+        return [{ name: 'setReaction', args: { target: first, remove: true, emoji: '👍' } }, react(first, '😄')];
+    } });
+    const removed = [];
+    f.channel.client = { rest: { delete: async path => removed.push(path) } };
+    const m = await f.post(tag + ' 嗨', ping);
+    await f.run();
+    await f.post(tag + ' 換一個', { ...ping, reference: { messageId: m.id } });
+    await f.run();
+    assert.match(removed[0], /reactions\/.*\/@me$/);
+    assert.deepEqual(f.reactions, [[m.id, '👍'], [m.id, '😄']]);
+    assert.deepEqual(f.typing, []);
+});
+
+test('F 明確標記才讀直接引用的文字，不存網址到工具輸出，截斷提示', async t => {
+    const f = await fixture(t, { group: true, settings: { documentLimit: 3 }, respond: ([m], n) =>
+        n === 1 ? [silent] : n === 2 ? [{ name: 'readAttachment', args: { target: m.replyTo } }] : [send('看到了')] });
+    const gets = [];
+    f.context.http = { get: async (url, opts) => {
+        gets.push(url);
+        assert.equal(opts.maxRedirects, 0);
+        return { data: Buffer.from('甲乙丙丁') };
+    } };
+    const m = await f.post('看 https://example.org', { embeds: [{ url: 'https://example.org', title: '標題', description: '摘要' }],
+        attachments: new Map([['1', { name: 'a.txt', contentType: 'text/plain', url: 'https://cdn.discordapp.com/attachments/2/3/a.txt' }]]) });
+    await f.run();
+    assert.match(f.requests[0].messages[1].content, /標題 摘要/);
+    assert.ok(!f.requests[0].tools.some(tool => tool.function.name === 'readAttachment'));
+    await f.post(tag + ' 看一下', { ...ping, reference: { messageId: m.id } });
+    await f.run();
+    assert.equal(gets.length, 1);
+    assert.match(JSON.stringify(f.requests[2]), /甲乙丙/);
+    assert.doesNotMatch(JSON.stringify(f.requests[2]), /丁|cdn.discordapp/);
+    assert.match(f.sent[0].content, /只看了前面/);
+});
+
+test('F 未標記、間接引用、外站、影音檔拒絕下載', async t => {
+    const f = await fixture(t, { group: true, respond: ([m], _, tools) =>
+        tools.some(tool => tool.function.name === 'analyzeImage') ? [{ name: 'analyzeImage', args: { target: m.target } }] : [silent] });
+    let gets = 0;
+    f.context.http = { get: async () => { gets++; } };
+    const a = await f.post('附件', { attachments: new Map([['a', { name: 'a.txt', contentType: 'text/plain', url: 'https://cdn.discordapp.com/attachments/2/3/a.txt' }]]) });
+    await f.run();
+    const b = await f.post('引述', { reference: { messageId: a.id } });
+    await f.run();
+    await f.post(tag + ' 看', { ...ping, reference: { messageId: b.id }, attachments: new Map([
+        ['b', { contentType: 'video/mp4', proxyURL: 'https://example.org/attachments/2/3/video.mp4' }],
+        ['c', { contentType: 'audio/mpeg', name: 'a.txt' }]
+    ]) });
+    await f.run();
+    assert.ok(f.requests.every(r => !r.tools.some(tool => tool.function.name === 'readAttachment')));
+    assert.equal(gets, 0);
+});
+
+test('F GIF、影片共用靜態縮圖上限，下載失敗不改抓原檔', async t => {
+    for (const fail of [false, true]) {
+        const f = await fixture(t, { group: true, settings: { imageLimit: 1 }, respond: ([m], n) =>
+            n === 1 ? [{ name: 'analyzeImage', args: { target: m.target } }] : [silent] });
+        f.live.prices.fake.vision = true;
+        const gets = [];
+        f.context.http = { get: async url => {
+            gets.push(url);
+            if (fail) throw Error('offline');
+            return { data: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64'),
+                headers: { 'content-type': 'image/png' } };
+        } };
+        await f.post(tag + ' 看一下', { ...ping, attachments: new Map(['image/gif', 'video/mp4'].map((contentType, i) =>
+            [i, { contentType, proxyURL: 'https://media.discordapp.net/attachments/1/2/test' + i, url: 'https://example.org' }])) });
+        await f.run();
+        assert.equal(gets.length, fail ? 2 : 1);
+        assert.ok(gets.every(u => u.includes('format=png')));
+        assert.equal(f.requests[1].messages.at(-1).role, fail ? 'tool' : 'user');
+        assert.deepEqual(f.errors, []);
+    }
+});
+
+test('F 撤回後更正按實結算，刪除失敗不送成功通知', async t => {
+    for (const fail of [true, false]) {
+        const f = await fixture(t, { group: true, respond: ([m], n) => n === 1 ? [send('原文')]
+            : [send('抱歉，更正一下'), { name: 'recallMessage', args: { target: m.replyTo } }] });
+        f.channel.messages.delete = async () => { if (fail) throw Error('denied'); };
+        await f.post(tag + ' 嗨', ping);
+        await f.run();
+        await f.post('請撤回', { reference: { messageId: 'sent1' } });
+        await f.run();
+        assert.equal(f.sent.length, fail ? 1 : 2);
+        const entries = Object.values(f.state.ledger.entries);
+        assert.equal(entries.filter(e => e.count).length, 1);
+        assert.ok(entries.some(e => e.kind === 'recall' && e.amount > 0 && !e.pending));
+    }
+});
+
+test('F 換表情單次呼叫、漏給新表情、純取消及新增失敗補償', async t => {
+    for (const mode of ['換成', '漏給', '取消', '失敗', '已滿']) {
+        const f = await fixture(t, { group: true, respond: ([m], n) => {
+            if (n === 1) return mode === '已滿' ? [react(m.target), react(m.target, '😁')] : [react(m.target)];
+            const args = ['取消', '漏給'].includes(mode) ? { emoji: '👍', remove: true }
+                : { emoji: '😄', replace: '👍', remove: false };
+            return [{ name: 'setReaction', args: { ...args, target: m.replyTo } }];
+        } });
+        const actions = [];
+        f.channel.client = { rest: { delete: async () => actions.push('刪') } };
+        const m = await f.post(tag + ' 嗨', ping);
+        await f.run();
+        f.channel.messages.react = async (id, emoji) => {
+            assert.equal(id, m.id);
+            actions.push(emoji);
+            if (emoji === '😄' && ['失敗', '已滿'].includes(mode)) throw Error('failed');
+        };
+        await f.post(tag + (mode === '取消' ? ' 取消表情' : ' 換成😄'), { ...ping, reference: { messageId: m.id } });
+        await f.run();
+        assert.deepEqual(actions, { 換成: ['😄', '刪'], 漏給: [], 取消: ['刪'], 失敗: ['😄'], 已滿: ['刪', '😄', '👍'] }[mode]);
+    }
+});

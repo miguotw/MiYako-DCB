@@ -97,6 +97,7 @@ aiChat:
     - provider: deepseek  # 供應商
       model: deepseek-flash  # 模型 ID
       tools: true  # 聊天須支援強制工具呼叫，向量另列並設 false（output 填 0）
+      vision: true  # 此模型可接收靜態圖片，未設定預設 false，純文字模型請關閉
       input: 0.30  # 一般輸入
       cached: 0.006  # 快取命中
       # cacheWrite: 1.0  # 若供應商另計快取寫入，取消註解並改填實際正數費率（每百萬 Token 美元）
@@ -129,9 +130,9 @@ aiChat:
   contextLimit: 30
   # 頻道閒置多久後清空即時上下文（分鐘，正整數）。
   idleMinutes: 30
-  # 每次分析的圖片、GIF 首幀及影片縮圖合計上限（張，正整數，功能待開放）。
+  # 每次分析的圖片、GIF 首幀及影片縮圖合計上限（張，1～10）。
   imageLimit: 3
-  # 每次讀取純文字附件的合計上限（字元，正整數，功能待開放）。
+  # 每次讀取純文字附件的合計上限（字元，1～10000）。
   documentLimit: 5000
   # 每服可釘選的記憶比例（整數百分比 0～100，功能待開放）。每服容量 300 筆時，30 代表最多 90 筆。
   pinPercent: 30

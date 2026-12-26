@@ -60,11 +60,14 @@ function createSdkRequest(http, config) {
         const baseURL = spec.endpoint ?? config.compatibleBaseUrl;
         const apiKey = config.keys?.[provider] || (provider === 'openai' ? config.apiKey : provider === 'deepseek' && config.deepseekApiKey);
         if (!apiKey || !model || (embedding && !spec.embedding) || !validEndpoint(baseURL)) throw failure('configuration');
+        const imageBytes = messages?.filter(m => m.role === 'user' && Array.isArray(m.content))
+            .flatMap(m => m.content).reduce((n, part) => n + (Buffer.isBuffer(part.image)
+                ? 4 * Math.ceil(part.image.length / 3) : 0), 0) ?? 0;
         let raw, transportError;
         // SDK 處理模型協定。所有網路請求仍由 runtime 控制逾時、取消與關閉。
         async function fetch(url, init) {
             signal.throwIfAborted();
-            if (bytes && Buffer.byteLength(init.body) > bytes) {
+            if (bytes && Buffer.byteLength(init.body) > bytes + imageBytes) {
                 transportError = failure('budget');
                 throw transportError;
             }
@@ -150,7 +153,12 @@ function createProvider(config, request, now = Date.now) {
             const state = health.get(key);
             if (state?.until > now() || (job.paused && await job.paused(provider))) continue;
             try {
-                const value = await attempt(model, () => request({ ...job, model, provider }), ref);
+                let messages = job.messages;
+                if (!job.vision?.(ref) && messages?.some(m => m.role === 'user' && Array.isArray(m.content))) {
+                    messages = messages.map(m => m.role === 'user' && Array.isArray(m.content)
+                        ? { role: 'user', content: '目前模型不支援圖片，請明確告知未看到圖片，不推測內容。' } : m);
+                }
+                const value = await attempt(model, () => request({ ...job, messages, model, provider }), ref);
                 verified.add(key);
                 health.delete(key);
                 return value;
