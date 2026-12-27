@@ -1,4 +1,207 @@
 #-------------------------------
+# AI 群友，授權依伺服器獨立管理。
+aiChat:
+
+  # AI 群友模組開關。變更後需重新發布指令。
+  enabled: false
+
+  # 私人費用面板及告警頻道，省略停用。
+  # ownerChannelId: "123456789012345678"
+
+  maintenance:
+    # 還原隔離。還原前設為 true 並重啟，停止 AI 事件、面板操作與排程。核對最新資料後才解除。
+    recoveryHold: false
+
+  chat:
+    # mention 僅接受直接提及；conversation 前者基礎上加入回覆及延續；auto 另外再允許自主接話。後兩者會讀取已授權成員的近期頻道訊息。
+    trigger: mention
+
+    auto:
+      # auto 模式每批一般訊息送交模型判斷的機率（整數 0～100，預設 50）。不影響直接提及，仍受冷卻及預算節流限制。
+      triggerPercent: 50
+
+      # 每個頻道最後一段文字送達後的一般接話冷卻秒數（非負整數，預設 60，0 關閉）。不限制優先觸發。
+      cooldownSeconds: 30
+
+    context:
+      # 每個頻道保留的即時上下文訊息上限（則，正整數），原文僅存於記憶體。
+      limit: 30
+
+      # 頻道閒置多久後清空即時上下文（分鐘，正整數）。
+      idleMinutes: 30
+
+    attachments:
+      # 每次分析的圖片、GIF 首幀及影片縮圖合計上限（張，1～10）。
+      imageLimit: 3
+
+      # 每次讀取純文字附件的合計上限（字元，1～10000）。
+      documentLimit: 5000
+
+  providers:
+    # 已授權的聊天、備援及向量供應商。可選 openai、deepseek、anthropic、google、compatible。
+    allowed:
+      - deepseek
+
+    compatible:
+      # OpenAI 相容服務專用，僅填已審核的 HTTPS API 根網址（含版本路徑），不可含金鑰、查詢參數或片段。
+      baseUrl: ""
+
+  billing:
+    # 所有伺服器共用的每月美元預算（0.10～100000），內含 0.10 美元撤回專款。每月 1 日台灣時間 04:00 重置。
+    monthlyUsd: 8
+
+    # 帳務明細保留天數，當期與未結除外。
+    detailDays: 90
+
+    # 去識別化月報保留月數。
+    reportMonths: 12
+
+  memory:
+    # 啟用群體記憶及主動教導功能。成員可透過 /ai 管理個人參與及隱私設定。變更此選項後需重新發布指令。
+    enabled: false
+
+    learning:
+      # 啟用自動群體學習。須開啟記憶、群聊及備用模型，頻道與學習內容由管理員在面板設定。
+      enabled: false
+
+      trigger:
+        # 每頻道累積多少則合格訊息即可學習（1～300），不需等待時間門檻。
+        messageCount: 100
+
+        # 自啟用或上次成功學習起算的分鐘數（正整數），1440 為 24 小時。
+        intervalMinutes: 1440
+
+        # 達到時間門檻時至少要有幾則合格訊息（1～300）。沒有訊息不呼叫模型。
+        minMessages: 10
+
+    # 每服可釘選的記憶比例（整數百分比 0～100）。每服容量 300 筆時，30 代表最多 90 筆。
+    pinPercent: 30
+
+    # 自動整理群體記憶的間隔（天，正整數）。
+    cleanupDays: 7
+
+    embedding:
+      # 僅供 compatible 向量使用，留空沿用遠端 HTTPS 與金鑰。本機範例 http://127.0.0.1:8081/v1，免金鑰且費率填 0。
+      localBaseUrl: ""
+
+      # 語意檢索回傳維度。0 關閉，確認所有來源及查詢的傳輸授權後填入模型實際維度（1～4096）。
+      dimensions: 0
+
+      # 餘弦相似度門檻，大於 0 且不超過 1，越高越嚴格。
+      threshold: 0.7
+
+      # 搜尋詞前綴，依模型說明設定，保留所需空格。
+      queryPrefix: ""
+
+      # 摘要前綴，變更後請遞增 version 重建。
+      documentPrefix: ""
+
+      # 同名模型更換版本或向量格式變更時遞增，正整數。舊索引會逐筆重建。
+      version: 1
+      model: "" # 向量模型別名，不使用請留空
+
+  models:
+    primary: deepseekChat # 主模型別名
+    fallback: "deepseekChat" # 備援及學習模型別名，可與主模型相同
+
+    # 別名可自訂，每個供應商與模型組合只定義一次。
+    catalog:
+      compatibleVector:
+        provider: compatible  # API 供應商
+        model: bge-small-zh-v1.5  # 模型 ID
+        tools: false  # 工具呼叫能力
+        vision: false  # 圖片輸入能力
+
+        pricing:  # 每百萬 Token 美元
+          input: 0  # 一般輸入
+          cached: 0  # 快取命中
+          output: 0  # 輸出含推理
+          offPeakFactor: 1  # 離峰倍率
+
+      deepseekChat:
+        provider: deepseek  # API 供應商
+        model: deepseek-flash  # 模型 ID
+        tools: true  # 工具呼叫能力
+        vision: true  # 圖片輸入能力
+
+        pricing:  # 每百萬 Token 美元
+          input: 0.3  # 一般輸入
+          cached: 0.006  # 快取命中
+          # cacheWrite: 1.0  # 另計快取寫入時填寫
+          output: 1.2  # 輸出含推理
+          offPeakFactor: 0.5  # 離峰倍率
+
+      openaiVector:
+        provider: openai  # API 供應商
+        model: text-embedding-3-small  # 模型 ID
+        tools: false  # 工具呼叫能力
+        vision: false  # 圖片輸入能力
+
+        pricing:  # 每百萬 Token 美元
+          input: 0.02  # 一般輸入
+          cached: 0  # 快取命中
+          output: 0  # 輸出含推理
+          offPeakFactor: 1  # 離峰倍率
+
+      openaiChat:
+        provider: openai  # API 供應商
+        model: gpt-5.4-nano  # 模型 ID
+        tools: true  # 工具呼叫能力
+        vision: false  # 圖片輸入能力
+
+        pricing:  # 每百萬 Token 美元
+          input: 0.2  # 一般輸入
+          cached: 0.02  # 快取命中
+          output: 1.25  # 輸出含推理
+          offPeakFactor: 1  # 離峰倍率
+
+
+#-------------------------------
+# 關鍵字觸發 相關設定：
+keywords:
+
+  # 是否啟用白名單功能。
+  # 當啟用白名單功能時，機器人只會在 channels 中的頻道觸發關鍵字。
+  # 當禁用白名單功能時，機器人不會在 channels 中的頻道觸發關鍵字。
+  whitelist: false
+
+  # 頻道列表。
+  channels:
+    - "1334932660581175386"
+
+  # 冷卻時間(以豪秒為單位)，機器人會等待一段時間才回復消息。
+  cooldown: 2000
+
+  # 關鍵字觸發時，是否發送記錄到日誌頻道。
+  enable: true
+
+  # 觸發關鍵字的關鍵字列表。
+  triggers:
+    01:
+      keywords:
+        - "???"
+      reaction:
+        - "🤔"
+        - "😕"
+
+    02:
+      keywords:
+        - "佛心"
+      message:
+        - "╰(⊙Д⊙)╮佛心公司╭(⊙Д⊙)╯"
+      reaction:
+        - "🙏"
+
+    03:
+      keywords:
+        - "差低"
+        - "XD"
+      message:
+        - "差低"
+        - "XD"
+
+
+#-------------------------------
 # 成員加入與離開伺服器 相關設定：
 member:
 
@@ -43,14 +246,6 @@ role:
 
 
 #-------------------------------
-# 成員語音活動 相關設定：
-voice:
-
-  # 成員加入、離開語音頻道時，是否發送記錄到日誌頻道。
-  enable: true
-
-
-#-------------------------------
 # 臨時語音頻道 相關設定：
 temporaryVoice:
   enable: true
@@ -60,45 +255,8 @@ temporaryVoice:
 
 
 #-------------------------------
-# 關鍵字觸發 相關設定：
-keywords:
+# 成員語音活動 相關設定：
+voice:
 
-  # 是否啟用白名單功能。
-  # 當啟用白名單功能時，機器人只會在 channels 中的頻道觸發關鍵字。
-  # 當禁用白名單功能時，機器人不會在 channels 中的頻道觸發關鍵字。
-  whitelist: false 
-
-  # 頻道列表。
-  channels: 
-    - "1334932660581175386"
-
-  # 冷卻時間(以豪秒為單位)，機器人會等待一段時間才回復消息。
-  cooldown: 2000
-
-  # 關鍵字觸發時，是否發送記錄到日誌頻道。
+  # 成員加入、離開語音頻道時，是否發送記錄到日誌頻道。
   enable: true
-
-  # 觸發關鍵字的關鍵字列表。
-  triggers:
-    01:
-      keywords: 
-        - "???"
-      reaction:
-        - "🤔"
-        - "😕"
-
-    02:
-      keywords: 
-        - "佛心"
-      message: 
-        - "╰(⊙Д⊙)╮佛心公司╭(⊙Д⊙)╯"
-      reaction:
-        - "🙏"
-
-    03:
-      keywords: 
-        - "差低"
-        - "XD"
-      message: 
-        - "差低"
-        - "XD"

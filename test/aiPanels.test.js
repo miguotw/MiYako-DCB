@@ -171,11 +171,11 @@ test('D 擁有者私人頻道、緊急停用、Modal、類別及通知去重', a
     assert.equal(await store.read('ledger'), null);
     await dispatch({ ...owner, customId: pauseId });
     await dispatch({ ...owner, customId: pauseId });
-    await click('pause-provider-openai');
+    await click('pause-provider-deepseek');
     await click('kind', { values: ['pause-kind-learn'] });
     const { modal } = await click('guild');
     await dispatch({ ...owner, customId: modal.custom_id, fields: { getTextInputValue: k => k === 'guild' ? '1' : '暫停' } });
-    assert.deepEqual((await store.read('ledger')).paused, ['global','provider-openai','kind-learn','ownerGuild-1']);
+    assert.deepEqual((await store.read('ledger')).paused, ['global','provider-deepseek','kind-learn','ownerGuild-1']);
     await dispatch();
     const local = await panel();
     await dispatch({ message: local, customId: action(local.payload, 'pause') });
@@ -337,7 +337,7 @@ test('D 三類主面板的附註位於操作列與分隔線之後', async t => {
         const items = payload.components[0].components;
         assert.equal(items.at(-3).type, 1);
         assert.deepEqual(items.at(-2), { type: 14, divider: true });
-        assert.match(items.at(-1).content, payload === self.payload ? /^-# 僅面板/ : /^-# .*更新於/);
+        assert.match(items.at(-1).content, payload === self.payload ? /^-# 授權成員/ : /^-# .*更新於/);
         assert.ok(items.slice(0, -1).every(item => !item.content?.includes('-# ')));
     }
 });
@@ -437,4 +437,27 @@ test('J.1 主備同一模型只計一次故障，日額用完顯示重置時間�
     assert.deepEqual(stats.alarms, ['主備模型皆故障','日額用完']);
     assert.match(stats.retry, /日額重置/);
     assert.deepEqual(summarize({ entries }, settings, new Map(), now + 1000).alarms, []);
+});
+
+test('管理員分頻道切換自動學習與三類來源，清除舊定位並拒絕其他操作者', async t => {
+    const { ctx, dispatch, store, panel } = await fixture(t, true);
+    ctx.config.startup.aiChat.learningEnabled = true;
+    await dispatch();
+    const message = await panel();
+    for (const id of ['11','12']) await dispatch({ message, customId: action(message.payload,'add'), values: [id] });
+    const state = () => store.read('guild-1');
+    const initial = { enabled: true, text: true, tagged: true, untagged: false };
+    assert.deepEqual((await state()).learningOptions[11],initial);
+    await store.update('guild-1', s => ({ ...s, learning: { 11: { items: [{}], since: 1 } } }));
+    let view = await dispatch({ message, customId: action(message.payload,'learning'), values: ['11'] });
+    await dispatch({ customId: action(view.payload,'learn-text'), user: { id: '3' } });
+    assert.equal((await state()).learningOptions[11].text,true);
+    for (const field of ['text','tagged','untagged','enabled']) {
+        view = await dispatch({ customId: action(view.payload,'learn-' + field), message: { flags: { has: () => true } },
+            async deferUpdate() { this.flags = MessageFlags.Ephemeral; } });
+    }
+    const after = await state();
+    assert.deepEqual(after.learningOptions[11],{ enabled: false, text: false, tagged: false, untagged: true });
+    assert.deepEqual(after.learningOptions[12],initial);
+    assert.equal(after.learning[11], undefined);
 });

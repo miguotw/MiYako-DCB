@@ -37,7 +37,7 @@
 | 程式 | `core/`、`src/`、`util/` 下全部受追蹤檔案 |
 | 靜態圖片 | `assets/gameCheckIn/banner.png`、`assets/minecraft/default_icon.png` |
 | 設定範例 | `config_example/config.yml`、`config_example/configCommands.yml`、`config_example/configModules.yml`、`config_example/secrets.yml` |
-| AI 還原核對 | `scripts/checkAiRestore.js` |
+| AI 還原核對 | `scripts/checkAiRestore.js`、`scripts/setAiGrant.js` |
 | 指令管理 | `scripts/commandDeployment.js`、`scripts/deployGlobalCommands.js`、`scripts/deployGuildCommands.js`、`scripts/undeployGlobalCommands.js`、`scripts/undeployGuildCommands.js` |
 | 授權 | `LICENSE` |
 

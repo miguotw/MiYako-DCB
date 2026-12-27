@@ -67,34 +67,34 @@ chmod 600 config/config.yml config/configCommands.yml config/configModules.yml c
 
 `secrets.yml` 是明文檔，請單獨安全保存，不要分享、提交或放入執行資料目錄。**已有簽到資料時務必沿用原金鑰**，否則無法解密。請保留 YAML 字串引號。
 
-**AI 群友（開發中）**　[設定範例](config_example/config.yml) 的 aiChat.enabled 預設關閉。啟用後已指定的 AI 頻道排除關鍵字回應，即使暫停亦同。更改 enabled 影響指令目錄，單獨改模式只需重啟。API Key 只放 secrets.yml。
+**AI 群友**　使用 [configModules.yml 範例](config_example/configModules.yml) 的 `aiChat`，預設停用。金鑰只放 secrets.yml。啟用後已指定的 AI 頻道排除關鍵字回應，即使暫停亦同。
 
-| mode | 運作範圍 |
+**從開發版升級**　先停機並備份設定與資料。從 config.yml 移除 aiChat，依模組範例重建，勿直接搬移舊區塊。舊位置、舊模式、驗收名單與驗收預算均拒絕載入。費率按模型別名整合，核對每月上限與未結帳。未取得正式授權時維持停用。回退時同步還原程式與兩份設定。
+
+**分服授權**　確認成員同意聊天、所用供應商及啟用的記憶用途後，在 Bot 停止時以服務帳號執行 `node scripts/setAiGrant.js < /private/grant.json`。輸入為權限 0600 的 JSON，包含字串 guild、字串陣列 channels（最多三個）、users 及 restoreUsers。每次完整取代該服授權。restoreUsers 僅列另行同意重啟恢復的 users 子集，無人同意填空陣列。將 users 和 restoreUsers 同時清空可撤銷全服授權。啟動後仍須管理面板啟用頻道。擁有者沒有隱含授權。
+
+**重啟恢復**　conversation 和 auto 只在 `runtime/cache/ai-context/` 暫存必要 ID、發言時間、最後對象與期限，不存原文或附件，不納入 R2。恢復時按定位讀取仍可見且未修改的文字，重新檢查授權、成員、頻道與隱私。「僅即時」不保存定位。讀取失敗時從新訊息開始。停機時間計入原期限與 30 秒延續窗口，冷卻重置。恢復不重送、不重學、不單獨呼叫模型。還原舊資料前應另行隔離舊主機快取。
+
+| aiChat.chat.trigger | 接話範圍 |
 |---|---|
-| panel | 僅管理面板 |
-| trial | trialGuildId 指定服的 Bot 擁有者及 trialUserIds 額外驗收成員。trialBudgetUsd 預設 US$0.10，含未結預扣，跨月及重啟繼續累計 |
-| live | liveGuildId 指定服的 liveUserIds 成員名單。須先確認各成員對所有接收方的資料傳輸授權。使用一般月額及日額 |
-
-E.3 舊設定省略 mode 且有 trialGuildId 時沿用 trial，其他預設 panel。欲停止聊天請明確改為 panel 並重啟。兩種聊天模式都只在已啟用的一般文字頻道運作。名單請使用已確認傳輸授權的 Discord 使用者 ID 字串。完全退出、暫停及移除頻道仍會阻止處理。
-
-| aiChat.chatTrigger | 接話範圍 |
-|---|---|
-| mention | 預設相容 E.4，直接提及才收取，最近五則各前 450 字元，僅文字工具 |
+| mention | 直接提及才收取，最近五則各前 450 字元，僅文字工具 |
 | conversation | 直接提及、回覆 Bot、同人 30 秒內以「所以」「那」「還有」等開頭的延續對話 |
-| auto | 加入一般自主接話候選。每批一般訊息的送判機率由 `aiChat.autoTriggerPercent` 設定（整數 0～100，預設 50），仍受預算節流限制，一般接話冷卻由 `aiChat.autoCooldownSeconds` 設定（0～2147483 秒，預設 60，0 關閉），自該頻道最後一段文字送達起算。模型可沉默 |
+| auto | 加入一般自主接話候選。每批一般訊息的送判機率由 `aiChat.chat.auto.triggerPercent` 設定（整數 0～100，預設 50），仍受預算節流限制，一般接話冷卻由 `aiChat.chat.auto.cooldownSeconds` 設定（0～2147483 秒，預設 60，0 關閉），自該頻道最後一段文字送達起算。模型可沉默 |
 
-後兩種需 Message Content Intent。授權成員未提及的普通訊息亦可進入記憶體上下文，與暱稱、頻道名稱、主題及引用一起提供給已授權的模型。預設 30 則，閒置 30 分鐘清空，重啟不保留。每批等候 3 秒、最長 10 秒，觀察工具限額內回傳最近上下文。可觀察、發言、沉默、撤換反應及撤回最近五分鐘可核對的自身 AI 發言。重啟後無法再核對舊發言。主動教導另由 memoryEnabled 控制，背景學習另由 learningMode 控制。驗收額度需能先預留最多五次付費生成，餘額不足時即使尚未用完也會阻擋。
+後兩種需 Message Content Intent。授權成員未提及的普通訊息亦可進入短期上下文，與暱稱、頻道名稱、主題及引用一起提供給已授權的模型。預設 30 則，閒置 30 分鐘清空。每批等候 3 秒、最長 10 秒。
 
-**自動群體學習（I）**
+**自動群體學習**
 
-1. 先確認資料使用條件及名單成員的參與許可。使用 trial 或 live、conversation 或 auto、memoryEnabled，將已授權的文字頻道 ID 以字串加入 learningChannels（最多三個），並在管理面板啟用同一頻道。調整後重啟，不需為學習模式重發指令。
-2. learningMode 預設 off。collect 只記錄合格新訊息定位，每分鐘檢查門檻，不抓取內容做背景推論。active 需指定已授權的 fallbackModel，切換模式後從新訊息開始。聊天、自然教導及右鍵教導仍各自運作。
-3. 管理面板在各頻道列顯示累積數與狀態。每頻道累積 learningMessageCount 則（預設 100），或啟用／上次成功後經過 learningIntervalMinutes 分鐘（預設 1440）且至少有 learningMinMessages 則（預設 20），下一輪檢查可執行。只改門檻並重啟會沿用原有定位及起算時間。每頻道上限 300 個定位，滿時停止新增。每次最多處理 100 則，文字合計上限 24,000 位元組。學習配額全服每日 3 次、每月 75 次。
-4. 只保留定位、作者及必要權限旗標。active 按定位逐則取回並重驗，不讀取歷史列表。編輯、刪除、退出學習、移除或失權會使相應定位失效。切換隱私模式不會自行刪除已收錄的知識。學習完成不向聊天頻道發言。
-5. learningMedia 預設 false。另經許可才開啟，Discord 預覽只取安全文字，附件必須在原訊息明確標記 Bot，經模型工具取得，不保存原檔或網址。
-6. 背景模型故障保留進度，五分鐘後再檢查，仍受供應商退避及額度控制。未知支出保留預扣，須先人工核帳才可恢復。停止背景學習可暫停 learn，改 off 並在群聊記憶仍啟用時重啟則清除本服待處理定位。
+升級時移除 aiChat 下的 providers.deepseek.offPeakDates（及空的 deepseek 區塊）、memory.learning.channels 與 memory.learning.media。舊頻道只延續已存在的 active 文字批次，其他預設關閉。請在面板核對各頻道設定，舊頻道的文字類別關閉後重開即可納入預覽。
 
-**AI 還原隔離**　`aiChat.recoveryHold` 預設 false。設為 true 並重啟後保留指令目錄，AI 操作回覆隔離提示，不開啟 AI 監聽、面板刷新、向量重建或學習。隔離期間也無法透過面板退出或刪除，擁有者須另行受理並在解封前處理。此設定不會停止整個 Bot、關鍵字模組或 R2 備份。
+1. 先取得自動學習同意並設定分服授權。使用 conversation 或 auto，開啟 memory.enabled，在管理面板啟用文字頻道。全域學習開啟時，新增 AI 頻道預設開啟學習，管理員可選擇頻道個別關閉。
+2. memory.learning.enabled 預設 false。啟用須指定已授權的 models.fallback。舊測試收集定位不轉作正式學習。
+3. 管理面板在各頻道列顯示累積數與狀態。每頻道累積 memory.learning.trigger.messageCount 則（預設 100），或啟用／上次成功後經過 memory.learning.trigger.intervalMinutes 分鐘（預設 1440）且至少有 memory.learning.trigger.minMessages 則（預設 20），下一輪檢查可執行。只改門檻並重啟會沿用原有定位及起算時間。每頻道上限 300 個定位，滿時停止新增。每次最多處理 100 則，文字合計上限 24,000 位元組。學習配額全服每日 3 次、每月 75 次。
+4. 只保留定位、作者及必要權限旗標。按定位逐則取回並重驗，不讀取歷史列表。編輯、刪除、退出學習、移除或失權會使相應定位失效。切換隱私模式不會自行刪除已收錄的知識。學習完成不向聊天頻道發言。
+5. 管理員在「選擇頻道設定自動學習」調整三類來源。一般文字、自訂表情名稱、貼圖名稱及網址預覽標題與描述為一類，預設開啟。圖片、文字附件、影片縮圖依是否提及 Bot 分兩類，提及預設開啟，未提及預設關閉。變更設定會清除該頻道待學習定位，保留已收錄記憶。即時聊天的附件規則不變。
+6. 背景模型故障保留進度，五分鐘後再檢查，仍受供應商退避及額度控制。未知支出保留預扣，須先人工核帳才可恢復。停止背景學習可暫停 learn，改為 false 並在群聊記憶仍啟用時重啟則清除本服待處理定位。
+
+**AI 還原隔離**　`aiChat.maintenance.recoveryHold` 預設 false。設為 true 並重啟後保留指令目錄，AI 操作回覆隔離提示，不開啟 AI 監聽、面板刷新、向量重建或學習。隔離期間也無法透過面板退出或刪除，擁有者須另行受理並在解封前處理。此設定不會停止整個 Bot、關鍵字模組或 R2 備份。
 
 1. 還原前停止寫入及備份。將快照解至與正式資料分離的私人目錄，另備可信且最新的靜止資料副本。不得拿快照的複本充當基準。
 2. 在離線環境執行 `node scripts/checkAiRestore.js /isolated/candidate/ai-chat /isolated/latest/ai-chat`。只讀比較兩邊所有 JSON 的 data，忽略更新時間差異。相同路徑、連結、封鎖或隔離殘留、缺帳本或分服資料、待學定位、未結帳及任何內容差異均不通過。非零退出時保持隔離，不自動合併、重送或補扣。
@@ -102,20 +102,20 @@ E.3 舊設定省略 mode 且有 trialGuildId 時沿用 trial，其他預設 pane
 
 擁有者面板分列主、備與向量模型。費用明細按服、頻道、供應商、工作和模型列出估算費用與輸入、輸出、快取 token，快取已包含於輸入。預留立即入帳，滿三分鐘仍未結算才警示。關閉記憶仍會清理歷史帳務，當期與未結保留。
 
-**主動教導與記憶**　aiChat.memoryEnabled 預設 false。確認聊天名單全員同意保存摘要與必要來源後，搭配 conversation 或 auto 開啟，重啟並重新發布對應範圍的指令。調整名單時也要確認新成員授權。關閉開關不會抹除已保存的記憶。
+**主動教導與記憶**　aiChat.memory.enabled 預設 false。確認聊天名單全員同意保存摘要與必要來源後，搭配 conversation 或 auto 開啟，重啟並重新發布對應範圍的指令。調整名單時也要確認新成員授權。關閉開關不會抹除已保存的記憶。
 
-- 正常參與者可說「請記住，雨傘日是週三」或在本人近期文字訊息的應用程式選單選「教導 AI」。來源須仍在本次啟用的短期上下文，限 240 字內，已編輯、已刪除、完全退出或無法核對時拒絕。僅即時模式須在 60 秒內本人私密確認一次。
+- 正常參與者可說「請記住，雨傘日是週三」或在本人近期文字訊息的應用程式選單選「教導 AI」。來源須仍在有效的短期上下文，限 240 字內，已編輯、已刪除、完全退出或無法核對時拒絕。僅即時模式須在 60 秒內本人私密確認一次。
 - 兩入口每服每人合計每日 5 次，台灣時間 04:00 重置。意圖辨識另計模型費用，正式審核未收錄仍算一次。右鍵教導使用私密結果面板。自然教導與撤銷靜默處理，不發送通知，以「我的教導」核對入庫結果。查詢使用關鍵字，撤銷可說「請撤銷我教的雨傘日」。
 - 管理面板「群體記憶」提供搜尋、分頁下拉選取（每頁最多 25 筆）、編輯、釘選、刪除及二次確認清空。公開來源的群體文化可跨本服已啟用頻道使用，其他資料限原頻道。個人資料刪除與撤銷會保留其他獨立來源。
-- 每服 300 筆，pinPercent 預設 30%，cleanupDays 預設 7 天。記憶開啟後每日整理已結算且非當月的過期帳目，detailDays 預設 90 天，reportMonths 預設 12 個月，未結與驗收累計保留。資料存於 runtime/data/ai-chat，納入現有備份。還原前依 [資料保護規格](docs/AI-CHAT.md) 核對最新刪除、退出及帳務，無法核對時保持隔離。
+- 每服 300 筆，memory.pinPercent 預設 30%，memory.cleanupDays 預設 7 天。每日整理已結算且非當月的過期帳目，billing.detailDays 預設 90 天，billing.reportMonths 預設 12 個月，未結及歷史帳務累計保留。資料存於 runtime/data/ai-chat，納入現有備份。還原前依 [資料保護規格](docs/AI-CHAT.md) 核對最新刪除、退出及帳務，無法核對時保持隔離。
 
 群聊沿用統一的[貓又宮子人格](util/aiChat/persona.js)。如需撤回，請本人在五分鐘內直接回覆 Bot 的該則訊息「請收回這則」。沒有可用預算或定位時無法保證撤回。
 
-在 conversation 或 auto 中明確 @Bot 才能請它讀本則或直接引用一層的附件。請先確認原作者同意傳送至模型，勿用私人資料驗收。每批 aiChat.documentLimit 預設 5000 個字元（1～10000），限 UTF-8 文字。aiChat.imageLimit 預設 3 張（1～10），圖片、GIF 靜態畫面和影片縮圖共用。只接受 Discord 圖片代理回傳的靜態 PNG（最大 512×512、512 KiB），預覽不可用就略過。網址只讀 Discord 已提供的標題和描述。每個 aiChat.rates 項目可設 vision，省略時關閉，只有確認支援圖片的模型才應開啟。為每張圖片估列 1024 輸入 Token，最終依回傳用量計費。
+在 conversation 或 auto 中明確 @Bot 才能請它讀本則或直接引用一層的附件。請先確認原作者同意傳送至模型，勿用私人資料驗收。每批 aiChat.chat.attachments.documentLimit 預設 5000 個字元（1～10000），限 UTF-8 文字。aiChat.chat.attachments.imageLimit 預設 3 張（1～10），圖片、GIF 靜態畫面和影片縮圖共用。只接受 Discord 圖片代理回傳的靜態 PNG（最大 512×512、512 KiB），預覽不可用就略過。網址只讀 Discord 已提供的標題和描述。每個 aiChat.models.catalog 項目可設 vision，省略時關閉，只有確認支援圖片的模型才應開啟。為每張圖片估列 1024 輸入 Token，最終依回傳用量計費。
 
-主備供應商都必須在 allowedProviders 並有對應 rates，tools 必須為 true。費率按每百萬 Token 美元填寫，SDK 請求以文字大小及 512 輸出上限估算，按較高費率為 mention 預留兩輪，群聊另含觀察與重生。以請求開始時間估算 DeepSeek 尖離峰，平日 UTC 01–04、06–10 為尖峰，offPeakDates 可補原廠例外日期。未結項目保留預扣，跨月在擁有者費用明細核對，不自動退款或重送。實際費用以供應商帳單為準。
+主備供應商都必須在 providers.allowed 並有對應 models.catalog，tools 必須為 true。費率按每百萬 Token 美元填寫，SDK 請求以文字大小及 512 輸出上限估算，按較高費率為 mention 預留兩輪，群聊另含觀察與重生。以請求開始時間估算 DeepSeek 尖離峰，平日 UTC 01–04、06–10 為尖峰，其他時段按 pricing.offPeakFactor 計價。未結項目保留預扣，跨月在擁有者費用明細核對，不自動退款或重送。實際費用以供應商帳單為準。
 
-**統一 AI SDK**　Vercel AI SDK 直連各供應商，無需 Vercel 帳號。SDK 不重試、不執行工具，Bot 透過共用 HTTP 管理取消和逾時。每個 provider 在 secrets.yml 有同名的 apiKey 區塊。切換時請同步設定 allowedProviders、模型 ID、費率及資料傳輸授權，重啟後生效。
+**統一 AI SDK**　Vercel AI SDK 直連各供應商，無需 Vercel 帳號。SDK 不重試、不執行工具，Bot 透過共用 HTTP 管理取消和逾時。每個 provider 在 secrets.yml 有同名的 apiKey 區塊。切換時請同步設定 providers.allowed、模型 ID、費率及資料傳輸授權，重啟後生效。
 
 | provider | 服務 | 聊天 | Embedding |
 |---|---|---|---|
@@ -125,41 +125,29 @@ E.3 舊設定省略 mode 且有 trialGuildId 時沿用 trial，其他預設 pane
 | google | Google Gemini | 支援 | 支援 |
 | compatible | OpenAI 相容 HTTPS，向量另可用本機服務 | 支援 | 支援 |
 
-遠端相容服務填寫 compatibleBaseUrl，例如 `https://api.example.org/v1`，不含 /chat/completions。僅使用信任且支援強制工具呼叫、Bearer 金鑰及完整用量的服務，端點由部署者審核。切換端點須一併更換專用金鑰、授權及價格。禁止重導。
+遠端相容服務填寫 providers.compatible.baseUrl，例如 `https://api.example.org/v1`，不含 /chat/completions。僅使用信任且支援強制工具呼叫、Bearer 金鑰及完整用量的服務，端點由部署者審核。切換端點須一併更換專用金鑰、授權及價格。禁止重導。
 
-Claude 的快取讀取計入 cached；若有快取寫入，另填 cacheWrite 每百萬 Token 費率，缺價時保留預扣。Gemini 的推理計入輸出一次。向量模型使用獨立 rates 項目，tools 填 false、output 填 0。Gemini 向量缺少用量時以 UTF-8 位元組數估算輸入，費用明細標註估算。群體記憶預設使用關鍵字檢索。
+Claude 的快取讀取計入 cached；若有快取寫入，另填 cacheWrite 每百萬 Token 費率，缺價時保留預扣。Gemini 的推理計入輸出一次。向量模型使用獨立 models.catalog 項目，tools 填 false、output 填 0。Gemini 向量缺少用量時以 UTF-8 位元組數估算輸入，費用明細標註估算。群體記憶預設使用關鍵字檢索。
 
-**主備模型**　各自設定 provider 與 model。例如下列設定將 DeepSeek 作為主模型，備用模型留空。實際部署時請保留其他設定。
-
-```yaml
-aiChat:
-  primaryModel:
-    provider: deepseek
-    model: "deepseek-flash"
-  fallbackModel:
-    provider: openai
-    model: ""
-```
-
-舊字串仍代表 OpenAI。遠端服務啟用時按非空模型要求相應供應商金鑰，若所有模型空白則沿用主要供應商金鑰檢查。只用 DeepSeek 不需要 OpenAI 金鑰。`embeddingModel` 支援 OpenAI、Google 或 compatible，可留空。變更供應商或金鑰後重啟服務。正式資料對每個接收方均須另確認授權，跨供應商備援可能傳送同一批上下文。
+**主備模型**　models.catalog 每個別名只定義一個供應商與模型，pricing 填該模型費率。models.primary 與 models.fallback 引用別名，兩者可共用同一項。備用留空表示沒有備援。使用遠端服務須在 secrets.yml 設定相應的金鑰。
 
 **語意檢索（H）**
 
-1. 先確認已保存摘要及新搜尋詞可傳給選定的向量供應商。設定 memoryEnabled、conversation 或 auto，填入 embeddingModel 的供應商與模型，將供應商加入 allowedProviders，配置獨立費率，遠端另填 secrets.yml 金鑰。聊天主備模型可保持不變。
-2. embeddingDimensions 預設 0，確認授權後填寫模型實際回傳的維度（1～4096）。此值只檢查回傳資料，不要求供應商縮短向量。embeddingVersion 預設 1，同名模型變更時請遞增。重啟後生效，單獨修改向量設定不需重發 Discord 指令。
+1. 先確認已保存摘要及新搜尋詞可傳給選定的向量供應商。開啟 memory.enabled，使用 conversation 或 auto，memory.embedding.model 引用模型別名，將供應商加入 providers.allowed，配置獨立費率。
+2. memory.embedding.dimensions 預設 0，確認授權後填寫模型實際回傳的維度（1～4096）。此值只檢查回傳資料，不要求供應商縮短向量。memory.embedding.version 預設 1，同名模型變更時請遞增。重啟後生效，單獨修改向量設定不需重發 Discord 指令。
 3. 啟動後每分鐘最多重建一筆合格摘要，300 筆約需 5 小時或更久。只使用現有已核准的記憶，跳過無權或非正常參與的來源。停機後可續建。查詢及重建均計入既有預算，查詢向量不落盤。
 4. 搜尋先篩選可見範圍，再合併關鍵字和餘弦相似度，最多回傳 5 筆。查無結果時模型可核對近期對話。故障、超額、維度或版本不符時仍可使用關鍵字。設回 0 會停止建立與使用向量，既有向量隨記憶更新或刪除清除。
 
 **H.1 OpenAI 相容向量部署**
 
-模型及推論服務獨立於 Bot。先部署支援 POST /v1/embeddings 的服務，請求包含 model 和單筆字串陣列 input，回傳 data[0].embedding 浮點陣列及 usage.prompt_tokens。遠端沿用 compatibleBaseUrl 和 compatible.apiKey，填正數輸入費率，留空 localEmbeddingBaseUrl。不要將同一組金鑰轉送給其他主機。
+模型及推論服務獨立於 Bot。先部署支援 POST /v1/embeddings 的服務，請求包含 model 和單筆字串陣列 input，回傳 data[0].embedding 浮點陣列及 usage.prompt_tokens。遠端沿用 providers.compatible.baseUrl 和 compatible.apiKey，填正數輸入費率，留空 memory.embedding.localBaseUrl。不要將同一組金鑰轉送給其他主機。
 
 本機可用 ONNX Runtime CPU 搭配 [量化權重與 tokenizer](https://huggingface.co/Xenova/bge-small-zh-v1.5/tree/75c43b069aac4d136ba6bc1122f995fedcfd2781)。取最後隱藏層首個 token，做 L2 正規化。服務只監聽 127.0.0.1，單執行緒，限制一核心及 512 MiB。用以下設定合併至 aiChat，保留聊天費率及供應商。
 
-- 在 allowedProviders 加入 compatible，embeddingModel 填 { provider: compatible, model: bge-small-zh-v1.5 }。在 rates 追加同名項目，tools、vision 為 false，input、cached、output 均為 0。
-- localEmbeddingBaseUrl 填 http://127.0.0.1:8081/v1，省略 /embeddings。只接受明確的 IPv4 回環位址與連接埠。本機不送金鑰，不走代理或重導。這個設定不影響 compatible 聊天端點。
-- embeddingDimensions 填 512，embeddingQueryPrefix 填「为这个句子生成表示以用于检索相关文章：」（不含引號），embeddingDocumentPrefix 留空。替換端點、權重或文件前綴時遞增 embeddingVersion。embeddingThreshold 預設 0.70，可按語料調整，測試服暫用 0.50。
-- 重啟後確認索引及帳本。向量請求仍受暫停、頻率與預算政策控制，本機記錄零美元。召回摘要仍可能隨聊天上下文送到聊天供應商。若需停用向量，設 embeddingDimensions 為 0 並重啟。
+- 在 providers.allowed 加入 compatible，在 models.catalog 新增 bgeSmall，provider 填 compatible，model 填 bge-small-zh-v1.5。tools、vision 為 false，pricing 內 input、cached、output 均為 0。memory.embedding.model 填 bgeSmall。
+- memory.embedding.localBaseUrl 填 http://127.0.0.1:8081/v1，省略 /embeddings。只接受明確的 IPv4 回環位址與連接埠。本機不送金鑰，不走代理或重導。這個設定不影響 compatible 聊天端點。
+- memory.embedding.dimensions 填 512，memory.embedding.queryPrefix 填「为这个句子生成表示以用于检索相关文章：」（不含引號），memory.embedding.documentPrefix 留空。替換端點、權重或文件前綴時遞增 memory.embedding.version。memory.embedding.threshold 預設 0.70，可按語料調整，測試服暫用 0.50。
+- 重啟後確認索引及帳本。向量請求仍受暫停、頻率與預算政策控制，本機記錄零美元。召回摘要仍可能隨聊天上下文送到聊天供應商。若需停用向量，設 memory.embedding.dimensions 為 0 並重啟。
 
 - 啟停 AI 後需重新部署對應範圍的指令。管理員用 `/admin ai-chat setup 頻道` 建立或重建常駐面板，`admin` 依實際管理指令名稱替換。建議選擇管理員專用文字頻道，Bot 需檢視、發送及讀取訊息歷史權限。移除面板不會移除 AI 頻道。
 - 群友用 `/ai` 私密管理隱私、確認刪除或匿名回報問題類別。私密操作五分鐘內有效，操作後可再次使用指令。記憶開啟時，可在「我的教導」撤銷本人貢獻。

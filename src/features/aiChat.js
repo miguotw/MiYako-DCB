@@ -14,7 +14,8 @@ function createManifest(config, { live } = {}) {
     const enabled = config.startup?.aiChat?.enabled === true;
     if (!enabled) return createFeature({ name: 'aiChat', enabled: false });
     const primary = modelRef(config.startup.aiChat.primaryModel);
-    live ??= runtimeOptions(config.startup.aiChat, config.commands?.about?.provider);
+    const injected = live;
+    live ??= runtimeOptions(config.startup.aiChat);
     const price = priceFor(live?.prices, primary);
     const hold = config.startup.aiChat.recoveryHold;
     const listen = !hold && Boolean(primary.model) && typeof live?.authorize === 'function' && Number.isSafeInteger(price?.maximum)
@@ -43,10 +44,20 @@ function createManifest(config, { live } = {}) {
                 task = context.scheduler.register({
                     name: 'aiChat.panels', intervalMs: 60000, timeoutMs: 55000, immediate: true, run: job => diag.trace(context.logger, '面板維護', () => controller.tick(job), { quiet: true })
                 });
-                if (listen) chat = createLiveChat(context, service, live);
+                if (listen) {
+                    const grants = new Map();
+                    if (!injected) {
+                        for (const key of await context.store.aiChat.listKeys()) {
+                            if (!/^grant-\d+$/.test(key)) continue;
+                            const grant = await context.store.aiChat.read(key);
+                            if (Array.isArray(grant?.users) && Array.isArray(grant.channels)) grants.set(key.slice(6), grant);
+                        }
+                    }
+                    chat = createLiveChat(context, service, injected ?? runtimeOptions(config.startup.aiChat, grants));
+                }
                 if (chat?.learning) {
                     await chat.learning.sync();
-                    if (config.startup.aiChat.learningMode && config.startup.aiChat.learningMode !== 'off') {
+                    if (config.startup.aiChat.learningEnabled) {
                         learnTask = context.scheduler.register({
                             name: 'aiChat.learning', intervalMs: 60000, timeoutMs: 180000, immediate: true,
                             run: job => diag.trace(context.logger, '背景學習', () => chat.learning.tick(job), { quiet: true })
@@ -66,6 +77,7 @@ function createManifest(config, { live } = {}) {
                         }
                     });
                 }
+                chat?.restore();
                 service.teaching = chat?.teaching;
                 panels = controller;
                 return async () => {

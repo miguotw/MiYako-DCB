@@ -157,39 +157,38 @@ test('E.2 SDK 保留 Retry-After、取消與金鑰隔離，不重送 POST', asyn
 test('E.4 模式隔離、授權接收方、動態預扣與尖離峰邊界', () => {
     const { runtimeOptions, rateAt, candidates } = require('../util/aiChat/models');
     const model = { provider: 'deepseek', model: 'deepseek-flash' };
-    const settings = { trialGuildId: '1', primaryModel: model, fallbackModel: model };
-    assert.equal(runtimeOptions({ ...settings, mode: 'panel' }, '9'), undefined);
+    const settings = { primaryModel: model, fallbackModel: model };
     assert.equal(candidates(settings, job).length, 1);
-    const trial = runtimeOptions(settings, '9');
-    assert.equal(trial.authorize({ guild: '1', author: '9', provider: 'openai' }), false);
-    const live = runtimeOptions({ ...settings, mode: 'live', liveGuildId: '2', liveUserIds: ['3'] }, '9');
-    assert.equal(live.trial, undefined);
-    assert.equal(live.authorize({ guild: '1', author: '3' }), false);
-    assert.equal(live.authorize({ guild: '2', author: '9' }), false);
-    assert.equal(live.authorize({ guild: '2', author: '3', provider: 'deepseek' }), true);
+    const live = runtimeOptions(settings, new Map([['2', { users: ['3'], channels: ['4'] }]]));
+    const allowed = (guild, author, provider, channelId = '4') => live.authorize({ guild, author, provider, channelId });
+    assert.equal(allowed('2','3','openai'), false);
+    assert.equal(allowed('1','3'), false);
+    assert.equal(allowed('2','9'), false);
+    assert.equal(allowed('2','3','deepseek','5'), false);
+    assert.equal(allowed('2','3','deepseek'), true);
     assert.ok(live.estimate('短').maximum < live.estimate('長'.repeat(500)).maximum);
     const price = live.prices.deepseek[model.model];
     for (const [date, input] of [['21T01', .3], ['21T04', .15], ['21T06', .3], ['21T10', .15], ['26T01', .15]]) {
         assert.equal(rateAt(price, Date.parse('2026-12-' + date + ':00Z')).input, input);
     }
-    assert.equal(rateAt({ ...price, offPeakDates: ['2026-12-21'] }, Date.parse('2026-12-21T02:00Z')).output, .6);
+    assert.equal(rateAt(price, Date.parse('2026-12-21T02:00Z')).output, 1.2);
 });
 
-test('E.4 跨月重啟保留驗收預扣，核對後只結算一次', async () => {
+test('E.4 跨月重啟保留未結預扣，核對後只結算一次', async () => {
     const { createLedger } = require('../util/aiChat/ledger');
     let value;
     const store = { update: async (_, fn) => (value = fn(structuredClone(value))) };
-    const trial = { ...job, trial: '1', maximum: 600, trialBudget: 1000 };
-    const { key } = await createLedger(store, 8, () => 0).reserve(trial);
+    const charge = { ...job, maximum: 600 };
+    const { key } = await createLedger(store, 8, () => 0).reserve(charge);
     const now = 40 * 86400000;
     const restarted = createLedger(store, 8, () => now);
-    await assert.rejects(restarted.reserve(trial), /budget/);
+    assert.equal(value.entries[key].pending, true);
     const stats = summarize(value, { monthlyUsd: 8 }, new Map(), now);
     assert.equal(stats.pendingAmount, 600);
     assert.match(details(stats).join(), /前期未結/);
     await restarted.settle(key, { amount: 20, counted: true });
     await restarted.settle(key, { amount: 0, counted: false });
-    await restarted.reserve(trial);
+    await restarted.reserve(charge);
     assert.equal(value.entries[key].amount, 20);
 });
 

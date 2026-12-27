@@ -592,84 +592,60 @@ test('POSIX 拒絕過寬的憑證檔與設定目錄權限', { skip: process.plat
     assert.throws(loadConfig, /0700/);
 });
 
-test('AI 設定相容舊版、拒絕覆寫並遮罩金鑰', () => {
-    for (const variant of ['legacy', 'enabled', 'missing', 'budget', 'override']) {
+function modelEntry({ provider, model, tools = true, vision, input = 1, cached = 0, output = 1, ...rest }) {
+    return { provider, model, tools, vision, pricing: { input, cached, output }, ...rest };
+}
+
+test('正式 AI 模組缺省停用，舊位置、驗收選項、錯誤引用及重複模型拒絕啟動', () => {
+    for (const variant of ['absent','old','trial','live','mode','collect','alias','duplicate','empty','missing','budget','enabled']) {
         const documents = createValidConfigDocuments();
-        const ai = documents['config.yml'].aiChat;
-        if (variant === 'legacy') {
-            delete documents['config.yml'].aiChat;
-            delete documents['secrets.yml'].openai;
-        }
-        if (variant === 'budget') ai.monthlyUsd = 0.09;
-        if (variant === 'override') ai.guilds = {};
-        if (['enabled', 'missing'].includes(variant)) ai.enabled = true;
-        if (variant === 'enabled') documents['secrets.yml'].openai.apiKey = 'synthetic-key';
+        const ai = documents['configModules.yml'].aiChat;
+        ai.enabled = true;
+        documents['secrets.yml'].deepseek.apiKey = 'synthetic-key';
+        if (variant === 'absent') delete documents['configModules.yml'].aiChat;
+        if (variant === 'old') documents['config.yml'].aiChat = {};
+        if (variant === 'trial') ai.trialGuildId = '123456789012345678';
+        if (variant === 'live') ai.liveUserIds = [];
+        if (variant === 'mode') ai.mode = 'panel';
+        if (variant === 'collect') ai.memory.learning.mode = 'collect';
+        if (variant === 'alias') ai.models.primary = 'unknown';
+        if (variant === 'duplicate') ai.models.catalog.other = structuredClone(ai.models.catalog[ai.models.primary]);
+        if (variant === 'empty') ai.models.primary = '';
+        if (variant === 'missing') delete documents['secrets.yml'].deepseek;
+        if (variant === 'budget') ai.billing.monthlyUsd = 0.09;
         const fixture = useFixture({ documents });
         try {
-            if (['budget', 'override', 'missing'].includes(variant)) assert.throws(loadConfig, ConfigError);
+            if (!['absent','enabled'].includes(variant)) assert.throws(loadConfig, ConfigError);
             else {
                 const config = loadConfig();
                 assert.equal(config.startup.aiChat.enabled, variant === 'enabled');
                 assert.equal(config.startup.aiChat.monthlyUsd, 8);
-                if (ai.enabled) assert.equal(require('../core/sendLog').createLogTools(config).sanitizeLogText('synthetic-key'), '[已遮罩]');
-            }
-        } finally {
-            removeConfigFixture(fixture.directory);
-        }
-    }
-});
-
-test('E.1 雙供應商設定、舊字串、必要金鑰、遮罩與嚴格模型欄位', () => {
-    const deep = { provider: 'deepseek', model: 'deepseek-flash' };
-    const open = { provider: 'openai', model: 'fake' };
-    for (const [primary, fallback, embedding, openKey, deepKey, valid] of [
-        [deep, '', '', false, true, true],
-        [deep, open, '', true, true, true],
-        ['old-model', '', '', true, false, true],
-        [open, deep, '', true, false, false],
-        [deep, open, '', false, true, false],
-        [deep, '', deep, true, true, false],
-        [{ ...deep, provider: 'unknown' }, '', '', true, true, false],
-        [{ ...deep, url: 'https://invalid.test' }, '', '', true, true, false]
-    ]) {
-        const documents = createValidConfigDocuments();
-        Object.assign(documents['config.yml'].aiChat, {
-            enabled: true, primaryModel: primary, fallbackModel: fallback, embeddingModel: embedding
-        });
-        const secrets = documents['secrets.yml'];
-        if (openKey) secrets.openai.apiKey = 'synthetic-open';
-        if (deepKey) secrets.deepseek.apiKey = 'synthetic-deep';
-        else delete secrets.deepseek;
-        const fixture = useFixture({ documents });
-        try {
-            if (!valid) assert.throws(loadConfig, ConfigError);
-            else {
-                const config = loadConfig();
-                assert.deepEqual(config.startup.aiChat.primaryModel, primary);
-                if (deepKey) assert.equal(require('../core/sendLog').createLogTools(config).sanitizeLogText('synthetic-deep'), '[已遮罩]');
+                assert.equal(require('../core/sendLog').createLogTools(config).sanitizeLogText('synthetic-key'), '[已遮罩]');
             }
         } finally { removeConfigFixture(fixture.directory); }
     }
 });
 
-test('E.3 限定驗收服及 DeepSeek Flash，禁止跨供應商備援', () => {
-    for (const [trialGuildId, fallbackModel, valid] of [
-        ['123456789012345678', '', true], ['bad', '', false], ['123456789012345678', 'other', false]
-    ]) {
+test('主備模型引用、授權與金鑰檢查', () => {
+    for (const [provider, key, allowed, valid] of [['openai',true,true,true],['openai',false,true,false],
+        ['openai',true,false,false],['invalid',true,true,false]]) {
         const documents = createValidConfigDocuments();
-        Object.assign(documents['config.yml'].aiChat, { enabled: true, mode: 'trial', trialGuildId, fallbackModel,
-            primaryModel: { provider: 'deepseek', model: 'deepseek-flash' } });
+        const ai = documents['configModules.yml'].aiChat;
+        ai.enabled = true;
+        ai.models.catalog.other = modelEntry({ provider, model: 'fake' });
+        ai.models.fallback = 'other';
+        if (allowed) ai.providers.allowed.push(provider);
         documents['secrets.yml'].deepseek.apiKey = 'synthetic';
-        documents['secrets.yml'].openai.apiKey = 'synthetic';
+        if (key) documents['secrets.yml'].openai.apiKey = 'synthetic';
         const fixture = useFixture({ documents });
         try {
-            if (valid) assert.equal(loadConfig().startup.aiChat.trialGuildId, trialGuildId);
+            if (valid) assert.deepEqual(loadConfig().startup.aiChat.fallbackModel, { provider, model: 'fake' });
             else assert.throws(loadConfig, ConfigError);
         } finally { removeConfigFixture(fixture.directory); }
     }
 });
 
-test('E.4 模式及價目表嚴格驗證，拒絕未授權的備援及空白名單', () => {
+test('正式模組各組邊界值、學習相依性及共用別名', () => {
     for (const [patch, valid] of [
         [{ embeddingDimensions: -1 }, false], [{ embeddingDimensions: 4097 }, false], [{ embeddingDimensions: 2 }, false],
         [{ embeddingVersion: 0 }, false], [{ embeddingVersion: 2 }, true],
@@ -678,9 +654,9 @@ test('E.4 模式及價目表嚴格驗證，拒絕未授權的備援及空白名�
         [{ learningIntervalMinutes: 0 }, false], [{ learningIntervalMinutes: 1.5 }, false],
         [{ learningMinMessages: 0 }, false], [{ learningMinMessages: 301 }, false],
         [{ learningMode: 'auto' }, false], [{ learningMode: 'collect' }, false],
-        [{ learningChannels: ['bad'] }, false], [{ learningMedia: 'yes' }, false], [{ learningMedia: true }, true],
-        ...['collect','active'].map(learningMode => [{ learningMode, memoryEnabled: true, chatTrigger: 'auto',
-            learningChannels: ['123456789012345678'] }, learningMode === 'collect']),
+        [{ learningChannels: ['bad'] }, false], [{ learningMedia: 'yes' }, false], [{ learningMedia: true }, false],
+        [{ learningEnabled: true }, false],
+        [{ learningEnabled: true, memoryEnabled: true, chatTrigger: 'auto' }, true],
         [{ recoveryHold: true }, true], [{ recoveryHold: 'true' }, false],
         [{ memoryEnabled: 'true' }, false], [{ memoryEnabled: true }, true],
         [{ imageLimit: 11 }, false], [{ documentLimit: 10001 }, false], [{ imageLimit: 1, documentLimit: 10 }, true],
@@ -693,23 +669,61 @@ test('E.4 模式及價目表嚴格驗證，拒絕未授權的備援及空白名�
         [{ allowedProviders: ['openai'] }, false], [{ offPeakDates: ['bad'] }, false]
     ]) {
         const documents = createValidConfigDocuments();
-        Object.assign(documents['config.yml'].aiChat, { enabled: true, mode: 'live',
-            liveGuildId: '123456789012345678', liveUserIds: ['123456789012345679'],
-            primaryModel: { provider: 'deepseek', model: 'deepseek-flash' }, ...patch });
+        const module = documents['configModules.yml'].aiChat;
+        module.enabled = true;
+        if (patch.offPeakDates) module.providers.deepseek = {};
+        module.models.fallback = module.models.primary;
+        delete module.chat.auto.cooldownSeconds;
+        delete module.memory.learning.trigger.minMessages;
+        const fields = {
+            offPeakDates: 'providers.deepseek.offPeakDates',
+            recoveryHold: 'maintenance.recoveryHold',
+            chatTrigger: 'chat.trigger',
+            autoTriggerPercent: 'chat.auto.triggerPercent',
+            autoCooldownSeconds: 'chat.auto.cooldownSeconds',
+            contextLimit: 'chat.context.limit',
+            idleMinutes: 'chat.context.idleMinutes',
+            imageLimit: 'chat.attachments.imageLimit',
+            documentLimit: 'chat.attachments.documentLimit',
+            allowedProviders: 'providers.allowed',
+            compatibleBaseUrl: 'providers.compatible.baseUrl',
+            monthlyUsd: 'billing.monthlyUsd',
+            detailDays: 'billing.detailDays',
+            reportMonths: 'billing.reportMonths',
+            memoryEnabled: 'memory.enabled',
+            learningEnabled: 'memory.learning.enabled',
+            learningChannels: 'memory.learning.channels',
+            learningMedia: 'memory.learning.media',
+            learningMessageCount: 'memory.learning.trigger.messageCount',
+            learningIntervalMinutes: 'memory.learning.trigger.intervalMinutes',
+            learningMinMessages: 'memory.learning.trigger.minMessages',
+            pinPercent: 'memory.pinPercent',
+            cleanupDays: 'memory.cleanupDays',
+            localEmbeddingBaseUrl: 'memory.embedding.localBaseUrl',
+            embeddingDimensions: 'memory.embedding.dimensions',
+            embeddingThreshold: 'memory.embedding.threshold',
+            embeddingQueryPrefix: 'memory.embedding.queryPrefix',
+            embeddingDocumentPrefix: 'memory.embedding.documentPrefix',
+            embeddingVersion: 'memory.embedding.version'
+        };
+        for (const [key, value] of Object.entries(patch)) {
+            const parts = (fields[key] ?? key).split('.');
+            const leaf = parts.pop();
+            parts.reduce((obj, k) => obj[k], module)[leaf] = value;
+        }
         documents['secrets.yml'].deepseek.apiKey = 'synthetic';
         documents['secrets.yml'].openai.apiKey = 'synthetic';
         const fixture = useFixture({ documents });
         try {
             if (valid) {
-                assert.equal(loadConfig().startup.aiChat.mode, 'live');
+                assert.deepEqual(loadConfig().startup.aiChat.primaryModel, loadConfig().startup.aiChat.fallbackModel);
                 assert.equal(loadConfig().startup.aiChat.embeddingDimensions, 0);
                 assert.equal(loadConfig().startup.aiChat.embeddingVersion, patch.embeddingVersion ?? 1);
                 const ai = loadConfig().startup.aiChat;
                 assert.equal(ai.learningMessageCount, patch.learningMessageCount ?? 100);
                 assert.equal(ai.learningIntervalMinutes, patch.learningIntervalMinutes ?? 1440);
                 assert.equal(ai.learningMinMessages, patch.learningMinMessages ?? 20);
-                assert.equal(loadConfig().startup.aiChat.learningMedia, patch.learningMedia ?? false);
-                assert.equal(loadConfig().startup.aiChat.learningMode, patch.learningMode ?? 'off');
+                assert.equal(loadConfig().startup.aiChat.learningEnabled, patch.learningEnabled ?? false);
                 assert.equal(loadConfig().startup.aiChat.recoveryHold, patch.recoveryHold ?? false);
                 assert.equal(loadConfig().startup.aiChat.memoryEnabled, patch.memoryEnabled ?? false);
                 assert.equal(loadConfig().startup.aiChat.autoCooldownSeconds, patch.autoCooldownSeconds ?? 60);
@@ -728,9 +742,12 @@ test('E.4.1 供應商註冊、第三方端點、獨立金鑰遮罩與向量授�
         const fallbackModel = { provider: 'compatible', model: 'team/test' };
         const embeddingModel = { provider: 'google', model: 'gemini-test' };
         const refs = [primaryModel, fallbackModel, embeddingModel];
-        Object.assign(documents['config.yml'].aiChat, { enabled: true, mode: 'trial', trialGuildId: '123456789012345678',
-            primaryModel, fallbackModel, embeddingModel, embeddingDimensions: 768, compatibleBaseUrl: url, allowedProviders: refs.map(r => r.provider),
-            rates: refs.map(r => ({ ...r, tools: r !== embeddingModel, input: 1, cached: 0, output: r === embeddingModel ? 0 : 1 })) });
+        const ai = documents['configModules.yml'].aiChat;
+        ai.enabled = true;
+        ai.models = { primary: 'main', fallback: 'backup', catalog: { main: modelEntry(primaryModel),
+            backup: modelEntry(fallbackModel), vector: modelEntry({ ...embeddingModel, tools: false, output: 0 }) } };
+        ai.memory.embedding = { model: 'vector', dimensions: 768 };
+        ai.providers = { compatible: { baseUrl: url }, allowed: refs.map(r => r.provider) };
         for (const r of refs) documents['secrets.yml'][r.provider].apiKey = 'synthetic-' + r.provider;
         const fixture = useFixture({ documents });
         try {
@@ -747,12 +764,12 @@ test('E.4.1 供應商註冊、第三方端點、獨立金鑰遮罩與向量授�
 test('F 每個模型分別宣告圖片能力，省略關閉，拒絕字串', () => {
     for (const vision of [undefined, true, 'true']) {
         const documents = createValidConfigDocuments();
-        documents['config.yml'].aiChat.rates = [{ provider: 'deepseek', model: 'deepseek-flash', tools: true,
-            input: 1, cached: 0, output: 1, vision }];
+        const { models } = documents['configModules.yml'].aiChat;
+        models.catalog[models.primary].vision = vision;
         const fixture = useFixture({ documents });
         try {
             if (typeof vision === 'string') assert.throws(loadConfig, ConfigError);
-            else assert.equal(loadConfig().startup.aiChat.rates[0].vision, vision ?? false);
+            else assert.equal(loadConfig().startup.aiChat.rates.find(r => r.model === models.catalog[models.primary].model).vision, vision ?? false);
         } finally { removeConfigFixture(fixture.directory); }
     }
 });
@@ -765,11 +782,12 @@ test('H.1 免金鑰和零費率僅適用本機相容向量，外部仍需 HTTPS'
         [{ allowedProviders: ['deepseek'] }, false], [{ embeddingQueryPrefix: 'x'.repeat(129) }, false]]) {
         const documents = createValidConfigDocuments();
         const embeddingModel = { provider: 'compatible', model: 'org/vec' };
-        const primaryModel = { provider: 'deepseek', model: 'deepseek-flash' };
-        Object.assign(documents['config.yml'].aiChat, { enabled: true, mode: 'trial', trialGuildId: '123456789012345678',
-            primaryModel, embeddingModel, localEmbeddingBaseUrl, embeddingDimensions: 512, allowedProviders: ['deepseek','compatible'],
-            rates: [{ ...primaryModel, tools: true, input: 1, cached: 0, output: 1 },
-                { ...embeddingModel, tools: false, input: 0, cached: 0, output: 0 }], ...patch });
+        const ai = documents['configModules.yml'].aiChat;
+        ai.enabled = true;
+        ai.models.catalog.vec = modelEntry({ ...embeddingModel, tools: false, input: 0, output: 0 });
+        ai.memory.embedding = { model: 'vec', localBaseUrl: patch.localEmbeddingBaseUrl ?? localEmbeddingBaseUrl,
+            dimensions: 512, threshold: patch.embeddingThreshold, queryPrefix: patch.embeddingQueryPrefix };
+        ai.providers.allowed = patch.allowedProviders ?? ['deepseek','compatible'];
         documents['secrets.yml'].deepseek.apiKey = 'synthetic';
         const fixture = useFixture({ documents });
         try {

@@ -1,7 +1,7 @@
 'use strict';
 
 const { MessageFlags, ComponentType: T, ButtonStyle: B, ChannelType } = require('discord.js');
-const { modelRef, labels, operatingMode } = require('./models');
+const { modelRef, labels } = require('./models');
 const { period, policy } = require('./ledger');
 
 const reports = { privacy: '隱私疑慮', controls: '面板操作異常', other: '其他 AI 問題' };
@@ -31,22 +31,15 @@ function panel(color, title, sections, footer, ...rows) {
     };
 }
 
-function modeLabel(settings, guild) {
-    const mode = operatingMode(settings);
+function modeLabel(settings) {
     const trigger = { conversation: '提及、回覆及延續', auto: '含自主接話' }[settings.chatTrigger] ?? '僅 @Bot';
-    if (mode === 'trial' && (!guild || guild === settings.trialGuildId)) {
-        const who = settings.trialUserIds?.length ? '驗收名單' : '僅擁有者';
-        return '驗收中（' + who + ' · ' + trigger + '）';
-    }
-    if (mode === 'live' && (!guild || guild === settings.liveGuildId)) return '受控聊天（授權成員 · ' + trigger + '）';
-    return '僅面板 · 即時聊天尚未開放';
+    return '授權成員 · ' + trigger;
+
 }
 
 function summarize(ledger, settings, health, now, verified = new Set()) {
     const { day, month, days } = period(now);
     const all = Object.values(ledger?.entries ?? {});
-    const trialSpent = (ledger?.archivedTrial ?? 0) + all.filter(e => e.trial).reduce((sum, e) => sum + e.amount, 0);
-    const trialLimit = Math.round((settings.trialBudgetUsd ?? 0.1) * 1e6);
     const unresolved = all.filter(e => e.pending);
     const entries = all.filter(e => e.month === month);
     const budget = Math.round(settings.monthlyUsd * 1e6);
@@ -81,13 +74,12 @@ function summarize(ledger, settings, health, now, verified = new Set()) {
     else if (today >= daily) alarms.push('日額用完');
     else if (rules.notify) alarms.push('月預算達 ' + (rules.directOnly ? 95 : rules.lowCost ? 90 : rules.probability < 1 ? 80 : 70) + '%');
     if (unresolved.some(e => !Number.isFinite(e.time) || now - e.time >= 180000)) alarms.push('有未結預留');
-    if (operatingMode(settings) === 'trial' && trialSpent >= trialLimit) alarms.push('驗收預算用完');
     const reset = Date.parse(day + 'T04:00:00+08:00') + 86400000;
     const monthly = Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5)), 1) - 4 * 3600000;
     const resetHint = alarms.includes('日額用完') ? ' · 日額重置 ' + stamp(reset)
         : alarms.some(a => ['月額用完','僅剩撤回專款'].includes(a)) ? ' · 月額重置 ' + stamp(monthly) : '';
     const retry = recovery.length ? '，' + (Math.min(...recovery) > now ? stamp(Math.min(...recovery)) : '下一次請求') + '可重試' : '';
-    return { unresolved, mode: modeLabel(settings), trialSpent, trialLimit, pendingTotal: unresolved.length,
+    return { unresolved, mode: modeLabel(settings), pendingTotal: unresolved.length,
         pendingAmount: unresolved.reduce((sum, e) => sum + e.amount, 0), entries, day, now, paused: ledger?.paused ?? [], budget, amount, unknown, failures, fallback, requests,
         alarms, retry: retry + resetHint, providers, chatProviders: refs.filter(r => r.model).map(r => r.provider),
         models: [...refs, embedding].map(({ model, key, provider }, index) =>
@@ -95,7 +87,7 @@ function summarize(ledger, settings, health, now, verified = new Set()) {
                 || (index === 2 && ledger?.paused?.includes('kind-embedding')) ? '（已暫停）' : health.has(key) ? '（故障）' : verified.has(key) ? '（正常）' : '（未確認）')) };
 }
 
-function guildView(color, guild, state, stats, token, unavailable = [], status = '即時聊天尚未開放', memory = false, settings = {}) {
+function guildView(color, guild, state, stats, token, unavailable = [], status = '即時聊天尚未開放', memory = false, settings = {}, names = new Map()) {
     const entries = stats.entries.filter(e => e.account.split('-')[0] === guild && e.count);
     const count = (kind, channel) => {
         const items = entries.filter(e => e.kind === kind && (!channel || e.channel === channel));
@@ -107,11 +99,12 @@ function guildView(color, guild, state, stats, token, unavailable = [], status =
     const managed = stats.paused.includes('ownerGuild-' + guild);
     const global = stats.paused.includes('global') || (stats.chatProviders.length > 0 && stats.chatProviders.every(p => stats.paused.includes('provider-' + p)));
     function progress(channel) {
+        if (settings.learningEnabled && !require('./learningOptions').optionsFor(state,channel).enabled) return ' · 自動學習已關閉';
         const batch = state.learning?.[channel];
-        if (!batch) return '';
+        if (!batch) return settings.learningEnabled ? ' · 自動學習已開啟' : '';
         const due = require('./learning').ready(batch, stats.now, settings);
         const status = batch.retry > stats.now ? '退避中' : due ? '已達門檻' : '累積中';
-        return ' · ' + (batch.mode === 'collect' ? '定位驗收' : '自動學習') + ' ' + batch.items.length + ' 則（' + status + '）';
+        return ' · ' + '自動學習' + ' ' + batch.items.length + ' 則（' + status + '）';
     }
     const lines = state.channels.map(c => '<#' + c + '>　接話 ' + count('chat', c).join('／') +
         ' · 學習 ' + count('learn', c).join('／') + progress(c) + (unavailable.includes(c) ? ' · 無法存取' : ''));
@@ -127,6 +120,10 @@ function guildView(color, guild, state, stats, token, unavailable = [], status =
         ['**使用額度（今日／本月）**', '接話｜' + d + '/50 ・ ' + m + '/1,000',
             '背景學習｜' + bd + '/3 ・ ' + bm + '/75', '> 啟用後，該頻道將停止關鍵字回應。移除面板不影響頻道設定。'].join('\n')
     ], '台灣時間每日及每月 1 日 04:00 重置 ・ 更新於 ' + stamp(stats.now), select('add', '啟用文字頻道'), select('remove', '移除指定頻道…'),
+    ...(settings.learningEnabled && state.channels.length ? [row({ type: T.StringSelect, custom_id: prefix + 'learning',
+        placeholder: '選擇頻道設定自動學習…', options: state.channels.map(id => ({
+            label: ('#' + (names.get(id) || id)).slice(0,100), value: id
+        })) })] : []),
     row(button(prefix + (paused ? 'resume' : 'pause'), paused ? '恢復本服' : '暫停本服', B.Primary),
         button(prefix + 'refresh', '重新整理'), button(prefix + 'reports', '問題回報'), ...(memory ? [button(prefix + 'memories', '群體記憶')] : []), button(prefix + 'delete', '移除面板…', B.Danger)));
 }
@@ -149,7 +146,7 @@ function ownerView(color, stats, total, channels, queue, token) {
     const operation = scope => (stats.paused.includes(scope) ? 'resume-' : 'pause-') + scope;
     const toggle = (scope, label) => button(prefix + operation(scope), (stats.paused.includes(scope) ? '恢復' : '暫停') + label, B.Primary);
     return panel(color, 'AI 群友 · 擁有者', [
-        stats.mode + '\n驗收累計（含預留）｜' + money(stats.trialSpent) + ' / ' + money(stats.trialLimit)
+        stats.mode
             + '\n跨期未結｜' + stats.pendingTotal + ' 筆 ・ ' + money(stats.pendingAmount),
         '**服務範圍**：' + total + ' 個伺服器 ・ ' + channels + ' 個頻道\n**工作佇列**：執行中 ' + queue.active + ' ・ 等候中 ' + queue.pending,
         '**模型狀態**\n主要模型｜' + stats.models[0] + '\n備用模型｜' + stats.models[1] + '\n向量模型｜' + stats.models[2],

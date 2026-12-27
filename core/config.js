@@ -5,7 +5,7 @@ const path = require('node:path');
 const yaml = require('yaml');
 const { z } = require('zod');
 const { names, registry, validEndpoint, localEndpoint } = require('../util/aiChat/providers');
-const { runtimeOptions, flashRate } = require('../util/aiChat/models');
+const { runtimeOptions } = require('../util/aiChat/models');
 
 const PROJECT_ROOT = path.resolve(__dirname, '..');
 const CONFIG_FILES = Object.freeze({
@@ -112,67 +112,139 @@ const backupSchema = strictObject({
     }
 });
 
-const modelId = z.string().trim().max(128).regex(/^[a-zA-Z0-9._:-]*$/);
-const compatibleModel = strictObject({ provider: z.literal('compatible'),
-    model: z.string().trim().max(128).regex(/^[a-zA-Z0-9._:-]+(?:\/[a-zA-Z0-9._:-]+)*$/) });
-function modelSchema(provider) {
-    return z.union([modelId, strictObject({ provider, model: modelId })]).default('');
-}
-const chatModel = z.union([compatibleModel, modelSchema(z.enum(names))]).default('');
+const alias = z.string().regex(/^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/)
+    .refine(value => !Object.hasOwn(Object.prototype, value));
+const modelDefinition = strictObject({
+    provider: z.enum(names),
+    model: z.string().trim().max(128).regex(/^[a-zA-Z0-9._:-]+(?:\/[a-zA-Z0-9._:-]+)*$/).refine(v => v !== '__proto__'),
+    tools: z.boolean(),
+    vision: z.boolean().default(false),
+    pricing: strictObject({
+        input: z.number().nonnegative().max(100000),
+        cached: z.number().nonnegative(),
+        cacheWrite: z.number().positive().max(100000).optional(),
+        output: z.number().nonnegative().max(100000),
+        offPeakFactor: z.number().positive().max(1).default(1)
+    })
+}).refine(({ provider, model, tools, pricing: r }) =>
+    (r.input > 0 || (provider === 'compatible' && !tools && !r.output && !r.cacheWrite))
+    && (provider === 'compatible' || !model.includes('/')) && r.cached <= r.input
+    && (tools ? r.output > 0 : registry[provider].embedding && !r.output)
+    && (provider === 'deepseek' || r.offPeakFactor === 1));
 
-const baseConfigSchema = strictObject({
-    aiChat: strictObject({
-        enabled: z.boolean().default(false),
-        mode: z.enum(['panel', 'trial', 'live']).optional(),
-        autoCooldownSeconds: z.int().nonnegative().max(2147483).default(60),
-        autoTriggerPercent: z.int().min(0).max(100).default(50),
-        chatTrigger: z.enum(['mention', 'conversation', 'auto']).default('mention'),
-        trialUserIds: z.array(snowflake('aiChat.trialUserIds')).default([]),
-        trialBudgetUsd: z.number().min(0.001).max(100000).default(0.1),
-        liveGuildId: snowflake('aiChat.liveGuildId').optional(),
-        liveUserIds: z.array(snowflake('aiChat.liveUserIds')).default([]),
-        compatibleBaseUrl: z.string().max(512).refine(v => !v || validEndpoint(v)).default(''),
-        allowedProviders: z.array(z.enum(names)).default(['deepseek']),
-        offPeakDates: z.array(z.iso.date()).default([]),
-        rates: z.array(strictObject({
-            model: compatibleModel.shape.model.refine(v => v !== '__proto__'),
-            provider: z.enum(names), tools: z.boolean(), vision: z.boolean().default(false),
-            cacheWrite: z.number().positive().max(100000).optional(),
-            input: z.number().nonnegative().max(100000), cached: z.number().nonnegative(),
-            output: z.number().nonnegative().max(100000), offPeakFactor: z.number().positive().max(1).default(1)
-        }).refine(r => r.input > 0 || (r.provider === 'compatible' && !r.tools && !r.output && !r.cacheWrite))
-            .refine(r => (r.provider === 'compatible' || !r.model.includes('/')) && r.cached <= r.input && (!r.tools || r.output > 0) && (r.provider === 'deepseek' || r.offPeakFactor === 1)))
-            .refine(rows => new Set(rows.map(r => r.provider + '/' + r.model)).size === rows.length)
-            .default([flashRate]),
-        trialGuildId: snowflake('aiChat.trialGuildId').optional(),
-        primaryModel: chatModel,
-        fallbackModel: chatModel,
-        localEmbeddingBaseUrl: z.string().max(512).refine(v => !v || localEndpoint(v)).default(''),
-        embeddingQueryPrefix: z.string().max(128).default(''),
-        embeddingDocumentPrefix: z.string().max(128).default(''),
-        embeddingThreshold: z.number().positive().max(1).default(0.7),
-        embeddingDimensions: z.int().min(0).max(4096).default(0),
-        embeddingVersion: z.int().positive().default(1),
-        embeddingModel: z.union([compatibleModel, modelSchema(z.enum(names.filter(name => registry[name].embedding)))]).default(''),
+const aiModule = strictObject({
+    enabled: z.boolean().default(false),
+    ownerChannelId: snowflake('aiChat.ownerChannelId').optional(),
+    maintenance: strictObject({
+        recoveryHold: z.boolean().default(false)
+    }).prefault({}),
+    chat: strictObject({
+        trigger: z.enum(['mention', 'conversation', 'auto']).default('mention'),
+        auto: strictObject({
+            triggerPercent: z.int().min(0).max(100).default(50),
+            cooldownSeconds: z.int().nonnegative().max(2147483).default(60)
+        }).prefault({}),
+        context: strictObject({
+            limit: z.int().positive().default(30),
+            idleMinutes: z.int().positive().default(30)
+        }).prefault({}),
+        attachments: strictObject({
+            imageLimit: z.int().positive().max(10).default(3),
+            documentLimit: z.int().positive().max(10000).default(5000)
+        }).prefault({})
+    }).prefault({}),
+    providers: strictObject({
+        allowed: z.array(z.enum(names)).default(['deepseek']),
+        compatible: strictObject({
+            baseUrl: z.string().max(512).refine(v => !v || validEndpoint(v)).default('')
+        }).prefault({})
+    }).prefault({}),
+    billing: strictObject({
         monthlyUsd: z.number().min(0.1).max(100000).default(8),
-        ownerChannelId: snowflake('aiChat.ownerChannelId').optional(),
-        contextLimit: z.int().positive().default(30),
-        idleMinutes: z.int().positive().default(30),
-        imageLimit: z.int().positive().max(10).default(3),
-        documentLimit: z.int().positive().max(10000).default(5000),
-        learningMode: z.enum(['off', 'collect', 'active']).default('off'),
-        learningMessageCount: z.int().min(1).max(300).default(100),
-        learningIntervalMinutes: z.int().min(1).max(104249991).default(1440),
-        learningMinMessages: z.int().min(1).max(300).default(20),
-        learningMedia: z.boolean().default(false),
-        learningChannels: z.array(snowflake('aiChat.learningChannels')).max(3).default([]),
-        recoveryHold: z.boolean().default(false),
-        memoryEnabled: z.boolean().default(false),
-        pinPercent: z.int().min(0).max(100).default(30),
-        cleanupDays: z.int().positive().default(7),
         detailDays: z.int().positive().default(90),
         reportMonths: z.int().positive().default(12)
     }).prefault({}),
+    memory: strictObject({
+        enabled: z.boolean().default(false),
+        learning: strictObject({
+            enabled: z.boolean().default(false),
+            trigger: strictObject({
+                messageCount: z.int().min(1).max(300).default(100),
+                intervalMinutes: z.int().min(1).max(104249991).default(1440),
+                minMessages: z.int().min(1).max(300).default(20)
+            }).prefault({})
+        }).prefault({}),
+        pinPercent: z.int().min(0).max(100).default(30),
+        cleanupDays: z.int().positive().default(7),
+        embedding: strictObject({
+            localBaseUrl: z.string().max(512).refine(v => !v || localEndpoint(v)).default(''),
+            dimensions: z.int().min(0).max(4096).default(0),
+            threshold: z.number().positive().max(1).default(0.7),
+            queryPrefix: z.string().max(128).default(''),
+            documentPrefix: z.string().max(128).default(''),
+            version: z.int().positive().default(1),
+            model: alias.or(z.literal('')).default('')
+        }).prefault({})
+    }).prefault({}),
+    models: strictObject({
+        primary: alias.or(z.literal('')).default(''),
+        fallback: alias.or(z.literal('')).default(''),
+        catalog: z.record(alias, modelDefinition).default({})
+    }).prefault({})
+}).prefault({}).superRefine(({ models, memory, enabled }, ctx) => {
+    const ids = new Set();
+    for (const { provider, model } of Object.values(models.catalog)) {
+        const id = provider + '/' + model;
+        if (ids.has(id)) ctx.addIssue({ code: 'custom', message: '模型重複定義' });
+        ids.add(id);
+    }
+    for (const [name, tools] of [[models.primary, true], [models.fallback, true], [memory.embedding.model, false]]) {
+        if (name && models.catalog[name]?.tools !== tools) ctx.addIssue({ code: 'custom', message: '模型別名不存在或用途不符' });
+    }
+    if (enabled && !models.primary) ctx.addIssue({ code: 'custom', message: '缺少主模型' });
+}).transform(value => {
+    const ref = name => {
+        if (!name) return '';
+        const { provider, model } = value.models.catalog[name];
+        return { provider, model };
+    };
+    return {
+        enabled: value.enabled,
+        ownerChannelId: value.ownerChannelId,
+        recoveryHold: value.maintenance.recoveryHold,
+        chatTrigger: value.chat.trigger,
+        autoTriggerPercent: value.chat.auto.triggerPercent,
+        autoCooldownSeconds: value.chat.auto.cooldownSeconds,
+        contextLimit: value.chat.context.limit,
+        idleMinutes: value.chat.context.idleMinutes,
+        imageLimit: value.chat.attachments.imageLimit,
+        documentLimit: value.chat.attachments.documentLimit,
+        allowedProviders: value.providers.allowed,
+        compatibleBaseUrl: value.providers.compatible.baseUrl,
+        monthlyUsd: value.billing.monthlyUsd,
+        detailDays: value.billing.detailDays,
+        reportMonths: value.billing.reportMonths,
+        memoryEnabled: value.memory.enabled,
+        learningEnabled: value.memory.learning.enabled,
+        learningMessageCount: value.memory.learning.trigger.messageCount,
+        learningIntervalMinutes: value.memory.learning.trigger.intervalMinutes,
+        learningMinMessages: value.memory.learning.trigger.minMessages,
+        pinPercent: value.memory.pinPercent,
+        cleanupDays: value.memory.cleanupDays,
+        localEmbeddingBaseUrl: value.memory.embedding.localBaseUrl,
+        embeddingDimensions: value.memory.embedding.dimensions,
+        embeddingThreshold: value.memory.embedding.threshold,
+        embeddingQueryPrefix: value.memory.embedding.queryPrefix,
+        embeddingDocumentPrefix: value.memory.embedding.documentPrefix,
+        embeddingVersion: value.memory.embedding.version,
+        primaryModel: ref(value.models.primary),
+        fallbackModel: ref(value.models.fallback),
+        embeddingModel: ref(value.memory.embedding.model),
+        rates: Object.values(value.models.catalog).map(({ pricing, ...item }) => ({ ...item, ...pricing }))
+    };
+});
+
+const baseConfigSchema = strictObject({
     backup: backupSchema.prefault({}),
     startup: strictObject({
         clientId: snowflake('startup.clientId'),
@@ -358,6 +430,7 @@ const triggerSchema = strictObject({
 });
 
 const modulesConfigSchema = strictObject({
+    aiChat: aiModule,
     member: strictObject({
         emoji: strictObject({
             join: emoji('member.emoji.join'),
@@ -477,6 +550,7 @@ function loadConfig() {
     const commandsRaw = readYaml(path.join(directory, CONFIG_FILES.commands), CONFIG_FILES.commands);
     const modulesRaw = readYaml(path.join(directory, CONFIG_FILES.modules), CONFIG_FILES.modules);
 
+    if (baseRaw?.aiChat !== undefined) throw new ConfigError('請將 aiChat 移至 configModules.yml 並更新設定結構');
     const base = parseSection(baseConfigSchema, baseRaw, CONFIG_FILES.base);
     const commands = parseSection(commandsConfigSchema, commandsRaw, CONFIG_FILES.commands);
     const modules = parseSection(modulesConfigSchema, modulesRaw, CONFIG_FILES.modules);
@@ -487,20 +561,21 @@ function loadConfig() {
         'secrets.yml'
     );
 
-    base.aiChat.keys = Object.fromEntries(names.map(name => [name, secrets[name].apiKey]));
-    base.aiChat.apiKey = secrets.openai.apiKey;
-    base.aiChat.deepseekApiKey = secrets.deepseek.apiKey;
-    if (base.aiChat.enabled) {
-        const { primaryModel, fallbackModel, embeddingModel } = base.aiChat;
-        try { runtimeOptions(base.aiChat, commands.about.provider); }
+    const { aiChat, ...otherModules } = modules;
+    aiChat.keys = Object.fromEntries(names.map(name => [name, secrets[name].apiKey]));
+    aiChat.apiKey = secrets.openai.apiKey;
+    aiChat.deepseekApiKey = secrets.deepseek.apiKey;
+    if (aiChat.enabled) {
+        const { primaryModel, fallbackModel, embeddingModel } = aiChat;
+        try { runtimeOptions(aiChat); }
         catch (error) { throw new ConfigError(error.message); }
-        const local = Boolean(base.aiChat.localEmbeddingBaseUrl);
+        const local = Boolean(aiChat.localEmbeddingBaseUrl);
         if (local && embeddingModel.provider !== 'compatible') throw new ConfigError('本機端點僅限 compatible 向量模型');
         const providers = new Set([primaryModel, fallbackModel, local ? '' : embeddingModel]
             .filter(value => typeof value === 'string' ? value : value.model)
             .map(value => value.provider ?? 'openai'));
         if (!providers.size && !local) providers.add(primaryModel.provider ?? 'openai');
-        if (providers.has('compatible') && !base.aiChat.compatibleBaseUrl) throw new ConfigError('缺少 compatibleBaseUrl');
+        if (providers.has('compatible') && !aiChat.compatibleBaseUrl) throw new ConfigError('缺少 compatibleBaseUrl');
         for (const provider of providers) {
             if (!secrets[provider].apiKey) throw new ConfigError('secrets.yml 缺少 ' + provider + '.apiKey');
         }
@@ -512,12 +587,12 @@ function loadConfig() {
     commands.gameCheckIn.credentialEncryptionKey = secrets.gameCheckIn.credentialEncryptionKey;
 
     cachedConfig = Object.freeze({
-        startup: { ...base.startup, aiChat: base.aiChat, token: secrets.discord.token, backup: base.backup },
+        startup: { ...base.startup, aiChat: aiChat, token: secrets.discord.token, backup: base.backup },
         log: base.log,
         embed: base.embed,
         emoji: base.emoji,
         commands,
-        modules
+        modules: otherModules
     });
     return cachedConfig;
 }

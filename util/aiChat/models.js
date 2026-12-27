@@ -28,41 +28,30 @@ function priceFor(prices, ref) {
 const flashRate = { provider: 'deepseek', model: 'deepseek-flash', tools: true,
     input: 0.3, cached: 0.006, output: 1.2, offPeakFactor: 0.5 };
 
-function operatingMode(settings) {
-    return settings.mode ?? (settings.trialGuildId ? 'trial' : 'panel');
-}
-
 function rateAt(price, time) {
     if (!price.offPeakFactor || price.offPeakFactor === 1) return price;
     const date = new Date(time);
     const hour = date.getUTCHours();
-    const peak = date.getUTCDay() % 6 !== 0 && ((hour >= 1 && hour < 4) || (hour >= 6 && hour < 10))
-        && !price.offPeakDates.includes(date.toISOString().slice(0, 10));
+    const peak = date.getUTCDay() % 6 !== 0 && ((hour >= 1 && hour < 4) || (hour >= 6 && hour < 10));
     if (peak) return price;
     const { input, cached, output, offPeakFactor: factor } = price;
     return { input: input * factor, cached: cached * factor, output: output * factor };
 }
 
-function runtimeOptions(settings, owner) {
-    const mode = operatingMode(settings);
-    const learning = settings.learningMode && settings.learningMode !== 'off';
-    if (learning && (!settings.memoryEnabled || !settings.learningChannels?.length || mode === 'panel'
-        || !['conversation','auto'].includes(settings.chatTrigger)
-        || (settings.learningMode === 'active' && !modelRef(settings.fallbackModel).model))) {
-        throw Error('自動學習需開啟群聊、記憶及學習頻道，正式學習需備用模型');
+function runtimeOptions(settings, grants = new Map()) {
+    if (!modelRef(settings.primaryModel).model) return;
+    if (settings.learningEnabled && (!settings.memoryEnabled
+        || !['conversation','auto'].includes(settings.chatTrigger) || !modelRef(settings.fallbackModel).model)) {
+        throw Error('自動學習需開啟群聊、記憶及備用模型');
     }
-    if (mode === 'panel') return;
-    const trial = mode === 'trial';
-    const guildId = trial ? settings.trialGuildId : settings.liveGuildId;
     const group = settings.chatTrigger === 'conversation' || settings.chatTrigger === 'auto';
-    const users = trial ? [owner, ...(settings.trialUserIds ?? [])] : settings.liveUserIds;
     const providers = settings.allowedProviders ?? ['deepseek'];
     const prices = Object.fromEntries(names.map(name => [name, Object.create(null)]));
     const rates = [];
     for (const ref of candidates(settings, { kind: 'chat' })) {
         const rate = (settings.rates ?? [flashRate]).find(r => r.model === ref.model && r.provider === ref.provider);
         if (!rate?.tools || !providers.includes(ref.provider)) throw new Error('AI 模型缺少授權、工具能力或價格');
-        prices[ref.provider][ref.model] = { ...rate, offPeakDates: settings.offPeakDates ?? [],
+        prices[ref.provider][ref.model] = { ...rate,
             maximum: Math.ceil(16000 * Math.max(rate.input, rate.cacheWrite ?? 0) + 512 * rate.output) };
         rates.push(rate);
     }
@@ -73,7 +62,6 @@ function runtimeOptions(settings, owner) {
         if (!providers.includes(ref.provider) || !rate || rate.tools || (rate.input === 0) !== local) throw new Error('向量模型缺少授權或獨立價格');
         prices[ref.provider][ref.model] = { ...rate, local, maximum: Math.ceil(16000 * rate.input) };
     }
-    if (!guildId || !users?.length || !users.every(Boolean) || !modelRef(settings.primaryModel).model) throw new Error('AI 缺少伺服器、成員或主模型');
     // 群聊預留兩輪觀察、行動、一次替換及一次格式修正，仍由傳輸層限制實際大小。
     function estimate(input) {
         const bytes = group ? Math.min(48000, Buffer.byteLength(input) + (input.includes('"readAttachment"') ? 40000 : 26000))
@@ -83,11 +71,14 @@ function runtimeOptions(settings, owner) {
         return { bytes, bound, maximum: bound * (group ? 5 : 2) };
     }
     return {
-        trial: trial ? guildId : undefined, directGuild: group ? undefined : guildId, group, prices, estimate,
+        directGuild: !group, group, prices, estimate, guilds: [...grants.keys()],
+        consent: (guild, channel, author) => grants.get(guild)?.restoreUsers?.includes(author) === true
+            && grants.get(guild).channels.includes(channel) && grants.get(guild).users.includes(author),
         maximum: 2 * Math.max(...rates.map(r => prices[r.provider][r.model].maximum)),
-        authorize: ({ guild, author, provider }) => guild === guildId && users.includes(author)
+        authorize: ({ guild, channelId, author, provider }) => grants.get(guild)?.users.includes(author) === true
+            && grants.get(guild).channels.includes(channelId)
             && (!provider || providers.includes(provider))
     };
 }
 
-module.exports = { modelRef, candidates, labels, priceFor, operatingMode, runtimeOptions, rateAt, flashRate };
+module.exports = { modelRef, candidates, labels, priceFor, runtimeOptions, rateAt, flashRate };

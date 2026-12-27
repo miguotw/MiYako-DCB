@@ -21,7 +21,7 @@ async function fixture(t, options = {}) {
     let time = 0, allowed = true, permission = true, sequence = 0;
     const jobs = [], requests = [], sent = [], reactions = [], typing = [], errors = [];
     const state = { 'guild-1': { channels: ['2'], modes: {} } };
-    const store = { aiChat: {
+    const store = { aiContext: options.cache, aiChat: {
         read: async key => structuredClone(state[key] ?? null),
         update: async (key, change) => (state[key] = change(structuredClone(state[key] ?? null)))
     } };
@@ -36,7 +36,7 @@ async function fixture(t, options = {}) {
         async send(payload) {
             sent.push(payload);
             await options.afterSend?.(sent.length);
-            return { id: 'sent' + sent.length, content: payload.content };
+            return { id: options.cache ? String(900 + sent.length) : 'sent' + sent.length, content: payload.content };
         }
     };
     client.channels = { cache: new Map([['2', channel]]) };
@@ -51,7 +51,7 @@ async function fixture(t, options = {}) {
     const context = { config, client, scheduler, store, signal: new AbortController().signal,
         logger: { error: async text => errors.push(text) } };
     const live = {
-        group: !!options.group, trial: options.group ? '1' : undefined,
+        group: !!options.group, guilds: ['1'], consent: options.cache ? () => true : undefined,
         authorize: async ({ author: id }) => allowed && (!options.group || [author, '4'].includes(id)), now: () => time, random: () => options.random ?? 0,
         maximum: 800, prices: { fake: { maximum: 100, input: 1, output: 2, cached: 1 } },
         sleep: options.sleep ?? (async () => {}),
@@ -85,7 +85,7 @@ async function fixture(t, options = {}) {
 test('E 預設面板不接收訊息，注入授權和價格才註冊，停止可重複', async t => {
     const f = await fixture(t);
     await f.chat.stop();
-    const base = createManifest(f.config);
+    const base = createManifest(f.config, { live: {} });
     assert.ok(!base.intents.includes(GatewayIntentBits.MessageContent));
     const manifests = require('../src/features').createFeatureManifests(f.config, { live: f.live });
     const manifest = manifests.find(m => m.name === 'aiChat');
@@ -323,12 +323,14 @@ test('E 一般冷卻 60 秒後恢復，回覆自身優先，純沉默不扣次',
     assert.equal(Object.values(f.state.ledger.entries).at(-1).count, false);
 });
 
-test('E.3 正式入口只接收驗收服擁有者直接提及，使用 SDK 送出回覆並記帳', async t => {
+test('E.3 正式入口只接收授權成員直接提及，使用 SDK 送出回覆並記帳', async t => {
     t.mock.timers.enable({ apis: ['Date'], now: 100000 });
-    const f = await fixture(t, { settings: { mode: 'trial', trialGuildId: '1', deepseekApiKey: 'fake',
+    const f = await fixture(t, { settings: { deepseekApiKey: 'fake',
         primaryModel: { provider: 'deepseek', model: 'deepseek-flash' } } });
     await f.chat.stop();
     f.config.commands.about.provider = author;
+    f.state['grant-1'] = { users: [author], channels: ['2'] };
+    f.context.store.aiChat.listKeys = async () => Object.keys(f.state);
     const calls = [];
     f.context.http = { post: async (url, body) => {
         calls.push({ url, body });
@@ -355,9 +357,9 @@ test('E.3 正式入口只接收驗收服擁有者直接提及，使用 SDK 送�
     assert.doesNotMatch(JSON.stringify(calls), /台灣美食|一般對話|999999999999999999/);
     assert.equal(f.sent[0].content, '好');
     const entry = Object.values(f.state.ledger.entries)[0];
-    assert.equal(entry.trial, true);
+    assert.equal(entry.trial, undefined);
     assert.equal(entry.amount, 21);
-    entry.amount = 95000;
+    entry.amount = 8000000;
     await f.post(msg + '！', { mentions });
     t.mock.timers.tick(11000);
     await f.run();
@@ -427,14 +429,14 @@ test('E.5 已發送第一段後不重生，後續訊息另排', async t => {
     assert.equal(f.requests.length, 1);
 });
 
-test('E.5 正式模式需 MessageContent，驗收名單不擴至其他伺服器', async t => {
-    const f = await fixture(t, { settings: { mode: 'trial', trialGuildId: '1', trialUserIds: ['4'],
+test('E.5 正式模式需 MessageContent，授權名單不擴至其他伺服器', async t => {
+    const f = await fixture(t, { settings: {
         chatTrigger: 'auto', primaryModel: { provider: 'deepseek', model: 'deepseek-flash' } } });
-    const live = require('../util/aiChat/models').runtimeOptions(f.config.startup.aiChat, author);
+    const live = require('../util/aiChat/models').runtimeOptions(f.config.startup.aiChat, new Map([['1', { users: ['4'], channels: ['2'] }]]));
     assert.ok(createManifest(f.config).intents.includes(GatewayIntentBits.MessageContent));
-    assert.ok(live.authorize({ guild: '1', author: '4' }));
-    assert.ok(!live.authorize({ guild: '2', author: '4' }));
-    assert.ok(!live.authorize({ guild: '1', author: '5' }));
+    assert.ok(live.authorize({ channelId: '2', guild: '1', author: '4' }));
+    assert.ok(!live.authorize({ channelId: '2', guild: '2', author: '4' }));
+    assert.ok(!live.authorize({ channelId: '2', guild: '1', author: '5' }));
     const estimate = live.estimate('短句');
     assert.equal(estimate.maximum, estimate.bound * 5);
     assert.ok(estimate.maximum < 100000);
@@ -733,4 +735,115 @@ test('AI 開發日誌沿用既有 logger，主控台與 Discord 逐筆一致', a
     }
     assert.match(lines[1], /ECONNREFUSED/);
     assert.doesNotMatch(lines[1], /不可印出/);
+});
+
+function contextFixture(data = {}) {
+    return {
+        data,
+        async listKeys() { return Object.keys(data); },
+        async read(key) { return structuredClone(data[key]); },
+        async write(key, value) { data[key] = structuredClone(value); }
+    };
+}
+
+test('J.1.1 重啟僅重讀獲准定位，保留多人、引用與上次對象，不重送或重扣', async t => {
+    const cache = contextFixture();
+    const f = await fixture(t, { cache, group: true, settings: { chatTrigger: 'conversation' },
+        respond: () => [send('火鍋')] });
+    const a = await f.post('晚餐吃什麼', { author: { id: '4', username: '群友乙' } });
+    f.advance(100);
+    const b = await f.post('妳說呢', { mentions: { users: new Set([f.client.user.id]) }, reference: { messageId: a.id } });
+    await f.run();
+    await f.chat.stop();
+    const saved = cache.data['room-2'];
+    assert.equal(saved.lastSpeaker, author);
+    assert.deepEqual(saved.items.map(m => m.id), ['1','2','901']);
+    assert.doesNotMatch(JSON.stringify(saved), /晚餐|火鍋|群友|妳說呢|cooldown/);
+    const old = [a,b,{ id: '901', author: f.client.user, content: '火鍋', channelId: '2', guildId: '1' }];
+    const fetched = [];
+    f.channel.messages.fetch = async ({ message, force, cache }) => {
+        assert.ok(force && !cache);
+        fetched.push(message);
+        return old.find(m => m.id === message);
+    };
+    const chat = createLiveChat(f.context, f.service, f.live);
+    t.after(() => chat.stop());
+    await chat.restore();
+    assert.deepEqual(fetched, ['1','2','901']);
+    assert.equal(f.requests.length, 1);
+    assert.equal(f.jobs.at(-1).deadlineAt, saved.expires);
+    assert.equal(Object.keys(f.state.ledger.entries).length, 1);
+    await f.post('那要去哪家', { reference: { messageId: a.id } });
+    await f.run();
+    assert.equal(f.requests.length, 2);
+    const input = JSON.parse(f.requests[1].messages[1].content);
+    assert.equal(input.references[0].text, '晚餐吃什麼');
+    assert.notEqual(input.references[0].speaker, input.messages[0].speaker);
+});
+
+test('J.1.1 退出、僅即時、失權、過期、編輯、遺失或網路故障不恢復', async t => {
+    for (const reason of ['out','live','permission','expired','edited','deleted','network','denied','paused']) {
+        const cache = contextFixture({ 'room-2': { guild: '1', expires: 60000, items: [{ id: '7', author, time: 0 }] } });
+        const f = await fixture(t, { cache, group: true });
+        if (reason === 'live' || reason === 'out') f.state['guild-1'].modes[author] = reason;
+        if (reason === 'expired') f.advance(60000);
+        if (reason === 'permission') f.lose();
+        if (reason === 'denied') f.deny();
+        if (reason === 'paused') f.state.ledger = { paused: ['global'] };
+        let fetched = 0;
+        f.channel.messages.fetch = async () => {
+            fetched++;
+            if (reason === 'network') throw Error('connection');
+            if (reason === 'deleted') throw Object.assign(Error('gone'), { code: 10008 });
+            return { id: '7', author: { id: author }, guildId: '1', channelId: '2', content: '修改', editedTimestamp: 1 };
+        };
+        await f.chat.restore();
+        assert.equal(fetched, Number(['edited','deleted','network'].includes(reason)), reason);
+        assert.equal(f.jobs.length, 0);
+        assert.equal(cache.data['room-2'], null);
+    }
+});
+
+test('J.1.1 讀取期間的新訊息不被刪除事件覆蓋，僅即時作者不落盤', async t => {
+    const cache = contextFixture({ 'room-2': { guild: '1', expires: 60000, items: [{ id: '7', author, time: 0 }] } });
+    const f = await fixture(t, { cache, group: true });
+    const gate = Promise.withResolvers(), started = Promise.withResolvers();
+    f.channel.messages.fetch = async () => { started.resolve(); return gate.promise; };
+    const restoring = f.chat.restore();
+    await started.promise;
+    f.state['guild-1'].modes['4'] = 'live';
+    await f.post('即時', { author: { id: '4', username: '僅即時' } });
+    await f.post('新訊息');
+    const old = { id: '7', guildId: '1', channelId: '2', author: { id: author }, content: '已刪除' };
+    f.client.emit(Events.MessageDelete, old);
+    gate.resolve(old);
+    await restoring;
+    await f.chat.stop();
+    assert.deepEqual(cache.data['room-2'].items.map(m => m.id), ['2']);
+});
+
+test('J.1.1 延續只限原對象未滿 30 秒，自主接話不繼承冷卻，失去成員資格不取回內容', async t => {
+    for (const [trigger, delay, speaker, expected] of [
+        ['conversation', 29999, author, 1], ['conversation', 30000, author, 0],
+        ['conversation', 1000, '4', 0], ['auto', 1000, '4', 1], ['auto', 2000, author, 0]
+    ]) {
+        const cache = contextFixture({ 'room-2': { guild: '1', expires: 60000, lastSpeaker: author, lastSent: 10,
+            items: [{ id: '7', author, time: 0 }, { id: '8', self: true, time: 10, recipient: author }] } });
+        const f = await fixture(t, { cache, group: true, settings: { chatTrigger: trigger, autoTriggerPercent: 100 } });
+        f.advance(delay + 10);
+        f.channel.guild.members.fetch = async () => delay === 2000 ? null : { id: author };
+        let read = 0;
+        f.channel.messages.fetch = async ({ message }) => {
+            read++;
+            return { id: message, author: message === '8' ? f.client.user : { id: author, username: '成員' },
+                guildId: '1', channelId: '2', content: '測試' };
+        };
+        await f.chat.restore();
+        if (delay === 2000) assert.equal(read, 0);
+        else {
+            await f.post(trigger === 'auto' ? '早安' : '那吃什麼', { author: { id: speaker, username: '成員' } });
+            await f.run();
+        }
+        assert.equal(f.requests.length, expected);
+    }
 });

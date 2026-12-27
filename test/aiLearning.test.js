@@ -11,11 +11,12 @@ const { createManifest } = require('../src/features/aiChat');
 const day = 86400000;
 const signal = new AbortController().signal;
 const allow = () => true;
-const settings = { enabled: true, memoryEnabled: true, learningMode: 'active', learningChannels: ['2'],
-    primaryModel: 'primary', fallbackModel: 'cheap', monthlyUsd: 8, liveGuildId: '1', contextLimit: 30,
+const settings = { enabled: true, memoryEnabled: true, learningEnabled: true,
+    primaryModel: 'primary', fallbackModel: 'cheap', monthlyUsd: 8, contextLimit: 30,
     chatTrigger: 'auto', idleMinutes: 30, cleanupDays: 7 };
-function fixture(t, mode = 'active') {
-    const data = { 'guild-1': { channels: ['2'], modes: {}, memories: [] } };
+function fixture(t) {
+    const data = { 'guild-1': { channels: ['2'], modes: {}, memories: [],
+        learningOptions: { 2: { ...require('../util/aiChat/learningOptions').defaults } } } };
     const store = {
         async read(key) { return structuredClone(data[key]); },
         async update(key, fn) { return data[key] = fn(structuredClone(data[key])); }
@@ -34,7 +35,7 @@ function fixture(t, mode = 'active') {
             return messages.get(options.message);
         } } };
     client.channels = { cache: new Map([['2',channel]]) };
-    const aiChat = { ...settings, learningMode: mode };
+    const aiChat = { ...settings };
     const ctx = { client, signal, store: { aiChat: store }, config: { startup: { aiChat },
         commands: { about: { provider: '4' } }, emoji: {}, embed: { color: {} }, log: {} },
     scheduler: {
@@ -42,7 +43,7 @@ function fixture(t, mode = 'active') {
         scheduleDeadline() { return { reschedule() {}, stop() {} }; }
     } };
     const price = { maximum: 100, input: 1, cached: 0, output: 1 };
-    const live = { now, group: true, prices: { primary: price, cheap: price }, maximum: 500,
+    const live = { guilds: ['1'], now, group: true, prices: { primary: price, cheap: price }, maximum: 500,
         authorize: ({ author }) => ['4','5'].includes(author), estimate: () => ({ maximum: 500 }),
         request: async job => {
             requests.push(job);
@@ -80,11 +81,11 @@ test('I 排程臨界值與表情、貼圖、敏感資料篩選', () => {
 });
 
 test('I 第一輪僅保存定位，重新啟動保留，改為 active 不補學，清除排隊定位', async t => {
-    const f = fixture(t,'collect');
+    const f = fixture(t);
     await f.learn.sync();
     await f.fill(100);
-    await f.make().tick({ signal });
-    assert.equal(f.batch().ready,true);
+    await f.make().sync();
+    assert.equal(f.batch().items.length,100);
     assert.equal(f.fetched.length,0);
     assert.equal(f.requests.length,0);
     assert.deepEqual(Object.keys(f.batch().items[0]).sort(), ['author','message','public']);
@@ -93,7 +94,7 @@ test('I 第一輪僅保存定位，重新啟動保留，改為 active 不補學�
     await f.fill(2);
     assert.equal(f.batch().items.length,0);
     await f.fill(1,'5');
-    f.aiChat.learningMode = 'active';
+    f.batch().mode = 'collect';
     await f.make().sync();
     assert.equal(f.batch().items.length,0);
     await f.service.access.channel('1','2',false);
@@ -144,7 +145,7 @@ test('I 關閉、暫停、未授權、編輯及進行中撤銷不回寫', async 
     await f.learn.tick({ signal });
     assert.equal(f.state().memories.length,0);
     assert.equal(f.batch().items.length,19);
-    f.aiChat.learningMode = 'off';
+    f.aiChat.learningEnabled = false;
     await f.make().sync();
     assert.equal(f.batch(),undefined);
 });
@@ -168,7 +169,7 @@ test('I 備援故障保留進度，退避後可續做，不向聊天頻道補送
 });
 
 test('I manifest 接收、編輯、成員離開、頻道刪除及停止清理', async t => {
-    const f = fixture(t,'collect');
+    const f = fixture(t);
     const manifest = createManifest(f.ctx.config,{ live: f.live });
     await manifest.start(f.ctx);
     const task = f.tasks.find(job => job.name === 'aiChat.learning');
@@ -269,8 +270,9 @@ test('I 媒體須另開啟且明確標記才提供附件工具，預覽不傳網
         msg.mentions = { users: new Set(['9']) };
         await f.learn.collect(msg,signal,() => false);
     };
+    f.state().learningOptions[2].tagged = false;
     await upload(true);
-    f.aiChat.learningMedia = true;
+    f.state().learningOptions[2].tagged = true;
     await upload(false);
     assert.equal(f.batch().items.length,0);
     await upload(true);
@@ -312,7 +314,7 @@ test('I 自訂 3 則或 10 分鐘至少 1 則，保留起點、成功重置且�
 });
 
 test('J.1 還原隔離保留指令，不啟動排程或監聽。排程註冊中斷回滾', async t => {
-    const f = fixture(t, 'collect');
+    const f = fixture(t);
     const create = () => createManifest(f.ctx.config, { live: f.live });
     const normal = create();
     f.ctx.config.startup.aiChat.recoveryHold = true;
@@ -334,4 +336,37 @@ test('J.1 還原隔離保留指令，不啟動排程或監聽。排程註冊中�
     assert.ok(f.tasks[0].stopped);
     assert.deepEqual(f.ctx.client.eventNames(), before);
     await normal.stop(f.ctx);
+});
+
+test('面板允許未提及的附件時可單獨學習檔案，不帶入已關閉的文字類別', async t => {
+    const f = fixture(t);
+    Object.assign(f.state().learningOptions[2], { text: false, tagged: false, untagged: true });
+    f.aiChat.learningMessageCount = 1;
+    await f.learn.sync();
+    await f.fill(1);
+    const msg = f.message('4','不應傳給模型');
+    msg.attachments = new Map([['1',{ contentType: 'image/png', proxyURL: 'https://example.org/file' }]]);
+    await f.learn.collect(msg,signal,() => false);
+    assert.equal(f.batch().items.length,1);
+    await f.learn.tick({ signal });
+    assert.doesNotMatch(JSON.stringify(f.requests[0].messages), /不應傳給模型|example\.org/);
+    assert.ok(f.requests[0].tools.some(tool => tool.function.name === 'analyzeImage'));
+});
+
+test('舊頻道不自動擴大範圍，停用後不再建立批次', async t => {
+    const f = fixture(t);
+    delete f.state().learningOptions;
+    await f.learn.sync();
+    await f.fill(1);
+    assert.equal(f.state().learning?.[2],undefined);
+    f.state().learning = { 2: { mode: 'active', since: 0, items: [] } };
+    const link = f.message('4','https://example.org');
+    link.embeds = [{ url: link.content, title: '群組活動' }];
+    await f.learn.collect(link,signal,() => false);
+    await f.fill(1);
+    assert.equal(f.batch().items.length,1);
+    f.state().learningOptions = { 2: { enabled: false } };
+    await f.learn.sync();
+    await f.fill(1);
+    assert.equal(f.batch(), undefined);
 });

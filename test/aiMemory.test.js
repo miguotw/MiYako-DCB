@@ -64,21 +64,21 @@ test('G 啟用時公開訊息選單，管理 modal 仍由 Router 限制', () => 
     assert.ok(catalog.interactions.some(i => i.kind === 'modal' && i.id === 'ai_admin' && i.access === 'admin'));
 });
 
-test('G 清理舊明細不釋放驗收額度或未結金額', async () => {
+test('G 清理舊明細保留歷史帳及未結金額', async () => {
     const { store } = fixture();
     let time = Date.UTC(2025, 1, 1);
     const ledger = require('../util/aiChat/ledger').createLedger(store, 8, () => time);
-    const job = { trial: true, trialBudget: 250, kind: 'teach', user: '7', guild: '1', channelId: '2', maximum: 100 };
+    const job = { kind: 'teach', user: '7', guild: '1', channelId: '2', maximum: 100 };
     const item = await ledger.reserve(job);
     await ledger.settle(item.key, { amount: 80, counted: true });
     await ledger.reserve(job);
     time += 100 * 86400000;
     await ledger.compact({ detailDays: 90, reportMonths: 12 });
     const state = await store.read('ledger');
-    assert.equal(state.archivedTrial, 80);
+    assert.equal(state.archivedTrial, undefined);
     assert.equal(Object.values(state.reports)[0], 80);
     assert.equal(Object.values(state.entries).length, 1);
-    await assert.rejects(ledger.reserve(job), /budget/);
+    await ledger.reserve(job);
 });
 
 test('G 300 筆滿載淘汰低價值、限額與重置版本', async () => {

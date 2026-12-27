@@ -32,7 +32,7 @@ function fixture(t) {
 
 test('啟停不產生外部請求，分服隱私、單次確認與頻道上限', async t => {
     const ctx = fixture(t);
-    const feature = createManifest(config);
+    const feature = createManifest(config, { live: {} });
     assert.equal(createManifest({ startup: {} }).enabled, false);
     await feature.start(ctx);
     await feature.stop(ctx);
@@ -402,4 +402,23 @@ test('J.1 自訂帳務期限仍保留當月、未結、去識別總額和試用�
     assert.deepEqual(state.reports, { '2026-11': 12 });
     assert.equal(state.archivedTrial, 12);
     assert.deepEqual(Object.keys(state.entries), ['open','current']);
+});
+
+test('正式授權限伺服器、頻道及成員，重啟定位另行同意，空清單撤銷', async t => {
+    const { setAiGrant } = require('../scripts/setAiGrant');
+    const { runtimeOptions } = require('../util/aiChat/models');
+    const db = fixture(t).store.aiChat;
+    const guild = '111111111111111111', channelId = '222222222222222222', author = '333333333333333333';
+    const input = { guild, channels: [channelId], users: [author], restoreUsers: [] };
+    const load = async () => runtimeOptions({ primaryModel: { provider: 'deepseek', model: 'deepseek-flash' } },
+        new Map([[guild, await db.read('grant-' + guild)]]));
+    await assert.rejects(setAiGrant({ ...input, restoreUsers: [guild] }, db));
+    await setAiGrant(input, db);
+    const live = await load();
+    assert.ok(live.authorize({ guild, channelId, author }));
+    assert.equal(live.consent(guild,channelId,author), false);
+    await setAiGrant({ ...input, restoreUsers: [author] }, db);
+    assert.ok((await load()).consent(guild,channelId,author));
+    await setAiGrant({ ...input, users: [] }, db);
+    assert.equal((await load()).authorize({ guild, channelId, author }), false);
 });

@@ -2,6 +2,7 @@
 
 const diag = require('./diagnostics');
 
+const { optionsFor, defaults } = require('./learningOptions');
 const { pauseScopes } = require('./providers');
 
 const { randomBytes } = require('node:crypto');
@@ -102,6 +103,7 @@ function createPanels(context, service, now = Date.now) {
     async function guildPayload(guild, token, stats) {
         const state = await store.read('guild-' + guild) ?? { channels: [] };
         const unavailable = [];
+        const names = new Map();
         for (const id of state.channels) {
             const metadata = await service.access.background(guild, id, async target => {
                 const channel = await client.channels.fetch(target).catch(() => null);
@@ -109,8 +111,9 @@ function createPanels(context, service, now = Date.now) {
                 return { id: channel.id, guildId: channel.guildId, readable: true, name: channel.name, topic: channel.topic };
             }, true);
             if (!metadata) unavailable.push(id);
+            else names.set(id, metadata.name);
         }
-        return guildView(color, guild, state, stats, token, unavailable, modeLabel(settings, guild), settings.memoryEnabled, settings);
+        return guildView(color, guild, state, stats, token, unavailable, modeLabel(settings, guild), settings.memoryEnabled, settings, names);
     }
 
     async function setup(i) {
@@ -135,9 +138,52 @@ function createPanels(context, service, now = Date.now) {
         rendered.set(guild, { signature, at: now() });
     }
 
+    async function learningPanel(i, loc, token, action) {
+        check(settings.learningEnabled && loc?.message && loc.guild === i.guildId);
+        const key = 'guild-' + i.guildId;
+        let target;
+        if (action === 'learning') {
+            check(loc.token === token && loc.message === i.message?.id && loc.channel === i.channelId);
+            target = i.values?.[0];
+        } else {
+            const sessionData = consume(i, token, 'learning');
+            target = sessionData.target;
+            const field = action.slice(6);
+            check(loc.token === sessionData.panel && Object.hasOwn(defaults, field));
+            await store.update(key, state => {
+                check(state?.channels.includes(target));
+                const options = optionsFor(state, target);
+                check(JSON.stringify(options) === sessionData.snapshot, '設定已被其他管理員變更，請重新選擇頻道。');
+                const next = { ...options, [field]: !options[field] };
+                if (field === 'text') delete next.previews;
+                state.learningOptions ??= {};
+                state.learningOptions[target] = next;
+                if (state.learning) delete state.learning[target];
+                return state;
+            });
+            revision++;
+            await refresh(i.guildId, loc, await readStats(), true);
+        }
+        const state = await store.read(key);
+        check(state?.channels.includes(target), '請選擇已啟用 AI 的文字頻道。');
+        const options = optionsFor(state, target);
+        const id = session(i, { type: 'learning', panel: loc.token, target, snapshot: JSON.stringify(options) });
+        const toggle = (field, name) => button('ai_admin:' + id + ':learn-' + field,
+            name + (options[field] ? ' · 開' : ' · 關'), options[field] ? ButtonStyle.Success : ButtonStyle.Secondary);
+        return i.editReply(card(color, '自動學習設定', [
+            '<#' + target + '>　' + (options.enabled ? '自動學習已開啟' : '自動學習已關閉'),
+            '文字與預覽包含一般文字、自訂表情名稱、貼圖名稱、網址預覽標題與描述。' +
+                (options.previews === false ? '舊頻道目前排除網址預覽，關閉再開啟此類即可納入。' : ''),
+            '附件包含圖片、文字檔及影片縮圖，依訊息是否明確提及 Bot 分開設定。',
+            '切換會清除本頻道待學習定位，保留已收錄記憶。仍受成員授權及隱私設定限制。'
+        ], row(toggle('enabled','自動學習')), row(toggle('text','文字與預覽'),
+            toggle('tagged','提及 Bot 的附件'), toggle('untagged','未提及 Bot 的附件'))));
+    }
+
     async function admin(i, token, action) {
         const guild = i.guildId;
         const loc = await locator(guild);
+        if (action === 'learning' || action?.startsWith('learn-')) return learningPanel(i, loc, token, action);
         let target;
         if (action === 'confirm') {
             const s = consume(i, token, 'admin');

@@ -76,10 +76,8 @@ function createLedger(store, monthlyUsd, now = Date.now) {
                 item.kind === kind && item.account === account && item.pending)) throw Error('reservation');
             const available = providers.filter(p => !state.paused.includes('provider-' + p));
             if (!available.length || scopes(job).some(s => state.paused.includes(s))) throw new Error('paused');
-            let trialSpent = state.archivedTrial ?? 0;
             let regular = 0, special = 0, today = 0, daily = 0, monthly = 0;
             for (const item of Object.values(state.entries)) {
-                if (job.trial && item.trial) trialSpent += item.amount;
                 if (item.month !== month) continue;
                 if (item.special) special += item.amount;
                 else {
@@ -91,7 +89,6 @@ function createLedger(store, monthlyUsd, now = Date.now) {
                     if (item.day === day) daily++;
                 }
             }
-            if (job.trial && trialSpent + maximum > (job.trialBudget ?? 100000)) throw new Error('budget');
             const rules = policy(regular + special, budget);
             if (rules.directOnly && kind !== 'recall' && !(kind === 'chat' && direct === true)) throw new Error('restricted');
             const remaining = budget - reservePool - regular;
@@ -105,7 +102,7 @@ function createLedger(store, monthlyUsd, now = Date.now) {
             }
             state.entries[key] = {
                 time, day, month, account, provider: available[0], channel: id(channelId), kind, special: dedicated, amount: maximum,
-                ...(job.trial ? { trial: true } : {}), count: Boolean(limits[kind]), pending: true, rules
+                count: Boolean(limits[kind]), pending: true, rules
             };
         });
         return { key, ...state.entries[key] };
@@ -134,7 +131,7 @@ function createLedger(store, monthlyUsd, now = Date.now) {
             state.compacted = day;
             state.reports ??= {};
             for (const [key, item] of Object.entries(state.entries)) {
-                // 未結及本期預算仍以原帳為準，不因清理或重啟放大驗收額度。
+                // 未結及本期預算仍以原帳為準，保留歷史累計以供核對。
                 if (item.pending || item.month >= month || time - item.time < detailDays * 86400000) continue;
                 state.reports[item.month] = (state.reports[item.month] ?? 0) + item.amount;
                 if (item.trial) state.archivedTrial = (state.archivedTrial ?? 0) + item.amount;

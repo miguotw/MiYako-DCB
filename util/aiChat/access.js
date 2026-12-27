@@ -1,5 +1,7 @@
 'use strict';
 
+const { defaults } = require('./learningOptions');
+
 function id(value) {
     if (!/^\d{1,20}$/.test(String(value))) throw new Error('invalid-id');
     return String(value);
@@ -26,6 +28,11 @@ function createAccess(store, { now = Date.now, cancel, excluded = [] }) {
         await change(guild, state => {
             const channels = new Set(state.channels);
             if (enabled && excluded.includes(target)) throw new Error('excluded');
+            if (enabled && !channels.has(target)) {
+                state.learningOptions ??= {};
+                state.learningOptions[target] = { ...defaults };
+            }
+            if (!enabled && state.learningOptions) delete state.learningOptions[target];
             if (enabled) channels.add(target);
             else channels.delete(target);
             if (channels.size > 3) throw new Error('channel-limit');

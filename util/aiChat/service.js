@@ -11,7 +11,7 @@ const { candidates, priceFor, rateAt } = require('./models');
 const { createProvider, createSdkRequest } = require('./provider');
 const { decide } = require('./tools');
 
-function createService(context, { now = Date.now, prices = {}, trial, request, random = Math.random, invalidate = () => {} } = {}) {
+function createService(context, { now = Date.now, prices = {}, request, random = Math.random, invalidate = () => {} } = {}) {
     const config = context.config.startup.aiChat;
     const store = context.store.aiChat;
     const ledger = createLedger(store, config.monthlyUsd, now);
@@ -21,7 +21,7 @@ function createService(context, { now = Date.now, prices = {}, trial, request, r
     const semantic = createSemantic({ settings: config, store, now, embed({ guild, channelId, input, signal, valid }) {
         const [ref] = candidates(config, { kind: 'embedding' });
         const { maximum, local } = priceFor(prices, ref) ?? {};
-        return run({ kind: 'embedding', guild, channelId, input, trial, maximum, local,
+        return run({ kind: 'embedding', guild, channelId, input, maximum, local,
             signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]), authorize: valid, recheck: valid });
     } });
     const provider = createProvider(config, request ?? createSdkRequest(context.http, config), now);
@@ -53,7 +53,7 @@ function createService(context, { now = Date.now, prices = {}, trial, request, r
         return lane.enqueue({ scopes: activeScopes, signal, background }, async signal => {
             if ([config.ownerChannelId, context.config.log.channel].includes(String(job.channelId))) throw new Error('excluded');
             if (await job.authorize() !== true) throw new Error('denied');
-            const ticket = await ledger.reserve({ ...job, providers, trialBudget: Math.round((config.trialBudgetUsd ?? 0.1) * 1e6) });
+            const ticket = await ledger.reserve({ ...job, providers });
             diag.debug('預留 微美元=' + ticket.amount);
             const attempts = [];
             let counted = false, amount = 0, unknown = false;

@@ -10,7 +10,7 @@ const { EventEmitter } = require('node:events');
 
 const signal = new AbortController().signal;
 const settings = { enabled: true, memoryEnabled: true, embeddingDimensions: 2, embeddingModel: 'vector',
-    primaryModel: 'chat', monthlyUsd: 8, liveGuildId: '1', idleMinutes: 30 };
+    primaryModel: 'chat', monthlyUsd: 8, idleMinutes: 30 };
 const allow = () => true;
 const search = { guild: '1', channel: '2', query: '甜點聚會', publicSource: allow, valid: allow, signal };
 function fixture(embed, options = {}) {
@@ -102,7 +102,7 @@ test('H 服務實際走獨立向量佇列、共用帳本、暫停降級及停止
     const { store, states } = fixture();
     const requests = [];
     const price = { maximum: 100, input: 1, output: 1, cached: 0 };
-    const options = { prices: { vector: price, chat: price }, trial: '1', group: true, maximum: 500, authorize: allow,
+    const options = { prices: { vector: price, chat: price }, group: true, maximum: 500, authorize: allow,
         request: async ({ kind, input, messages }) => {
             requests.push(kind);
             const usage = { input: 2, output: 0, cached: 0, reasoning: 0 };
@@ -122,7 +122,7 @@ test('H 服務實際走獨立向量佇列、共用帳本、暫停降級及停止
     assert.deepEqual(await Promise.all([chat(),chat()]), [['staySilent'],['staySilent']]);
     const entries = Object.values(states.ledger.entries).filter(e => e.kind === 'embedding');
     assert.equal(entries.length, 3);
-    assert.ok(entries.every(e => e.trial && e.amount === 2 && !e.pending));
+    assert.ok(entries.every(e => !e.trial && e.amount === 2 && !e.pending));
     await service.pause('kind-embedding', true);
     assert.equal((await service.semantic.search({ ...search, query: '布丁' }))[0].target, 'k1');
     assert.equal(requests.filter(k => k === 'embedding').length, 3);
@@ -175,7 +175,7 @@ test('H 實際排程從授權頻道逐筆重建，停止移除 listener，禁止
     } } };
     const price = { maximum: 100, input: 1, output: 1, cached: 0 };
     const calls = [];
-    const manifest = createManifest(config, { live: { group: true, maximum: 500, prices: { chat: price, vector: price },
+    const manifest = createManifest(config, { live: { guilds: ['1'], group: true, maximum: 500, prices: { chat: price, vector: price },
         authorize: ({ author, provider }) => author === '4' && provider === 'openai',
         request: async ({ input }) => {
             calls.push(input);

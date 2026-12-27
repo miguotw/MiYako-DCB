@@ -11,7 +11,7 @@ const persona = require('./persona');
 const { createLiveTools } = require('./liveTools');
 const { scopes } = require('./ledger');
 
-function createLiveChat(context, service, { authorize, maximum, trial, directGuild, group, estimate, now = Date.now, sleep }) {
+function createLiveChat(context, service, { authorize, maximum, consent, guilds = [], directGuild, group, estimate, now = Date.now, sleep }) {
     const { client, config, store, scheduler } = context;
     const settings = config.startup.aiChat;
     const rooms = new Map();
@@ -25,12 +25,18 @@ function createLiveChat(context, service, { authorize, maximum, trial, directGui
     const stop = new AbortController();
     const root = AbortSignal.any([stop.signal, context.signal]);
 
-    const home = trial || settings.liveGuildId;
-    const learning = group && settings.memoryEnabled && home ? createLearning({
-        settings, guild: home, trial, client, service, http: context.http, store: store.aiChat, now, authorize, estimate, usable,
-        excluded: [config.log.channel, settings.ownerChannelId]
-    }) : null;
-    const teaching = createTeaching({ settings, client, rooms, permitted, service, trial, estimate, maximum, root, now });
+    const learners = new Map();
+    if (group && settings.memoryEnabled) for (const guild of guilds) {
+        learners.set(guild, createLearning({
+            settings, guild, client, service, http: context.http, store: store.aiChat, now, authorize, estimate, usable,
+            excluded: [config.log.channel, settings.ownerChannelId]
+        }));
+    }
+    const learning = learners.size ? {
+        async sync() { for (const learner of learners.values()) await learner.sync(); },
+        async tick(job) { for (const learner of learners.values()) await learner.tick(job); }
+    } : null;
+    const teaching = createTeaching({ settings, client, rooms, permitted, service, estimate, maximum, root, now });
 
     function usable(channel) {
         return channel?.type === ChannelType.GuildText && !channel.deleted &&
@@ -51,6 +57,28 @@ function createLiveChat(context, service, { authorize, maximum, trial, directGui
         return !root.aborted && usable(channel) && !scopes({ guild, channelId, kind: 'chat' }).some(s => paused.includes(s));
     }
 
+    function makeRoom(guild, id) {
+        return { guild, id, items: [], fresh: new Set(), spam: new Map(), cooldown: 0, due: null };
+    }
+    const cache = !group || !consent || !store.aiContext ? null : require('./contextCache').createContextCache({
+        cache: store.aiContext, store: store.aiChat, settings, client, now, signal: root, permitted, consent,
+        warn: error => diag.warn('短期上下文快取失敗', error),
+        merge(guild, id, data, rows) {
+            const room = rooms.get(id) ?? makeRoom(guild, id);
+            const existing = new Set(room.items.map(m => m.id));
+            room.items = [...rows.filter(m => !existing.has(m.id)), ...room.items].slice(-settings.contextLimit);
+            if (!room.expires || room.expires <= now()) room.expires = data.expires;
+            if (room.lastSent == null && room.items.some(m => m.self && m.time === data.lastSent)
+                && room.items.some(m => !m.self && m.author === data.lastSpeaker)) {
+                room.lastSent = data.lastSent;
+                room.lastSpeaker = data.lastSpeaker;
+            }
+            rooms.set(id, room);
+            arm(room);
+            cache.save(room);
+            return true;
+        }
+    });
     function clear(room) {
         room.current?.abort();
         room.items = [];
@@ -59,9 +87,11 @@ function createLiveChat(context, service, { authorize, maximum, trial, directGui
         room.spam.clear();
         room.lastSpeaker = null;
         room.lastSent = null;
+        cache?.save(room);
     }
 
     function invalidate(scope) {
+        cache?.cancel(scope);
         for (const room of rooms.values()) {
             if (scopes({ guild: room.guild, channelId: room.id, kind: 'chat' }).includes(scope)) clear(room);
         }
@@ -149,14 +179,14 @@ function createLiveChat(context, service, { authorize, maximum, trial, directGui
             };
         }
         if (directGuild) {
-            // 僅保留短期驗收對話，不送暱稱、頻道資訊或原始 ID。
+            // 僅保留短期提及對話，不送暱稱、頻道資訊或原始 ID。
             tools.input = JSON.stringify({ messages: tools.handlers.readContext().slice(-5)
                 .map(({ target, text, speaker, trigger }) => ({ target, text: text.slice(0, 450), speaker, trigger })) });
             tools.handlers = { sendMessage: tools.handlers.sendMessage };
         }
         const job = {
             ...tools, kind: group && tools.recallRequest ? 'recall' : 'chat', guild: room.guild, channelId: room.id, signal: combined,
-            trial, maximum, ...estimate?.(tools.input), direct, randomTrigger: !priority, authorize: valid, recheck: valid,
+            maximum, ...estimate?.(tools.input), direct, randomTrigger: !priority, authorize: valid, recheck: valid,
             persona: persona(client.user.username) + (directGuild ? ' 使用 sendMessage 回覆直接提問，replyTo 可填 null。'
                 : ' 依時間、話題、replyTo 與 speaker 區分交錯對話及同名者。direct 優先，缺前文用 readContext。不適合插話用 staySilent。sendMessage 的 replyTo 填 target 或 null。可用 Unicode 或本服表情，換表情只呼叫一次 setReaction，target 指向原訊息，emoji 填新表情、replace 填舊表情、remove=false。只取消才用 remove=true，新增或取消時 replace 留空。本人明確要求撤回必須用 recallMessage，其他人請自行判斷。只撤可撤的發言，再視情況道歉或更正。附件工具只讀有標記的可用來源，讀不到就說明。沒有長期記憶或教導。'),
             delivered(sent, recipient) {
@@ -165,8 +195,9 @@ function createLiveChat(context, service, { authorize, maximum, trial, directGui
                 room.lastSpeaker = recipient ?? (triggers.findLast(m => m.direct) ?? triggers.at(-1)).author;
                 room.lastSent = now();
                 room.cooldown = now() + (settings.autoCooldownSeconds ?? 60) * 1000;
-                room.items.push({ id: sent.id, recipient, text: sent.content, time: now(), nickname: 'MiYako', self: true });
+                room.items.push({ id: sent.id, recipient, text: sent.content, time: room.lastSent, nickname: 'MiYako', self: true });
                 room.items = room.items.slice(-settings.contextLimit);
+                cache?.save(room);
             }
         };
         try {
@@ -214,6 +245,7 @@ function createLiveChat(context, service, { authorize, maximum, trial, directGui
 
     function remove(message, edit = false) {
         const id = message.channelId;
+        cache?.remove(id, message.id);
         const queued = pending.get(message.id);
         if (queued) queued.cancelled = true;
         const room = rooms.get(id);
@@ -232,6 +264,7 @@ function createLiveChat(context, service, { authorize, maximum, trial, directGui
             item.direct = item.tagged = false;
             item.files = item.previews = [];
         } else room.items = room.items.filter(m => m !== item);
+        cache?.save(room);
     }
 
     async function receive(message) {
@@ -239,9 +272,9 @@ function createLiveChat(context, service, { authorize, maximum, trial, directGui
         if (root.aborted || !guild || !author || author.bot || author.id === client.user.id || message.webhookId ||
             message.system || (!content?.trim() && (!group || !message.attachments?.size && !(learning && message.stickers?.size))) || !usable(channel) || guild !== channel.guildId || channelId !== channel.id ||
             pending.has(id) || pending.size >= 128 || (content.match(/<@/g)?.length ?? 0) > 4) return;
-        if (directGuild && (guild !== directGuild || !message.mentions?.users?.has(client.user.id)
+        if (directGuild && (!message.mentions?.users?.has(client.user.id)
             || ![ '<@' + client.user.id + '>', '<@!' + client.user.id + '>' ].some(tag => content.includes(tag)))) return;
-        if (group && guild !== (trial || settings.liveGuildId)) return;
+
         const queued = { guild, channelId, time: now() };
         pending.set(id, queued);
         try {
@@ -252,7 +285,7 @@ function createLiveChat(context, service, { authorize, maximum, trial, directGui
             if (queued.cancelled || root.aborted || now() - queued.time > 10000) return diag.debug('略過 接收取消或逾時');
             let room = rooms.get(channelId);
             if (!room) {
-                room = { guild, id: channelId, items: [], fresh: new Set(), spam: new Map(), cooldown: 0, due: null };
+                room = makeRoom(guild, channelId);
                 rooms.set(channelId, room);
             }
             if (now() >= room.expires) clear(room);
@@ -263,8 +296,8 @@ function createLiveChat(context, service, { authorize, maximum, trial, directGui
             if (hits.length >= 5 || room.items.some(m => m.author === author.id && content && m.text === content && time - m.time < 10000)) return diag.debug('略過 洗頻或重複內容');
             room.spam.set(author.id, [...hits, time]);
             for (const [key, times] of room.spam) if (time - times.at(-1) >= 10000) room.spam.delete(key);
-            if (learning && settings.learningMode && settings.learningMode !== 'off') {
-                try { await learning.collect(message, root, () => queued.cancelled); }
+            if (learning && settings.learningEnabled) {
+                try { await learners.get(guild).collect(message, root, () => queued.cancelled); }
                 catch (error) { diag.warn('定位寫入失敗', error); }
                 if (queued.cancelled || root.aborted || rooms.get(channelId) !== room) return;
                 if (!content.trim() && !message.attachments?.size) {
@@ -292,6 +325,7 @@ function createLiveChat(context, service, { authorize, maximum, trial, directGui
             room.fresh.add(id);
             room.fresh = new Set(room.items.filter(m => room.fresh.has(m.id)).map(m => m.id));
             room.expires = Math.max(room.expires ?? 0, time + idle);
+            cache?.save(room);
             room.first = room.due === null ? time : Math.min(room.first, time);
             room.due = Math.min(room.first + 10000, Math.max(room.due ?? 0, time + 3000));
             arm(room);
@@ -300,8 +334,7 @@ function createLiveChat(context, service, { authorize, maximum, trial, directGui
 
     const active = new Set();
     function listen(message) {
-        const target = directGuild || (group && (trial || settings.liveGuildId));
-        if ((target && message.guildId !== target) || message.author?.bot || message.webhookId) return;
+        if (((consent || guilds.length) && !guilds.includes(message.guildId)) || message.author?.bot || message.webhookId) return;
         const work = diag.trace(context.logger, '訊息', () => receive(message), { quiet: true, onFailure: report }).finally(() => active.delete(work));
         active.add(work);
         return work;
@@ -315,7 +348,7 @@ function createLiveChat(context, service, { authorize, maximum, trial, directGui
     function forget(guild, ids, channel) {
         if (!settings.memoryEnabled) return;
         return track(async () => {
-            if (learning && guild === home) await learning.discard(channel, ids);
+            await learners.get(guild)?.discard(channel, ids);
             await teaching.forget(guild, ids, channel);
         });
     }
@@ -324,23 +357,25 @@ function createLiveChat(context, service, { authorize, maximum, trial, directGui
         [Events.MessageDelete, message => { remove(message); return forget(message.guildId, new Set([message.id])); }],
         [Events.MessageBulkDelete, messages => { for (const message of messages.values()) remove(message); return forget(messages.values().next().value?.guildId, new Set(messages.keys())); }],
         [Events.ChannelUpdate, (_, channel) => {
-            if ((rooms.has(channel.id) || channel.guildId === home) && !usable(channel)) {
+            if ((rooms.has(channel.id) || learners.has(channel.guildId)) && !usable(channel)) {
                 invalidate('channel-' + channel.id);
-                if (learning && channel.guildId === home) return track(() => learning.discard(channel.id));
+                if (learning && learners.has(channel.guildId)) return track(() => learners.get(channel.guildId).discard(channel.id));
             }
         }],
         [Events.ChannelDelete, channel => { invalidate('channel-' + channel.id); return forget(channel.guildId, null, channel.id); }],
         [Events.GuildDelete, guild => {
             invalidate('guild-' + guild.id);
-            if (learning && guild.id === home) return track(() => learning.discard());
+            if (learners.has(guild.id)) return track(() => learners.get(guild.id).discard());
         }],
         [Events.GuildMemberRemove, member => {
-            if (!learning || member.guild.id !== home || member.id === client.user.id) return;
+            const home = member.guild.id;
+            if (member.id === client.user.id) return;
             invalidate('guild-' + home);
+            if (!learners.has(home)) return;
             return track(async () => {
                 const state = await service.memory.read(home);
                 if (!state) return;
-                await learning.discard(null, null, member.id);
+                await learners.get(home).discard(null, null, member.id);
                 if (state.memories?.some(r => r.sources.some(s => s.author === member.id))) {
                     await service.access.erase(home, member.id, false);
                 }
@@ -350,18 +385,21 @@ function createLiveChat(context, service, { authorize, maximum, trial, directGui
     for (const [event, fn] of handlers) client.on(event, fn);
     return {
         invalidate, teaching, learning,
+        restore() { if (cache) return track(() => cache.restore()); },
         async rebuild({ signal }) {
-            const guild = trial || settings.liveGuildId;
-            const rebuilt = await service.semantic.rebuild(guild, AbortSignal.any([root, signal]), (s, provider, activeSignal) => {
-                const channel = client.channels.cache.get(s.channel);
-                return channel?.guildId === guild && permitted(channel, [s.author], activeSignal, provider);
-            });
-            if (rebuilt) diag.debug('向量已更新');
+            for (const guild of guilds) {
+                const rebuilt = await service.semantic.rebuild(guild, AbortSignal.any([root, signal]), (s, provider, activeSignal) => {
+                    const channel = client.channels.cache.get(s.channel);
+                    return channel?.guildId === guild && permitted(channel, [s.author], activeSignal, provider);
+                });
+                if (rebuilt) diag.debug('向量已更新');
+            }
         },
         async stop() {
             stop.abort();
             for (const [event, fn] of handlers) client.off(event, fn);
             await Promise.allSettled([...active, ...[...rooms.values()].map(room => room.job.stop())]);
+            await cache?.drain();
             rooms.clear();
         }
     };
