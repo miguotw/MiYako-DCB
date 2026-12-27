@@ -7,7 +7,7 @@
 | J.1.1 | 重啟後恢復即時聊天上下文 | 已部署，待人工驗收 | 訊息定位、多人對話重建、對話延續與失效清理 |
 | J.1.2 | AI 正式版設定精簡與分檔 | 已部署，待人工驗收 | 設定結構、模型清單、驗證、文件與部署遷移 |
 | J.1.3 | 離峰費率及分頻道學習設定 | 人工驗收通過 | 設定、面板、來源篩選 |
-| J.1.4 | AI Chat 日誌 Emoji 可配置 | 已部署，待人工驗收 | AI 日誌格式、模組設定與顯示驗證 |
+| J.1.4 | AI Chat 日誌 Emoji 可配置 | 人工驗收通過 | AI 日誌格式、模組設定與顯示驗證 |
 | J.1.5 | AI 群友管理面板調整 | 已部署，待人工驗收 | 頻道篩選、私密學習設定與移除多餘操作 |
 | J.1.6 | 分服接話模式 | 已部署，待人工驗收 | 管理員切換、分服保存與模式隔離 |
 | J.1.7 | AI 群友管理面板與服務邏輯 | 使用者確認本階段通過 | 私密面板、接話模式與群體記憶隔離 |
@@ -139,7 +139,7 @@ primaryModel、fallbackModel、embeddingModel 各有 provider 與 model，與 ra
 
 ### 需求與設計方向
 
-[一言活動狀態](../src/features/presence.js)的「✅ 已更新一言活動狀態」可作為顯示範例。該處直接寫入符號。[AI Chat 日誌](../util/aiChat/diagnostics.js)在 `[AI] trace=…` 前加上 Emoji，讓管理者可透過配置文件調整。
+[一言活動狀態](../src/features/presence.js)的「✅ 已更新一言活動狀態」可作為顯示範例。該處直接寫入符號。[AI Chat 日誌](../util/aiChat/diagnostics.js)使用管理者設定的 Emoji 標示來源，例如 `🤖 trace=…`，省略重複的 `[AI]` 標籤。
 
 參考 [ipQuery.emoji](../config_example/configCommands.yml) 的單一字串寫法，在 [configModules.yml](../config_example/configModules.yml) 的 `aiChat` 下新增一個 `emoji` 欄位。沿用既有 `enabled` 開關。以下為範例節錄。
 
@@ -149,11 +149,13 @@ aiChat:
   emoji: "🤖"
 ```
 
-### 驗收條件
+### 驗收紀錄
 
-- [ ] 管理者修改 `aiChat.emoji` 並重啟後，AI Chat 日誌使用指定符號。各日誌等級沿用既有處理方式，不另設 Emoji 子欄位。
-- [ ] 主控台與 Discord 日誌頻道的同一事件使用相同符號，已有狀態符號時避免重複添加。
-- [ ] 保留事件 ID、耗時、錯誤原因與敏感資料遮罩。沿用既有日誌傳送流程，跨功能的 debug 過濾及 Discord 事件合併另案處理。
+移除重複的 `[AI]` 標籤後，日誌測試 5/5 通過。VPS 檔案校驗、Bot 重啟、Discord 連線及模擬日誌格式驗證通過，使用者確認 J.1.4 人工驗收通過。
+
+- [x] 管理者修改 `aiChat.emoji` 並重啟後，AI Chat 日誌使用指定符號。各日誌等級沿用既有處理方式，不另設 Emoji 子欄位。
+- [x] 主控台與 Discord 日誌頻道的同一事件使用相同符號，已有狀態符號時避免重複添加。
+- [x] 保留事件 ID、耗時、錯誤原因與敏感資料遮罩。沿用既有日誌傳送流程，跨功能的 debug 過濾及 Discord 事件合併另案處理。
 
 ## J.1.5 AI 群友管理面板調整
 

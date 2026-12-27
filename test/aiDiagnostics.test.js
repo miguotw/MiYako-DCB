@@ -89,6 +89,6 @@ test('J.1.4 AI 日誌共用指定符號，已有狀態符號時不重複', async
         diag.info('執行');
         diag.warn('⚠️ 警告');
     });
-    assert.match(entries[1].line, /^🌟 \[AI\] trace=/);
-    assert.match(entries[2].line, /^\[AI\] .*⚠️ 警告/);
+    assert.match(entries[1].line, /^🌟 trace=/);
+    assert.match(entries[2].line, /^trace=.*⚠️ 警告/);
 });

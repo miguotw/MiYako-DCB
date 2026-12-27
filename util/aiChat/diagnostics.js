@@ -56,7 +56,7 @@ function emit(level, message, cause, phase = 'step') {
         const elapsedMs = Date.now() - session.start;
         const emoji = logger?.aiChatEmoji ?? '🤖';
         const prefix = message.startsWith(emoji) || /^\p{Extended_Pictographic}/u.test(message) ? '' : emoji + ' ';
-        const line = prefix + '[AI] trace=' + session.id + ' +' + elapsedMs + 'ms ' + message;
+        const line = prefix + 'trace=' + session.id + ' +' + elapsedMs + 'ms ' + message;
         const details = { feature: 'aiChat', eventId: session.id, stage, phase, level, elapsedMs };
         const result = logger?.[method]?.(line + (cause == null ? '' : ' 原因=' + reason(cause)), details);
         // 逐筆發送，最外層工作負責等待，日誌失敗不可重播工具。
