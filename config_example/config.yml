@@ -146,6 +146,8 @@ aiChat:
   imageLimit: 3
   # 每次讀取純文字附件的合計上限（字元，1～10000）。
   documentLimit: 5000
+  # 還原隔離。還原前設為 true 並重啟，停止 AI 事件、面板操作與排程。核對最新資料後才解除。
+  recoveryHold: false
   # 主動教導及群體記憶。僅在聊天名單全員同意保存摘要及來源後開啟，需重新發布測試服指令。
   memoryEnabled: false
   # 背景學習。off 停止並清除待處理定位，collect 僅驗證定位與門檻，active 由備用模型審核。切換模式不沿用測試定位。

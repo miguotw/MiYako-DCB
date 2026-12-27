@@ -16,11 +16,12 @@ function createManifest(config, { live } = {}) {
     const primary = modelRef(config.startup.aiChat.primaryModel);
     live ??= runtimeOptions(config.startup.aiChat, config.commands?.about?.provider);
     const price = priceFor(live?.prices, primary);
-    const listen = Boolean(primary.model) && typeof live?.authorize === 'function' && Number.isSafeInteger(price?.maximum)
+    const hold = config.startup.aiChat.recoveryHold;
+    const listen = !hold && Boolean(primary.model) && typeof live?.authorize === 'function' && Number.isSafeInteger(price?.maximum)
         && price.maximum > 0 && Number.isSafeInteger(live.maximum) && live.maximum >= price.maximum;
     let panels;
     const handle = type => interaction => panels ? panels.execute(interaction, type)
-        : createReplyTools(config).validationReply(interaction, 'AI 管理功能尚未就緒。', { ephemeral: true });
+        : createReplyTools(config).validationReply(interaction, hold ? 'AI 資料還原隔離中，暫停操作。請聯絡擁有者。' : 'AI 管理功能尚未就緒。', { ephemeral: true });
     const admin = createFeature({
         name: 'aiChat', scope: 'admin',
         intents: listen ? live.directGuild ? [GatewayIntentBits.GuildMessages] : [GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent] : [],
@@ -34,6 +35,7 @@ function createManifest(config, { live } = {}) {
             componentHandlers: { ai_admin: handle('admin') }
         },
         async initializer(_client, context) {
+            if (hold) return;
             let chat, task, indexTask, learnTask;
             const service = createService(context, { ...live, invalidate: scope => chat?.invalidate(scope) });
             try {

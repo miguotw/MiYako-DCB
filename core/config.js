@@ -166,6 +166,7 @@ const baseConfigSchema = strictObject({
         learningMinMessages: z.int().min(1).max(300).default(20),
         learningMedia: z.boolean().default(false),
         learningChannels: z.array(snowflake('aiChat.learningChannels')).max(3).default([]),
+        recoveryHold: z.boolean().default(false),
         memoryEnabled: z.boolean().default(false),
         pinPercent: z.int().min(0).max(100).default(30),
         cleanupDays: z.int().positive().default(7),

@@ -481,7 +481,7 @@ function createPanels(context, service, now = Date.now) {
         signal.throwIfAborted();
         for (const [key, s] of sessions) if (s.until <= now()) sessions.delete(key);
         const keys = await store.listKeys();
-        if (settings.memoryEnabled) await service.compact();
+        await service.compact();
         if (settings.memoryEnabled) for (const key of keys.filter(k => /^guild-\d+$/.test(k))) {
             signal.throwIfAborted();
             await service.memory.sweep(key.slice(6), id => usable(client.channels.cache.get(id), key.slice(6)));

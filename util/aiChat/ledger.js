@@ -124,7 +124,7 @@ function createLedger(store, monthlyUsd, now = Date.now) {
                     ...(cacheWrite && { cacheWrite }), ...(estimated && { estimated }), amount, success, fallback }));
         });
     }
-    async function compact({ detailDays, reportMonths }) {
+    async function compact({ detailDays = 90, reportMonths = 12 }) {
         const time = now();
         const { month, day } = period(time);
         const snapshot = await store.read('ledger');

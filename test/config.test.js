@@ -681,6 +681,7 @@ test('E.4 模式及價目表嚴格驗證，拒絕未授權的備援及空白名�
         [{ learningChannels: ['bad'] }, false], [{ learningMedia: 'yes' }, false], [{ learningMedia: true }, true],
         ...['collect','active'].map(learningMode => [{ learningMode, memoryEnabled: true, chatTrigger: 'auto',
             learningChannels: ['123456789012345678'] }, learningMode === 'collect']),
+        [{ recoveryHold: true }, true], [{ recoveryHold: 'true' }, false],
         [{ memoryEnabled: 'true' }, false], [{ memoryEnabled: true }, true],
         [{ imageLimit: 11 }, false], [{ documentLimit: 10001 }, false], [{ imageLimit: 1, documentLimit: 10 }, true],
         [{ autoCooldownSeconds: 0 }, true], [{ autoCooldownSeconds: 120 }, true],
@@ -709,6 +710,7 @@ test('E.4 模式及價目表嚴格驗證，拒絕未授權的備援及空白名�
                 assert.equal(ai.learningMinMessages, patch.learningMinMessages ?? 20);
                 assert.equal(loadConfig().startup.aiChat.learningMedia, patch.learningMedia ?? false);
                 assert.equal(loadConfig().startup.aiChat.learningMode, patch.learningMode ?? 'off');
+                assert.equal(loadConfig().startup.aiChat.recoveryHold, patch.recoveryHold ?? false);
                 assert.equal(loadConfig().startup.aiChat.memoryEnabled, patch.memoryEnabled ?? false);
                 assert.equal(loadConfig().startup.aiChat.autoCooldownSeconds, patch.autoCooldownSeconds ?? 60);
                 assert.equal(loadConfig().startup.aiChat.autoTriggerPercent, patch.autoTriggerPercent ?? 50);

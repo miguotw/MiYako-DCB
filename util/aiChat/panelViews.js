@@ -70,13 +70,17 @@ function summarize(ledger, settings, health, now, verified = new Set()) {
     const providers = [...new Set([...refs, modelRef(settings.embeddingModel)].filter(ref => ref.model).map(ref => ref.provider))];
     if (!providers.length) providers.push(refs[0].provider);
     const failed = [...new Set(models.filter(m => m && health.has(m)))];
-    const recovery = failed.map(m => health.get(m).until);
-    if (failed.length) alarms.push(failed.length === 2 ? '主備模型皆故障' : '模型故障');
+    const embedding = modelRef(settings.embeddingModel);
+    const vectorFault = embedding.model && health.has(embedding.key);
+    const recovery = [...new Set([...failed, ...(vectorFault ? [embedding.key] : [])])].map(m => health.get(m).until);
+    if (failed.length) alarms.push(models.every(key => failed.includes(key)) ? '主備模型皆故障'
+        : failed.includes(models[0]) ? '主要模型故障' : '備用模型故障');
+    if (vectorFault) alarms.push('向量模型故障');
     if (rules.exhausted) alarms.push('月額用完');
     else if (amount - special >= budget - 100000) alarms.push('僅剩撤回專款');
     else if (today >= daily) alarms.push('日額用完');
     else if (rules.notify) alarms.push('月預算達 ' + (rules.directOnly ? 95 : rules.lowCost ? 90 : rules.probability < 1 ? 80 : 70) + '%');
-    if (unresolved.length) alarms.push('有未結預留');
+    if (unresolved.some(e => !Number.isFinite(e.time) || now - e.time >= 180000)) alarms.push('有未結預留');
     if (operatingMode(settings) === 'trial' && trialSpent >= trialLimit) alarms.push('驗收預算用完');
     const reset = Date.parse(day + 'T04:00:00+08:00') + 86400000;
     const monthly = Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5)), 1) - 4 * 3600000;
@@ -85,8 +89,10 @@ function summarize(ledger, settings, health, now, verified = new Set()) {
     const retry = recovery.length ? '，' + (Math.min(...recovery) > now ? stamp(Math.min(...recovery)) : '下一次請求') + '可重試' : '';
     return { unresolved, mode: modeLabel(settings), trialSpent, trialLimit, pendingTotal: unresolved.length,
         pendingAmount: unresolved.reduce((sum, e) => sum + e.amount, 0), entries, day, now, paused: ledger?.paused ?? [], budget, amount, unknown, failures, fallback, requests,
-        alarms, retry: retry + resetHint, providers, models: refs.map(({ model, key, provider }) =>
-            !model ? '未設定' : labels[provider] + ' ・ ' + model + (health.has(key) ? '（故障）' : verified.has(key) ? '（正常）' : '（未確認）')) };
+        alarms, retry: retry + resetHint, providers, chatProviders: refs.filter(r => r.model).map(r => r.provider),
+        models: [...refs, embedding].map(({ model, key, provider }, index) =>
+            !model ? '未設定' : labels[provider] + ' ・ ' + model + (ledger?.paused?.includes('provider-' + provider)
+                || (index === 2 && ledger?.paused?.includes('kind-embedding')) ? '（已暫停）' : health.has(key) ? '（故障）' : verified.has(key) ? '（正常）' : '（未確認）')) };
 }
 
 function guildView(color, guild, state, stats, token, unavailable = [], status = '即時聊天尚未開放', memory = false, settings = {}) {
@@ -99,7 +105,7 @@ function guildView(color, guild, state, stats, token, unavailable = [], status =
     const [bd, bm] = count('learn');
     const paused = stats.paused.includes('guild-' + guild);
     const managed = stats.paused.includes('ownerGuild-' + guild);
-    const global = stats.paused.includes('global') || stats.providers.every(p => stats.paused.includes('provider-' + p));
+    const global = stats.paused.includes('global') || (stats.chatProviders.length > 0 && stats.chatProviders.every(p => stats.paused.includes('provider-' + p)));
     function progress(channel) {
         const batch = state.learning?.[channel];
         if (!batch) return '';
@@ -146,7 +152,7 @@ function ownerView(color, stats, total, channels, queue, token) {
         stats.mode + '\n驗收累計（含預留）｜' + money(stats.trialSpent) + ' / ' + money(stats.trialLimit)
             + '\n跨期未結｜' + stats.pendingTotal + ' 筆 ・ ' + money(stats.pendingAmount),
         '**服務範圍**：' + total + ' 個伺服器 ・ ' + channels + ' 個頻道\n**工作佇列**：執行中 ' + queue.active + ' ・ 等候中 ' + queue.pending,
-        '**模型狀態**\n主要模型｜' + stats.models[0] + '\n備用模型｜' + stats.models[1],
+        '**模型狀態**\n主要模型｜' + stats.models[0] + '\n備用模型｜' + stats.models[1] + '\n向量模型｜' + stats.models[2],
         '**本月用量**\n預估費用（含預留）｜' + money(stats.amount) + ' / ' + money(stats.budget) +
             '\n請求 ' + stats.requests + ' ・ 失敗 ' + stats.failures + ' ・ 備用 ' + stats.fallback + ' ・ 未結 ' + stats.unknown,
         '**暫停範圍**：' + (stats.paused.join('、').slice(0, 500) || '無') +
@@ -161,17 +167,24 @@ function ownerView(color, stats, total, channels, queue, token) {
 function details(stats) {
     const groups = new Map();
     for (const e of stats.entries) {
-        const add = (model, amount, provider = e.provider) => {
+        const add = (model, amount, provider = e.provider, attempt) => {
             const base = [e.account.split('-')[0], e.channel, labels[provider] ?? provider, kinds[e.kind]].join(' · ');
             const key = base + ' · ' + model;
-            groups.set(key, (groups.get(key) ?? 0) + amount);
+            const group = groups.get(key) ?? { amount: 0, input: 0, output: 0, cached: 0, missing: false };
+            group.amount += amount;
+            for (const field of ['input', 'output', 'cached']) {
+                if (Number.isSafeInteger(attempt?.[field])) group[field] += attempt[field];
+                else group.missing = true;
+            }
+            groups.set(key, group);
         };
         if (e.pending || !e.attempts?.length) add(e.pending ? '未結' : '未分類', e.amount);
-        else for (const a of e.attempts) add(a.model + (a.estimated ? '（用量估算）' : ''), a.amount ?? 0, a.provider);
+        else for (const a of e.attempts) add(a.model + (a.estimated ? '（用量估算）' : ''), a.amount ?? 0, a.provider, a);
     }
     return [...(stats.unresolved ?? []).filter(e => !stats.entries.includes(e)).map(e =>
         e.month + " · 前期未結 · " + (labels[e.provider] ?? e.provider) + "　" + money(e.amount)),
-    ...[...groups].map(([key, value]) => key + '　' + money(value))];
+    ...[...groups].map(([key, value]) => key + '　' + money(value.amount)
+        + (value.missing ? ' · 用量不詳' : ' · 輸入／輸出／快取 ' + [value.input, value.output, value.cached].join('／')))];
 }
 
 module.exports = { modeLabel, reports, summarize, guildView, ownerView, personalView, details, modes, kinds, card, button, row };

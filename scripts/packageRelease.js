@@ -10,7 +10,7 @@ const REQUIRED = [
     'assets/gameCheckIn/banner.png', 'assets/minecraft/default_icon.png',
     'config_example/config.yml', 'config_example/configCommands.yml', 'config_example/configModules.yml', 'config_example/secrets.yml',
     'scripts/commandDeployment.js', 'scripts/deployGlobalCommands.js', 'scripts/deployGuildCommands.js',
-    'scripts/undeployGlobalCommands.js', 'scripts/undeployGuildCommands.js'
+    'scripts/undeployGlobalCommands.js', 'scripts/undeployGuildCommands.js', 'scripts/checkAiRestore.js'
 ];
 const ROOTS = ['core', 'src', 'util'];
 

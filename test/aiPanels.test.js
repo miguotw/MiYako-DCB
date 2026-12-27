@@ -413,3 +413,28 @@ test('G 右鍵單次確認沿用私密面板，直接查閱教導並返回設定
     }
     assert.match(JSON.stringify(payload), /我的 AI 隱私/);
 });
+
+test('J.1 向量故障與恢復、未結延遲告警、快取不重複計入輸入', () => {
+    const now = Date.UTC(2026, 11, 16);
+    const settings = { monthlyUsd: 8, embeddingModel: 'v' };
+    const a = { month: '2026-12', time: now, amount: 10, account: '1-4', kind: 'teach', channel: '2' };
+    const attempts = [{ input: 3, output: 1, cached: 2, amount: 5, model: 'p', success: true }];
+    const entries = { a: { ...a, pending: true }, b: { ...a, attempts: attempts.concat(attempts) } };
+    const stats = summarize({ entries }, settings, new Map([['v',{ until: now + 60000 }]]), now);
+    assert.deepEqual(stats.alarms, ['向量模型故障']);
+    assert.match(details(stats).join(' '), /6／2／4/);
+    const overdue = summarize({ entries }, settings, new Map(), now + 180000, new Set(['v']));
+    assert.deepEqual(overdue.alarms, ['有未結預留']);
+    assert.match(overdue.models[2], /正常/);
+    assert.equal(overdue.models[0], '未設定');
+});
+
+test('J.1 主備同一模型只計一次故障，日額用完顯示重置時間，跨日恢復', () => {
+    const now = Date.parse('2026-12-02T03:59:59+08:00');
+    const settings = { monthlyUsd: 8, primaryModel: 'p', fallbackModel: 'p' };
+    const entries = { a: { month: '2026-12', day: '2026-12-01', amount: 400000 } };
+    const stats = summarize({ entries }, settings, new Map([['p', { until: now + 60000 }]]), now);
+    assert.deepEqual(stats.alarms, ['主備模型皆故障','日額用完']);
+    assert.match(stats.retry, /日額重置/);
+    assert.deepEqual(summarize({ entries }, settings, new Map(), now + 1000).alarms, []);
+});

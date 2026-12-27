@@ -313,3 +313,93 @@ test('未定價、授權不明、日誌頻道和隨機篩選均不呼叫模型',
     assert.equal(count, 0);
     await service.stop();
 });
+
+test('J.1 交錯暫停中止待送文字，重啟後逐層解除，隱私操作不中斷', async t => {
+    const ctx = fixture(t);
+    const start = Promise.withResolvers(), end = Promise.withResolvers();
+    let sent = 0;
+    const make = () => createService(ctx, { prices: { main: price }, request: async () => {
+        start.resolve();
+        await end.promise;
+        return { calls: [send], usage };
+    } });
+    const task = { ...job, handlers: { sendMessage: () => { sent++; } } };
+    const first = make();
+    const result = first.run(task).catch(error => error);
+    await start.promise;
+    const layers = ['kind-chat','channel-2','guild-1','ownerGuild-1','global','provider-openai'];
+    for (const scope of layers) await first.pause(scope, true);
+    end.resolve();
+    await result;
+    assert.equal(sent, 0);
+    await first.stop();
+    const next = make();
+    await next.access.mode('1','3','out');
+    await next.access.erase('1','3',true);
+    assert.equal((await ctx.store.aiChat.read('guild-1')).modes['3'], 'out');
+    for (const scope of layers.reverse()) {
+        await assert.rejects(next.run(task), /paused/);
+        await next.pause(scope, false);
+    }
+    await next.run(task);
+    assert.equal(sent, 1);
+    await next.stop();
+});
+
+test('J.1 跨服滿載、定向取消及重複停止，所有工作均結束', async () => {
+    const queue = createQueue();
+    const jobs = Array.from({ length: 32 }, (_, i) => queue.enqueue({
+        scopes: ['guild-' + (i % 4)], signal: new AbortController().signal
+    }, s => new Promise((_, reject) => s.addEventListener('abort', () => reject(s.reason), { once: true }))));
+    const done = Promise.allSettled(jobs);
+    await Promise.resolve();
+    assert.deepEqual(queue.status(), { active: 2, pending: 20 });
+    queue.cancel('guild-0');
+    assert.equal(queue.status().pending, 15);
+    await Promise.all([queue.stop(), queue.stop()]);
+    const results = await done;
+    assert.equal(results.filter(r => r.reason?.message === 'busy').length, 10);
+    assert.ok(results.every(r => r.status === 'rejected'));
+    assert.deepEqual(queue.status(), { active: 0, pending: 0 });
+});
+
+test('J.1 隔離副本拒絕過期退出、額度、定位、未結、壞檔及封鎖標記', async t => {
+    const { checkAiRestore } = require('../scripts/checkAiRestore');
+    const store = fixture(t).store.aiChat;
+    const old = fixture(t).store.aiChat;
+    const verify = () => checkAiRestore(old.directory, store.directory);
+    for (const db of [store, old]) {
+        await db.write('ledger', { paused: [], entries: {}, archivedTrial: 20 });
+        await db.write('guild-1', { modes: { 2: 'out' } });
+    }
+    assert.equal(await verify(), 2);
+    await assert.rejects(checkAiRestore(store.directory, store.directory), /same/);
+    await old.write('guild-1', { modes: {}, memories: [{ vector: [1] }] });
+    await assert.rejects(verify(), /different/);
+    await old.write('guild-1', { learning: { 3: { items: [{}] } } });
+    await assert.rejects(verify(), /learning/);
+    await old.write('guild-1', await store.read('guild-1'));
+    await old.write('ledger', { paused: [], entries: {} });
+    await assert.rejects(verify(), /different/);
+    await old.write('ledger', { paused: [], entries: { a: { pending: true } } });
+    await assert.rejects(verify(), /pending/);
+    fs.writeFileSync(path.join(old.directory, 'ledger.json'), '{');
+    await assert.rejects(verify(), SyntaxError);
+    await assert.rejects(old.read('ledger'));
+    await assert.rejects(verify(), /unsafe/);
+});
+
+test('J.1 自訂帳務期限仍保留當月、未結、去識別總額和試用累計', async t => {
+    const db = fixture(t).store.aiChat;
+    const time = Date.UTC(2026, 11, 20);
+    const item = { account: '1-2', time: time - 30 * 86400000, month: '2026-11', amount: 12, trial: true };
+    await db.write('ledger', { paused: [], reports: { '2026-10': 3 }, entries: {
+        old: item, open: { ...item, pending: true }, current: { ...item, month: '2026-12' }
+    } });
+    const ledger = createLedger(db, 8, () => time);
+    await ledger.compact({ detailDays: 15, reportMonths: 2 });
+    const state = await db.read('ledger');
+    assert.deepEqual(state.reports, { '2026-11': 12 });
+    assert.equal(state.archivedTrial, 12);
+    assert.deepEqual(Object.keys(state.entries), ['open','current']);
+});

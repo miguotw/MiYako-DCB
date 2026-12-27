@@ -310,3 +310,28 @@ test('I 自訂 3 則或 10 分鐘至少 1 則，保留起點、成功重置且�
     await restarted.tick({ signal });
     assert.equal(f.requests.length, 2);
 });
+
+test('J.1 還原隔離保留指令，不啟動排程或監聽。排程註冊中斷回滾', async t => {
+    const f = fixture(t, 'collect');
+    const create = () => createManifest(f.ctx.config, { live: f.live });
+    const normal = create();
+    f.ctx.config.startup.aiChat.recoveryHold = true;
+    const held = create();
+    assert.equal(held.commands.length, normal.commands.length);
+    assert.deepEqual(held.intents, [require('discord.js').GatewayIntentBits.Guilds]);
+    const before = f.ctx.client.eventNames();
+    await held.start(f.ctx);
+    assert.equal(f.tasks.length, 0);
+    assert.deepEqual(f.ctx.client.eventNames(), before);
+    await held.stop(f.ctx);
+    f.ctx.config.startup.aiChat.recoveryHold = false;
+    const register = f.ctx.scheduler.register;
+    f.ctx.scheduler.register = job => {
+        if (job.name === 'aiChat.learning') throw Error('registration');
+        return register(job);
+    };
+    await assert.rejects(normal.start(f.ctx), /registration/);
+    assert.ok(f.tasks[0].stopped);
+    assert.deepEqual(f.ctx.client.eventNames(), before);
+    await normal.stop(f.ctx);
+});
