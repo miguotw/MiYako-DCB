@@ -2,12 +2,12 @@
 
 const { randomBytes } = require('node:crypto');
 const { PermissionFlagsBits: P } = require('discord.js');
-const { confidence, normalize, rank, unsafe, check } = require('./memory');
+const { belongs, snapshot: memorySnapshot, confidence, normalize, rank, unsafe, check } = require('./memory');
 const { modelRef } = require('./models');
 const { scopes } = require('./ledger');
 const { capture, createReader } = require('./media');
 const diag = require('./diagnostics');
-const { optionsFor } = require('./learningOptions');
+const { optionsFor, active, triggerFor } = require('./learningOptions');
 
 const target = () => 'k' + randomBytes(10).toString('hex');
 function ready(batch, time, settings = {}) {
@@ -38,12 +38,12 @@ function extract(message, media, textEnabled = true) {
 
 function merge(rows, data, source, time, ref) {
     if (unsafe(data.summary) || /我家|我叫|我今天|我的名字|私訊/.test(data.summary)) return;
-    const shared = source.public && data.category === 'culture';
-    let row = rows.find(r => r.shared === shared && (shared || r.sources.some(s => s.channel === source.channel))
+    const shared = false;
+    let row = rows.find(r => belongs(r,source.channel)
         && normalize(r.summary) === normalize(data.summary));
     if (ref) {
         const old = rows.find(r => r.key === ref.key && r.version === ref.version);
-        if (!old || old.pinned || old.curated || old.shared !== shared || (row && row !== old)) return;
+        if (!old || old.pinned || old.curated || !belongs(old,source.channel) || (row && row !== old)) return;
         if (normalize(old.summary) !== normalize(data.summary)) {
             if (!old.sources.every(s => s.kind === 'learn' && s.channel === source.channel && s.author === source.author)) return;
             old.sources = [];
@@ -54,8 +54,9 @@ function merge(rows, data, source, time, ref) {
     if (!row) {
         row = { key: target(), summary: data.summary, shared, category: data.category ?? 'context',
             importance: data.importance ?? 1, confidence: 1 / 3, pinned: false, updated: time, version: 0, sources: [] };
-        if (rows.length >= 300) {
-            const lowest = rows.filter(r => !r.pinned).sort((a,b) => rank(a,time) - rank(b,time))[0];
+        const local = rows.filter(r => belongs(r,source.channel));
+        if (local.length >= 300) {
+            const lowest = local.filter(r => !r.pinned).sort((a,b) => rank(a,time) - rank(b,time))[0];
             if (!lowest || rank(lowest,time) >= rank({ ...row, sources: [source] },time)) return;
             rows.splice(rows.indexOf(lowest), 1);
         }
@@ -78,7 +79,7 @@ function createLearning({ settings, guild, client, service, http, store, now = D
     const channelFor = id => client.channels.cache.get(id);
     const open = id => settings.learningEnabled && !excluded.includes(id) && channelFor(id)?.guildId === guild && usable(channelFor(id));
     const normal = (state, id) => (state.modes[id] ?? 'normal') === 'normal';
-    const valid = (state, id) => state?.channels.includes(id) && optionsFor(state,id).enabled && open(id);
+    const valid = (state, id) => state?.channels.includes(id) && triggerFor(state,id) !== 'mention' && active(state,id) && open(id);
     const update = fn => store.update(key, state => {
         check(state);
         fn(state);
@@ -170,14 +171,14 @@ function createLearning({ settings, guild, client, service, http, store, now = D
         if (invalid.size) await discard(id,invalid);
         if (!rows.size) return;
         const state = await store.read(key);
-        const revision = state.memoryRevision ?? 0;
+        const revision = memorySnapshot(state,id);
         const sources = [...rows.values()];
-        const matches = (state.memories ?? []).filter(r => r.sources.some(s => s.channel === id) && !r.pinned && !r.curated)
+        const matches = (state.memories ?? []).filter(r => belongs(r,id) && !r.pinned && !r.curated)
             .sort((a,b) => b.updated - a.updated).slice(0,10);
         const input = JSON.stringify({ messages: Array.from(rows, ([source, r]) => ({ source, text: r.text,
             attachments: r.files.length ? r.files.map(f => f.image ? 'analyzeImage' : 'readAttachment') : undefined })),
             known: matches.map(r => ({ target: r.key, summary: r.summary })) });
-        const current = value => valid(value,id) && (value.memoryRevision ?? 0) === revision && channelFor(id) === channel
+        const current = value => valid(value,id) && memorySnapshot(value,id) === revision && channelFor(id) === channel
             && value.learning?.[id]?.mode === mode && sources.every(s => normal(value,s.author)
                 && value.learning[id].items.some(i => i.message === s.message && i.author === s.author));
         async function allowed() {
@@ -231,7 +232,7 @@ function createLearning({ settings, guild, client, service, http, store, now = D
                     if (error.isValidationError || active.aborted || !await allowed()) throw error;
                     await save();
                 }
-                diag.info('背景學習完成 處理筆數=' + done.size);
+                diag.info('自主學習完成 處理筆數=' + done.size);
             }
         });
     }
@@ -244,7 +245,7 @@ function createLearning({ settings, guild, client, service, http, store, now = D
             try { await processBatch(id,batch,signal); }
             catch (error) {
                 if (signal.aborted) return;
-                diag.warn('背景學習暫停，保留進度', error);
+                diag.warn('自主學習暫停，保留進度', error);
                 await update(value => {
                     const b = value.learning?.[id];
                     if (b) b.retry = now() + 300000;

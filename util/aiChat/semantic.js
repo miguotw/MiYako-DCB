@@ -3,7 +3,7 @@
 const diag = require('./diagnostics');
 
 const { modelRef } = require('./models');
-const { unsafe, score, visible } = require('./memory');
+const { unsafe, score, visible, belongs, snapshot } = require('./memory');
 
 function unit(values, dimensions) {
     if (!Array.isArray(values) || values.length !== dimensions || !values.every(Number.isFinite)) return null;
@@ -58,14 +58,14 @@ function createSemantic({ settings, store, embed, now = Date.now }) {
         }
         return found;
     }
-    async function search({ guild, channel, query, publicSource, valid, signal }) {
+    async function search({ guild, channel, query, valid, signal }) {
         const read = () => store.read(key(guild));
         signal.throwIfAborted();
         const state = await read();
-        const revision = state?.memoryRevision;
-        const rows = visible(state, channel, publicSource);
+        const revision = snapshot(state,channel);
+        const rows = visible(state, channel);
         if (!rows.length || !await valid()) return [];
-        const vectors = enabled ? indexed(guild, revision, rows) : new Map();
+        const vectors = enabled ? indexed(guild + '-' + channel, revision, rows) : new Map();
         let input;
         if (vectors.size && !unsafe(query)) {
             try {
@@ -80,8 +80,8 @@ function createSemantic({ settings, store, embed, now = Date.now }) {
         signal.throwIfAborted();
         if (!await valid()) return [];
         const latest = await read();
-        if (latest?.memoryRevision !== revision) return [];
-        const results = visible(latest, channel, publicSource).map(row => {
+        if (snapshot(latest,channel) !== revision) return [];
+        const results = visible(latest, channel).map(row => {
             const lexical = score(row.summary, query);
             const vector = vectors.get(row.key);
             const similarity = input && vector ? input.reduce((n, x, i) => n + x * vector[i], 0) : 0;
@@ -96,17 +96,17 @@ function createSemantic({ settings, store, embed, now = Date.now }) {
     async function build(guild, signal, allowed) {
         const state = await store.read(key(guild));
         if (!state?.memories?.length) return false;
-        const revision = state.memoryRevision;
         for (const row of state.memories) {
             if (compatible(row) && typeof row.vector.data === 'string'
                 && row.vector.data.length === 4 * Math.ceil(dimensions * 4 / 3)) continue;
-            if (!row.sources.length || unsafe(row.summary) || !row.sources.every(s => state.channels.includes(s.channel)
+            if (!belongs(row,row.sources[0]?.channel) || unsafe(row.summary) || !row.sources.every(s => state.channels.includes(s.channel)
                 && (state.modes[s.author] ?? 'normal') === 'normal')) continue;
             const channelId = row.sources[0].channel;
+            const revision = snapshot(state,channelId);
             async function valid() {
                 signal.throwIfAborted();
                 const current = await store.read(key(guild));
-                if (!current || current.memoryRevision !== revision || !current.memories.some(r => r.key === row.key && r.version === row.version)) return false;
+                if (!current || snapshot(current,channelId) !== revision || !current.memories.some(r => r.key === row.key && r.version === row.version)) return false;
                 for (const s of row.sources) {
                     if (!current.channels.includes(s.channel) || (current.modes[s.author] ?? 'normal') !== 'normal'
                         || !await allowed(s, provider, signal)) return false;
@@ -124,7 +124,7 @@ function createSemantic({ settings, store, embed, now = Date.now }) {
                 signal.throwIfAborted();
                 if (!current) throw Error('denied');
                 const target = current.memories?.find(r => r.key === row.key);
-                if (target && current.memoryRevision === revision && target.version === row.version
+                if (target && snapshot(current,channelId) === revision && target.version === row.version
                     && target.summary === row.summary && row.sources.every(s => current.channels.includes(s.channel)
                         && (current.modes[s.author] ?? 'normal') === 'normal')) {
                     target.vector = { provider, model, version, dimensions, revision: row.version, data };
@@ -142,7 +142,12 @@ function createSemantic({ settings, store, embed, now = Date.now }) {
         if (!pending.has(guild)) pending.set(guild, build(guild, signal, allowed).finally(() => pending.delete(guild)));
         return pending.get(guild);
     }
-    return { enabled, search, rebuild, expire, invalidate: guild => cache.delete(guild), clear: () => cache.clear(),
+    return { enabled, search, rebuild, expire, invalidate: guild => {
+        for (const k of cache.keys()) if (k.startsWith(guild + '-')) cache.delete(k);
+    }, clear(scope) {
+        if (!scope?.startsWith('channel-')) return cache.clear();
+        for (const k of cache.keys()) if (k.endsWith('-' + scope.slice(8))) cache.delete(k);
+    },
         cached: () => cache.size };
 }
 

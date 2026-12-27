@@ -11,7 +11,7 @@ const persona = require('./persona');
 const { createLiveTools } = require('./liveTools');
 const { scopes } = require('./ledger');
 
-function createLiveChat(context, service, { authorize, maximum, consent, guilds = [], directGuild, group, estimate, now = Date.now, sleep }) {
+function createLiveChat(context, service, { authorize, maximum, consent, guilds = [], triggerFor = () => 'auto', group: supportsGroup, estimate, now = Date.now, sleep }) {
     const { client, config, store, scheduler } = context;
     const settings = config.startup.aiChat;
     const rooms = new Map();
@@ -26,7 +26,7 @@ function createLiveChat(context, service, { authorize, maximum, consent, guilds 
     const root = AbortSignal.any([stop.signal, context.signal]);
 
     const learners = new Map();
-    if (group && settings.memoryEnabled) for (const guild of guilds) {
+    if (supportsGroup && settings.memoryEnabled) for (const guild of guilds) {
         learners.set(guild, createLearning({
             settings, guild, client, service, http: context.http, store: store.aiChat, now, authorize, estimate, usable,
             excluded: [config.log.channel, settings.ownerChannelId]
@@ -60,8 +60,9 @@ function createLiveChat(context, service, { authorize, maximum, consent, guilds 
     function makeRoom(guild, id) {
         return { guild, id, items: [], fresh: new Set(), spam: new Map(), cooldown: 0, due: null };
     }
-    const cache = !group || !consent || !store.aiContext ? null : require('./contextCache').createContextCache({
-        cache: store.aiContext, store: store.aiChat, settings, client, now, signal: root, permitted, consent,
+    const cache = !supportsGroup || !consent || !store.aiContext ? null : require('./contextCache').createContextCache({
+        cache: store.aiContext, store: store.aiChat, settings, client, now, signal: root, permitted,
+        consent: (guild, ...args) => triggerFor(guild, args[0]) !== 'mention' && consent(guild, ...args),
         warn: error => diag.warn('短期上下文快取失敗', error),
         merge(guild, id, data, rows) {
             const room = rooms.get(id) ?? makeRoom(guild, id);
@@ -110,6 +111,9 @@ function createLiveChat(context, service, { authorize, maximum, consent, guilds 
     }
 
     async function flush(room, signal) {
+        const mode = triggerFor(room.guild, room.id);
+        const directGuild = mode === 'mention';
+        const group = supportsGroup && !directGuild;
         const channel = client.channels.cache.get(room.id);
         const items = room.items.slice();
         const fresh = new Set(room.fresh);
@@ -124,7 +128,7 @@ function createLiveChat(context, service, { authorize, maximum, consent, guilds 
             && /^(那|所以|可是|還有|然後|不過|為什麼|真的嗎)/.test(m.text));
         const instruction = settings.memoryEnabled && triggers.some(m => /記住|教你|請記|記得|學起來|撤銷|忘掉|忘記|教導/.test(m.text));
         const priority = instruction || direct || continuation || triggers.some(m => /記住|教你|撤回|收回/.test(m.text));
-        if (group && settings.chatTrigger === 'conversation' && !direct && !continuation && !instruction) return diag.debug('略過 非對話觸發');
+        if (group && mode === 'conversation' && !direct && !continuation && !instruction) return diag.debug('略過 非對話觸發');
         if (!priority && now() < room.cooldown) return diag.debug('略過 冷卻中');
         diag.debug('判定 ' + (direct ? '直接' : instruction ? '教導' : priority ? '延續或撤回' : '一般'));
         const authors = new Set(items.filter(m => !m.self).map(m => m.author));
@@ -186,7 +190,7 @@ function createLiveChat(context, service, { authorize, maximum, consent, guilds 
         }
         const job = {
             ...tools, kind: group && tools.recallRequest ? 'recall' : 'chat', guild: room.guild, channelId: room.id, signal: combined,
-            maximum, ...estimate?.(tools.input), direct, randomTrigger: !priority, authorize: valid, recheck: valid,
+            maximum, ...estimate?.(tools.input, group), direct, randomTrigger: !priority, authorize: valid, recheck: valid,
             persona: persona(client.user.username) + (directGuild ? ' 使用 sendMessage 回覆直接提問，replyTo 可填 null。'
                 : ' 依時間、話題、replyTo 與 speaker 區分交錯對話及同名者。direct 優先，缺前文用 readContext。不適合插話用 staySilent。sendMessage 的 replyTo 填 target 或 null。可用 Unicode 或本服表情，換表情只呼叫一次 setReaction，target 指向原訊息，emoji 填新表情、replace 填舊表情、remove=false。只取消才用 remove=true，新增或取消時 replace 留空。本人明確要求撤回必須用 recallMessage，其他人請自行判斷。只撤可撤的發言，再視情況道歉或更正。附件工具只讀有標記的可用來源，讀不到就說明。沒有長期記憶或教導。'),
             delivered(sent, recipient) {
@@ -258,7 +262,7 @@ function createLiveChat(context, service, { authorize, maximum, consent, guilds 
             diag.debug(edit ? '更新上下文' : '移除上下文');
         }, { quiet: true }).finally(() => active.delete(work));
         active.add(work);
-        if (!directGuild && edit && message.content && message.author?.id === item.author && !item.self) {
+        if (triggerFor(room.guild, room.id) !== 'mention' && edit && message.content && message.author?.id === item.author && !item.self) {
             item.edited = true;
             item.text = message.content;
             item.direct = item.tagged = false;
@@ -269,6 +273,8 @@ function createLiveChat(context, service, { authorize, maximum, consent, guilds 
 
     async function receive(message) {
         const { guildId: guild, channelId, author, channel, content = '', id } = message;
+        const directGuild = triggerFor(guild, channelId) === 'mention';
+        const group = supportsGroup && !directGuild;
         if (root.aborted || !guild || !author || author.bot || author.id === client.user.id || message.webhookId ||
             message.system || (!content?.trim() && (!group || !message.attachments?.size && !(learning && message.stickers?.size))) || !usable(channel) || guild !== channel.guildId || channelId !== channel.id ||
             pending.has(id) || pending.size >= 128 || (content.match(/<@/g)?.length ?? 0) > 4) return;
@@ -296,7 +302,7 @@ function createLiveChat(context, service, { authorize, maximum, consent, guilds 
             if (hits.length >= 5 || room.items.some(m => m.author === author.id && content && m.text === content && time - m.time < 10000)) return diag.debug('略過 洗頻或重複內容');
             room.spam.set(author.id, [...hits, time]);
             for (const [key, times] of room.spam) if (time - times.at(-1) >= 10000) room.spam.delete(key);
-            if (learning && settings.learningEnabled) {
+            if (group && learning && settings.learningEnabled) {
                 try { await learners.get(guild).collect(message, root, () => queued.cancelled); }
                 catch (error) { diag.warn('定位寫入失敗', error); }
                 if (queued.cancelled || root.aborted || rooms.get(channelId) !== room) return;

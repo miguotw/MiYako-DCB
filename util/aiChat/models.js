@@ -41,10 +41,9 @@ function rateAt(price, time) {
 function runtimeOptions(settings, grants = new Map()) {
     if (!modelRef(settings.primaryModel).model) return;
     if (settings.learningEnabled && (!settings.memoryEnabled
-        || !['conversation','auto'].includes(settings.chatTrigger) || !modelRef(settings.fallbackModel).model)) {
-        throw Error('自動學習需開啟群聊、記憶及備用模型');
+        || !modelRef(settings.fallbackModel).model)) {
+        throw Error('自主學習需開啟記憶及備用模型');
     }
-    const group = settings.chatTrigger === 'conversation' || settings.chatTrigger === 'auto';
     const providers = settings.allowedProviders ?? ['deepseek'];
     const prices = Object.fromEntries(names.map(name => [name, Object.create(null)]));
     const rates = [];
@@ -63,7 +62,7 @@ function runtimeOptions(settings, grants = new Map()) {
         prices[ref.provider][ref.model] = { ...rate, local, maximum: Math.ceil(16000 * rate.input) };
     }
     // 群聊預留兩輪觀察、行動、一次替換及一次格式修正，仍由傳輸層限制實際大小。
-    function estimate(input) {
+    function estimate(input, group = true) {
         const bytes = group ? Math.min(48000, Buffer.byteLength(input) + (input.includes('"readAttachment"') ? 40000 : 26000))
             : Math.min(15000, Buffer.byteLength(input) + 8000);
         const imageAllowance = group && input.includes('"analyzeImage"') ? (settings.imageLimit ?? 3) * 1024 : 0;
@@ -71,7 +70,7 @@ function runtimeOptions(settings, grants = new Map()) {
         return { bytes, bound, maximum: bound * (group ? 5 : 2) };
     }
     return {
-        directGuild: !group, group, prices, estimate, guilds: [...grants.keys()],
+        group: true, prices, estimate, guilds: [...grants.keys()],
         consent: (guild, channel, author) => grants.get(guild)?.restoreUsers?.includes(author) === true
             && grants.get(guild).channels.includes(channel) && grants.get(guild).users.includes(author),
         maximum: 2 * Math.max(...rates.map(r => prices[r.provider][r.model].maximum)),

@@ -51,7 +51,7 @@ async function fixture(t, options = {}) {
     const context = { config, client, scheduler, store, signal: new AbortController().signal,
         logger: { error: async text => errors.push(text) } };
     const live = {
-        group: !!options.group, guilds: ['1'], consent: options.cache ? () => true : undefined,
+        triggers: options.triggers, triggerFor: options.triggerFor ?? (() => options.settings?.chatTrigger ?? 'auto'), group: !!options.group, guilds: ['1'], consent: options.cache ? () => true : undefined,
         authorize: async ({ author: id }) => allowed && (!options.group || [author, '4'].includes(id)), now: () => time, random: () => options.random ?? 0,
         maximum: 800, prices: { fake: { maximum: 100, input: 1, output: 2, cached: 1 } },
         sleep: options.sleep ?? (async () => {}),
@@ -329,6 +329,7 @@ test('E.3 正式入口只接收授權成員直接提及，使用 SDK 送出回�
         primaryModel: { provider: 'deepseek', model: 'deepseek-flash' } } });
     await f.chat.stop();
     f.config.commands.about.provider = author;
+    f.state['guild-1'].chatTrigger = 'mention';
     f.state['grant-1'] = { users: [author], channels: ['2'] };
     f.context.store.aiChat.listKeys = async () => Object.keys(f.state);
     const calls = [];
@@ -846,4 +847,27 @@ test('J.1.1 延續只限原對象未滿 30 秒，自主接話不繼承冷卻，�
         }
         assert.equal(f.requests.length, expected);
     }
+});
+
+test('分服接話模式即時生效，切換後不再沿用先前上下文', async t => {
+    const triggers = new Map();
+    const f = await fixture(t, { group: true, triggers, triggerFor: (_guild,channel) => triggers.get(channel) ?? 'auto' });
+    await f.post('舊訊息');
+    f.service.setTrigger('2','mention');
+    await f.post('略過');
+    await f.run();
+    assert.equal(f.requests.length, 0);
+    await f.post('<@' + f.client.user.id + '> 直接提及', { mentions: { users: new Set([f.client.user.id]) } });
+    await f.run();
+    assert.equal(f.requests.length,1);
+    assert.doesNotMatch(JSON.stringify(f.requests),/舊訊息|略過|台灣美食/);
+    f.service.setTrigger('2','conversation');
+    await f.post('普通對話');
+    await f.run();
+    assert.equal(f.requests.length,1);
+    f.service.setTrigger('2','auto');
+    await f.post('新對話');
+    await f.run();
+    assert.equal(f.requests.length,2);
+    assert.doesNotMatch(JSON.stringify(f.requests[1]),/直接提及|普通對話/);
 });

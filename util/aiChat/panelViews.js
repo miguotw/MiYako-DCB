@@ -1,12 +1,11 @@
 'use strict';
 
-const { MessageFlags, ComponentType: T, ButtonStyle: B, ChannelType } = require('discord.js');
+const { escapeMarkdown, MessageFlags, ComponentType: T, ButtonStyle: B } = require('discord.js');
 const { modelRef, labels } = require('./models');
 const { period, policy } = require('./ledger');
 
-const reports = { privacy: '隱私疑慮', controls: '面板操作異常', other: '其他 AI 問題' };
 const modes = { normal: '正常參與', live: '僅參與即時對話', out: '完全退出' };
-const kinds = { chat: '接話', learn: '背景學習', teach: '教導', recall: '撤回', reaction: '反應', cleanup: '整理', embedding: '向量' };
+const kinds = { chat: '接話', learn: '自主學習', teach: '教導', recall: '撤回', reaction: '反應', cleanup: '整理', embedding: '向量' };
 const row = (...components) => ({ type: T.ActionRow, components });
 const button = (custom_id, label, style = B.Secondary) => ({ type: T.Button, label, custom_id, style });
 const money = n => 'US$' + (n / 1e6).toFixed(6);
@@ -31,10 +30,90 @@ function panel(color, title, sections, footer, ...rows) {
     };
 }
 
-function modeLabel(settings) {
-    const trigger = { conversation: '提及、回覆及延續', auto: '含自主接話' }[settings.chatTrigger] ?? '僅 @Bot';
-    return '授權成員 · ' + trigger;
+const divider = () => ({ type: T.Separator, divider: true });
+const textBlock = content => ({ type: T.TextDisplay, content });
 
+function learningView(color, user, { notice, select, toggle, options, status, count, settings, duration, time }) {
+    const mention = '<@' + user.id + '>';
+    const name = user.username ?? 'MiYako';
+    const title = escapeMarkdown(name);
+    const sources = [
+        '**學習來源說明**',
+        '- 文字與預覽：一般文字、自訂表情名稱、貼圖名稱及網址預覽的標題與描述',
+        '- 提及 ' + title + ' 的附件：標記 ' + mention + ' 的訊息中的圖片、文字檔及影片縮圖',
+        '- 未提及 ' + title + ' 的附件：未標記 ' + mention + ' 的訊息中的圖片、文字檔及影片縮圖',
+        options.previews === false && '> 舊頻道目前排除網址預覽，關閉再開啟此類即可納入。'
+    ].filter(Boolean).join('\n');
+    const progress = [
+        '**學習進度 (' + status + ')**',
+        '> 累計達到任一門檻後，系統會在下一輪檢查時評估是否開始學習。',
+        '- 待學習訊息：`' + count + ' 則`',
+        '- 數量門檻：`' + settings.learningMessageCount + ' 則`',
+        '- 時間門檻：`' + duration + ' (且至少需 ' + settings.learningMinMessages + ' 則)`'
+    ].join('\n');
+    const channel = [
+        notice, '**目前頻道**',
+        '> 變更來源會清除本頻道待學習的訊息定位，保留已收錄的記憶。',
+        '> 關閉所有來源會停止本頻道的自主學習。'
+    ].filter(Boolean).join('\n');
+    return panel(color, title + ' 自主學習設定',
+        ['選擇 ' + mention + ' 在指定頻道可以學習的內容。', sources, progress], '更新於 ' + stamp(time),
+        divider(), textBlock(channel), select, row(toggle('text','文字與預覽',options.text),
+            toggle('tagged','提及 ' + name + ' 的附件',options.tagged),
+            toggle('untagged','未提及 ' + name + ' 的附件',options.untagged)));
+}
+
+function memoryView(color, user, { notice, all, channel, total, index, size, searching, entry, select, navigation, actions, clear, time }) {
+    const instructions = [
+        '**功能說明**',
+        '- 保護：避免選取的記憶被自動淘汰或由自主學習改寫，再次點擊可解除保護',
+        '- 編輯：修改選取的記憶內容',
+        '- 刪除：確認後移除選取的記憶',
+        '- 清空本頻道記憶：確認後移除本頻道所有記憶（含已保護的記憶）及待學習訊息定位'
+    ].join('\n');
+    const summary = [notice,
+        '**目前頻道**\n- 狀態：`已收錄 ' + all.length + ' 筆` | `已保護 ' + all.filter(m => m.pinned).length + ' 筆`'
+    ].filter(Boolean).join('\n');
+    const page = total ? ' (第 ' + (Math.floor(index / size) + 1) + '/' + Math.ceil(total / size) + ' 頁)' : '';
+    const list = '**記憶清單' + page + '**' + (searching ? '\n- 搜尋結果：`' + total + ' 筆`' : '');
+    const content = entry ? [
+        '**記憶內容**', '```\n' + entry.summary.replace(/`(?=`)/g, '`\u200b') + '\n```',
+        '- 狀態：`' + (entry.sources[0].kind === 'learn' ? '自主學習' : '成員教導') +
+            '` | `' + (entry.pinned ? '已保護' : '未保護') + '`'
+    ].join('\n') : (searching ? '沒有符合的記憶。' : '本頻道尚未收錄記憶。');
+    return panel(color, escapeMarkdown(user.username ?? 'MiYako') + ' 群體記憶設定',
+        ['查看及管理 <@' + user.id + '> 在指定頻道收錄的群體記憶。', instructions, summary], '更新於 ' + stamp(time),
+        channel, divider(), textBlock(list), ...(select ? [select] : []), navigation,
+        divider(), textBlock(content), actions, divider(), clear);
+}
+
+const triggers = {
+    mention: ['僅限提及', '只回應直接標記 @Bot 的對話'],
+    conversation: ['對話延續', '也回應對 {name} 的回覆及延續話題'],
+    auto: ['自主接話', '也可主動加入一般對話']
+};
+
+function triggerView(color, user, notice, select, buttons, now) {
+    const mention = '<@' + user.id + '>';
+    const name = escapeMarkdown(user.username ?? 'MiYako');
+    const intro = '選擇 ' + mention + ' 在指定頻道參與對話的方式。';
+    const descriptions = [
+        '**模式介紹**',
+        ...Object.values(triggers).map(([label, text]) =>
+            '- ' + label + '：' + text.replace('@Bot', mention).replace('{name}', () => name))
+    ].join('\n');
+    const channel = [
+        notice, '**目前頻道**',
+        '> 切換模式會清空本頻道的短期上下文。',
+        '> 選擇「僅限提及」也會暫停自主學習與上下文恢復，並清除待學習訊息定位。'
+    ].filter(Boolean).join('\n');
+    return panel(color, name + ' 接話模式設定',
+        [intro, descriptions, channel], '更新於 ' + stamp(now), select, buttons);
+}
+
+function modeLabel(state, channel) {
+    if (!channel || !state?.channels.includes(channel)) return '接話模式依頻道設定';
+    return '接話模式：' + triggers[require('./learningOptions').triggerFor(state, channel)][0];
 }
 
 function summarize(ledger, settings, health, now, verified = new Set()) {
@@ -79,15 +158,16 @@ function summarize(ledger, settings, health, now, verified = new Set()) {
     const resetHint = alarms.includes('日額用完') ? ' · 日額重置 ' + stamp(reset)
         : alarms.some(a => ['月額用完','僅剩撤回專款'].includes(a)) ? ' · 月額重置 ' + stamp(monthly) : '';
     const retry = recovery.length ? '，' + (Math.min(...recovery) > now ? stamp(Math.min(...recovery)) : '下一次請求') + '可重試' : '';
-    return { unresolved, mode: modeLabel(settings), pendingTotal: unresolved.length,
+    return { unresolved, mode: '接話模式由各伺服器設定', pendingTotal: unresolved.length,
         pendingAmount: unresolved.reduce((sum, e) => sum + e.amount, 0), entries, day, now, paused: ledger?.paused ?? [], budget, amount, unknown, failures, fallback, requests,
-        alarms, retry: retry + resetHint, providers, chatProviders: refs.filter(r => r.model).map(r => r.provider),
+        alarms, reset, monthly, retryNotice: retry, retry: retry + resetHint, providers, chatProviders: refs.filter(r => r.model).map(r => r.provider),
         models: [...refs, embedding].map(({ model, key, provider }, index) =>
             !model ? '未設定' : labels[provider] + ' ・ ' + model + (ledger?.paused?.includes('provider-' + provider)
                 || (index === 2 && ledger?.paused?.includes('kind-embedding')) ? '（已暫停）' : health.has(key) ? '（故障）' : verified.has(key) ? '（正常）' : '（未確認）')) };
 }
 
-function guildView(color, guild, state, stats, token, unavailable = [], status = '即時聊天尚未開放', memory = false, settings = {}, names = new Map()) {
+function guildView(color, guild, state, stats, token, unavailable = [], memory = false, settings = {}, names = new Map(), candidates = [], page = 0, { username = 'MiYako', id: botId }) {
+    const name = escapeMarkdown(username);
     const entries = stats.entries.filter(e => e.account.split('-')[0] === guild && e.count);
     const count = (kind, channel) => {
         const items = entries.filter(e => e.kind === kind && (!channel || e.channel === channel));
@@ -98,34 +178,53 @@ function guildView(color, guild, state, stats, token, unavailable = [], status =
     const paused = stats.paused.includes('guild-' + guild);
     const managed = stats.paused.includes('ownerGuild-' + guild);
     const global = stats.paused.includes('global') || (stats.chatProviders.length > 0 && stats.chatProviders.every(p => stats.paused.includes('provider-' + p)));
-    function progress(channel) {
-        if (settings.learningEnabled && !require('./learningOptions').optionsFor(state,channel).enabled) return ' · 自動學習已關閉';
-        const batch = state.learning?.[channel];
-        if (!batch) return settings.learningEnabled ? ' · 自動學習已開啟' : '';
-        const due = require('./learning').ready(batch, stats.now, settings);
-        const status = batch.retry > stats.now ? '退避中' : due ? '已達門檻' : '累積中';
-        return ' · ' + '自動學習' + ' ' + batch.items.length + ' 則（' + status + '）';
-    }
-    const lines = state.channels.map(c => '<#' + c + '>　接話 ' + count('chat', c).join('／') +
-        ' · 學習 ' + count('learn', c).join('／') + progress(c) + (unavailable.includes(c) ? ' · 無法存取' : ''));
+    const { triggerFor } = require('./learningOptions');
+    const code = text => '`' + text + '`';
+    const lines = state.channels.map(c => '- <#' + c + '>：' + [
+        triggers[triggerFor(state,c)][0] + ' ' + count('chat', c).join('/') + ' 則',
+        '已學習 ' + count('learn', c).join('/') + ' 則'
+    ].map(code).join(' | ') + (state.learning?.[c]?.retry > stats.now ? ' · 自主學習退避中' : '') +
+        (unavailable.includes(c) ? ' · 無法存取' : ''));
     const prefix = 'ai_admin:' + token + ':';
-    const select = (action, placeholder) => row({ type: T.ChannelSelect, channel_types: [ChannelType.GuildText],
-        custom_id: prefix + action, placeholder, min_values: 1, max_values: 1 });
-    return panel(color, 'AI 群友管理', [
-        [[paused && '本服暫停', managed && '擁有者已暫停本服', global && '全域或供應商暫停', status].filter(Boolean).join(' · '),
-        stats.alarms.filter(a => !/預算|未結/.test(a)).join('、') + stats.retry,
+    const pages = Math.max(1, Math.ceil(candidates.length / 25));
+    const select = (action, placeholder, options, empty) => row({
+        type: T.StringSelect, custom_id: prefix + action, disabled: !options.length,
+        placeholder: options.length ? placeholder : empty,
+        options: options.length ? options : [{ label: empty, value: 'empty' }]
+    });
+    const full = state.channels.length >= 3;
+    const available = full ? [] : candidates.slice(page * 25, page * 25 + 25);
+    return panel(color, name + ' AI 群友管理', [
+        ['讓 <@' + botId + '> 在指定頻道參與對話。\n你可以為每個頻道設定接話模式、自主學習來源，並管理群體記憶。',
+        [paused && '本服暫停', managed && '擁有者已暫停本服', global && '全域或供應商暫停'].filter(Boolean).join(' · '),
+        stats.alarms.filter(a => !/預算|未結/.test(a)).join('、') + stats.retryNotice,
         stats.paused.filter(s => s.startsWith('kind-')).map(s => kinds[s.slice(5)] + '暫停').join('、'),
         ].filter(Boolean).join('\n'),
-        ['**啟用頻道（' + state.channels.length + '/3）**', ...(lines.length ? lines : ['尚未啟用頻道'])].join('\n'),
-        ['**使用額度（今日／本月）**', '接話｜' + d + '/50 ・ ' + m + '/1,000',
-            '背景學習｜' + bd + '/3 ・ ' + bm + '/75', '> 啟用後，該頻道將停止關鍵字回應。移除面板不影響頻道設定。'].join('\n')
-    ], '台灣時間每日及每月 1 日 04:00 重置 ・ 更新於 ' + stamp(stats.now), select('add', '啟用文字頻道'), select('remove', '移除指定頻道…'),
-    ...(settings.learningEnabled && state.channels.length ? [row({ type: T.StringSelect, custom_id: prefix + 'learning',
-        placeholder: '選擇頻道設定自動學習…', options: state.channels.map(id => ({
-            label: ('#' + (names.get(id) || id)).slice(0,100), value: id
-        })) })] : []),
-    row(button(prefix + (paused ? 'resume' : 'pause'), paused ? '恢復本服' : '暫停本服', B.Primary),
-        button(prefix + 'refresh', '重新整理'), button(prefix + 'reports', '問題回報'), ...(memory ? [button(prefix + 'memories', '群體記憶')] : []), button(prefix + 'delete', '移除面板…', B.Danger)));
+        ['**已啟用頻道 (今日/本月)**', '> 最多可以啟用 3 個頻道', ...(lines.length ? lines : ['尚未啟用頻道'])].join('\n'),
+        ['**已使用額度 (今日/本月)**', '- 對話：' + code(d + '/50') + ' | ' + code(m + '/1,000'),
+            '- 學習：' + code(bd + '/3') + ' | ' + code(bm + '/75')].join('\n')
+    ], '更新於 ' + stamp(stats.now),
+    { type: T.Separator, divider: true },
+    { type: T.TextDisplay, content: ['**距額度重置**',
+        '- 今日：將於 ' + stamp(stats.reset) + ' 後重置', '- 本月：將於 ' + stamp(stats.monthly) + ' 後重置'].join('\n') },
+    { type: T.Separator, divider: true },
+    { type: T.TextDisplay, content: '**頻道設定**\n> 本功能與「關鍵字回應」不相容，啟用後將停用該頻道的「關鍵字回應」功能。' },
+    select('add', '選擇啟用文字頻道' + (pages > 1 ? '（' + (page + 1) + '/' + pages + '）' : ''), available,
+        full ? '已達 3 個頻道上限' : '沒有可啟用的文字頻道'),
+    ...(!full && pages > 1 ? [row(
+        { ...button(prefix + 'page-' + (page - 1), '上一頁'), disabled: page === 0 },
+        { ...button(prefix + 'page-' + (page + 1), '下一頁'), disabled: page + 1 >= pages })] : []),
+    select('remove', '移除已啟用的頻道', state.channels.map(id => ({
+        label: ('#' + (names.get(id) || id)).slice(0,100), value: id
+    })), '尚未啟用頻道'),
+    row(
+        { ...button(prefix + 'trigger', '接話模式設定'), disabled: !state.channels.length },
+        ...(settings.learningEnabled ? [{ ...button(prefix + 'learning', '自主學習設定'), disabled: !state.channels.length }] : []),
+        ...(memory ? [{ ...button(prefix + 'memories', '群體記憶設定'), disabled: !state.channels.length }] : []),
+    ),
+    { type: T.Separator, divider: true },
+    row(button(prefix + (paused ? 'resume' : 'pause'), paused ? '恢復本服' : '暫停本伺服器', B.Primary),
+        button(prefix + 'refresh', '重新整理')));
 }
 
 function personalView(color, token, mode, status = '正式聊天與教導尚未開放。', memory = false, notice) {
@@ -133,12 +232,10 @@ function personalView(color, token, mode, status = '正式聊天與教導尚未�
     return panel(color, '我的 AI 隱私', [
         ...(notice ? [notice] : []),
         '**目前模式**：' + modes[mode] + '\n切換模式會保留既有資料。',
-        '**正常參與**｜參與即時對話與群體學習\n**僅參與即時對話**｜' + (memory ? '自然教導不保存，可右鍵「教導 AI」單次確認' : '不參與自動學習') + '\n**完全退出**｜不參與對話或學習'
+        '**正常參與**｜參與即時對話與自主學習\n**僅參與即時對話**｜' + (memory ? '自然教導不保存，可右鍵「教導 AI」單次確認' : '不參與自主學習') + '\n**完全退出**｜不參與對話或學習'
     ], status,
         row(...Object.entries(modes).map(([key, label]) => button(prefix + key, label, key === mode ? B.Primary : B.Secondary))),
-        row(...(memory ? [button(prefix + 'memories', '我的教導')] : []), button(prefix + 'erase', '僅刪除我的資料…', B.Danger), button(prefix + 'leave', '刪除並退出學習…', B.Danger)),
-        row({ type: T.StringSelect, custom_id: prefix + 'report', placeholder: '向本服管理員匿名回報（僅記錄類別）',
-            options: Object.entries(reports).map(([value, label]) => ({ value, label })) }));
+        row(...(memory ? [button(prefix + 'memories', '我的教導')] : []), button(prefix + 'erase', '僅刪除我的資料…', B.Danger), button(prefix + 'leave', '刪除並退出學習…', B.Danger)));
 }
 
 function ownerView(color, stats, total, channels, queue, token) {
@@ -184,4 +281,4 @@ function details(stats) {
         + (value.missing ? ' · 用量不詳' : ' · 輸入／輸出／快取 ' + [value.input, value.output, value.cached].join('／')))];
 }
 
-module.exports = { modeLabel, reports, summarize, guildView, ownerView, personalView, details, modes, kinds, card, button, row };
+module.exports = { learningView, memoryView, triggerView, panel, stamp, triggers, modeLabel, summarize, guildView, ownerView, personalView, details, modes, kinds, card, button, row };

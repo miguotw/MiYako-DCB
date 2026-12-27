@@ -47,7 +47,7 @@ test('H 同義命中、精準優先、先隔離、查詢不落盤、30 分鐘釋
     assert.equal(row.vector.revision, row.version);
     states['guild-1'].memories.push({ key: 'k3', summary: '甜點聚會規則', version: 1, sources: row.sources });
     assert.equal((await index.search(search))[0].target, 'k3');
-    assert.equal(index.cached(), 1);
+    assert.equal(index.cached(), 2);
     advance(1800000);
     index.expire();
     assert.equal(index.cached(), 0);
@@ -64,7 +64,7 @@ test('H 編輯、刪除與重建交錯，並行只建一次，舊記憶不復活
     const first = index.rebuild('1', signal, allow);
     const second = index.rebuild('1', signal, allow);
     await started;
-    await memory.manage('1','delete',{ target: 'k1', version: 1 });
+    await memory.manage('1','delete',{ channel: '2', target: 'k1', version: 1 });
     release([1,0]);
     assert.deepEqual(await Promise.all([first, second]), [false, false]);
     assert.equal(calls, 1);
@@ -72,7 +72,7 @@ test('H 編輯、刪除與重建交錯，並行只建一次，舊記憶不復活
     const f = fixture(async () => [1,0]);
     await f.index.rebuild('1', signal, allow);
     await f.index.search(search);
-    await f.memory.manage('1','edit',{ target: 'k1', version: 1 }, null, '新摘要');
+    await f.memory.manage('1','edit',{ channel: '2', target: 'k1', version: 1 }, null, '新摘要');
     assert.equal(f.index.cached(), 0);
     assert.equal((await f.memory.read('1')).memories[0].vector, undefined);
 });

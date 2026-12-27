@@ -81,3 +81,14 @@ test('H.2 同步及非同步日誌異常不改變工作結果，延遲回呼不�
     assert.equal(result, 42);
     assert.notEqual(await later, entries[0].eventId);
 });
+
+test('J.1.4 AI 日誌共用指定符號，已有狀態符號時不重複', async () => {
+    const { logger, entries } = capture();
+    logger.aiChatEmoji = '🌟';
+    await diag.trace(logger, '測試', () => {
+        diag.info('執行');
+        diag.warn('⚠️ 警告');
+    });
+    assert.match(entries[1].line, /^🌟 \[AI\] trace=/);
+    assert.match(entries[2].line, /^\[AI\] .*⚠️ 警告/);
+});

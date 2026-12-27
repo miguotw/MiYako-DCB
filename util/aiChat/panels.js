@@ -2,14 +2,15 @@
 
 const diag = require('./diagnostics');
 
-const { optionsFor, defaults } = require('./learningOptions');
+const { belongs, snapshot } = require('./memory');
+const { optionsFor, defaults, triggerFor, active } = require('./learningOptions');
 const { pauseScopes } = require('./providers');
 
 const { randomBytes } = require('node:crypto');
 const { ComponentType, ChannelType, PermissionFlagsBits: P, MessageFlags, ButtonStyle, ModalBuilder,
     ActionRowBuilder, TextInputBuilder, TextInputStyle } = require('discord.js');
 const { createReplyTools } = require('../../core/Reply');
-const { modeLabel, reports, summarize, guildView, ownerView, personalView, details, modes, kinds, card, button, row } = require('./panelViews');
+const { triggerView, learningView, memoryView, panel, triggers, modeLabel, summarize, guildView, ownerView, personalView, details, modes, kinds, card, button, row } = require('./panelViews');
 
 const nonce = () => randomBytes(9).toString('hex');
 const stale = '操作已過期或無效，請重新開啟面板。';
@@ -36,6 +37,7 @@ function createPanels(context, service, now = Date.now) {
     const { infoReply, validationReply } = createReplyTools(config);
     const sessions = new Map();
     const locks = new Map();
+    const pages = new Map();
     const rendered = new Map();
     function invalidatePersonal(i) {
         for (const [key, s] of sessions) {
@@ -100,7 +102,7 @@ function createPanels(context, service, now = Date.now) {
         return loc;
     }
 
-    async function guildPayload(guild, token, stats) {
+    async function guildPayload(guild, token, stats, panelId) {
         const state = await store.read('guild-' + guild) ?? { channels: [] };
         const unavailable = [];
         const names = new Map();
@@ -113,7 +115,16 @@ function createPanels(context, service, now = Date.now) {
             if (!metadata) unavailable.push(id);
             else names.set(id, metadata.name);
         }
-        return guildView(color, guild, state, stats, token, unavailable, modeLabel(settings, guild), settings.memoryEnabled, settings, names);
+        // 常駐訊息的選項對旁觀者也可見，受限頻道只顯示 ID。
+        const publicName = c => c?.guild.roles?.everyone &&
+            c.permissionsFor(c.guild.roles.everyone)?.has(P.ViewChannel) ? c.name : null;
+        for (const id of names.keys()) names.set(id, publicName(client.channels.cache.get(id)));
+        const candidates = [...client.channels.cache.values()]
+            .filter(c => c.id !== panelId && !excluded.includes(c.id) && !state.channels.includes(c.id) && usable(c, guild))
+            .map(c => ({ label: ('#' + (publicName(c) || c.id)).slice(0,100), value: c.id }));
+        const page = Math.min(pages.get(guild) ?? 0, Math.max(0, Math.ceil(candidates.length / 25) - 1));
+        pages.set(guild, page);
+        return guildView(color, guild, state, stats, token, unavailable, settings.memoryEnabled, settings, names, candidates, page, client.user);
     }
 
     async function setup(i) {
@@ -124,12 +135,12 @@ function createPanels(context, service, now = Date.now) {
         check(!state?.channels.includes(channel.id), '請先移除此頻道的 AI 聊天設定。');
         const old = await locator(guild);
         const token = nonce();
-        await replace(guild, channel, await guildPayload(guild, token, await readStats()), token, old);
+        await replace(guild, channel, await guildPayload(guild, token, await readStats(), channel.id), token, old);
         return infoReply(i, '已建立管理面板。舊面板已失效。');
     }
 
     async function refresh(guild, loc, stats, force, signal = context.signal) {
-        const payload = await guildPayload(guild, loc.token, stats);
+        const payload = await guildPayload(guild, loc.token, stats, loc.channel);
         const signature = JSON.stringify(payload).replace(/更新於 <t:\d+:R>/g, '');
         if (!force && rendered.get(guild)?.signature === signature && now() - rendered.get(guild).at < 900000) return;
         const current = await messageAt(loc);
@@ -138,52 +149,104 @@ function createPanels(context, service, now = Date.now) {
         rendered.set(guild, { signature, at: now() });
     }
 
-    async function learningPanel(i, loc, token, action) {
-        check(settings.learningEnabled && loc?.message && loc.guild === i.guildId);
-        const key = 'guild-' + i.guildId;
-        let target;
-        if (action === 'learning') {
-            check(loc.token === token && loc.message === i.message?.id && loc.channel === i.channelId);
-            target = i.values?.[0];
+    function available(i, state) {
+        return (state?.channels ?? []).filter(id => {
+            const c = client.channels.cache.get(id);
+            return c?.guildId === i.guildId && c.permissionsFor(i.member)?.has([P.ViewChannel, P.ReadMessageHistory]);
+        });
+    }
+
+    function picker(i, state, channel, customId) {
+        const options = available(i,state).map(value => ({
+            label: ('#' + (client.channels.cache.get(value)?.name || value)).slice(0,100), value, default: channel === value
+        }));
+        check(options.some(o => o.default), '目前沒有可管理的 AI 頻道。');
+        return row({ type: ComponentType.StringSelect, custom_id: customId, placeholder: '選擇頻道', options });
+    }
+
+    async function settingsPanel(i, loc, token, action) {
+        const guild = i.guildId;
+        const key = 'guild-' + guild;
+        const learning = action === 'learning' || action.startsWith('learn-');
+        const type = learning ? 'learning' : 'trigger';
+        const prefix = learning ? 'learn-' : 'trigger-';
+        check(loc?.message && loc.guild === guild && (!learning || settings.learningEnabled));
+        let state = await store.read(key);
+        const levels = Object.keys(triggers);
+        let channel, notice;
+        if (action === type) {
+            check(!i.values && loc.token === token && loc.message === i.message?.id && loc.channel === i.channelId);
+            channel = available(i,state)[0];
         } else {
-            const sessionData = consume(i, token, 'learning');
-            target = sessionData.target;
-            const field = action.slice(6);
-            check(loc.token === sessionData.panel && Object.hasOwn(defaults, field));
-            await store.update(key, state => {
-                check(state?.channels.includes(target));
-                const options = optionsFor(state, target);
-                check(JSON.stringify(options) === sessionData.snapshot, '設定已被其他管理員變更，請重新選擇頻道。');
-                const next = { ...options, [field]: !options[field] };
-                if (field === 'text') delete next.previews;
-                state.learningOptions ??= {};
-                state.learningOptions[target] = next;
-                if (state.learning) delete state.learning[target];
-                return state;
-            });
-            revision++;
-            await refresh(i.guildId, loc, await readStats(), true);
+            const saved = consume(i, token, type);
+            check(saved.panel === loc.token);
+            let field = action.slice(prefix.length);
+            channel = field === 'pick' ? i.values?.[0] : saved.channel;
+            check(available(i,state).includes(channel));
+            if (field !== 'pick') {
+                check(!i.values && Object.hasOwn(learning ? defaults : triggers,field));
+                const version = current => current?.channelVersions?.[channel] ?? 0;
+                if (!learning && saved.version === version(state)) {
+                    const index = levels.indexOf(triggerFor(state,channel));
+                    check(levels.indexOf(field) >= index);
+                    if (index > 0 && field === levels[index]) field = levels[index - 1];
+                }
+                if (saved.version !== version(state)) {
+                    notice = '其他管理員已變更設定，已載入最新設定，請重新選擇。';
+                } else if (learning || triggerFor(state,channel) !== field) {
+                    await messageAt(loc);
+                    state = await store.update(key, current => {
+                        check(current?.channels.includes(channel) && version(current) === saved.version);
+                        current.channelVersions ??= {};
+                        current.channelVersions[channel] = saved.version + 1;
+                        if (learning) {
+                            const options = optionsFor(current,channel);
+                            options[field] = !options[field];
+                            if (field === 'text') delete options.previews;
+                            current.learningOptions ??= {};
+                            current.learningOptions[channel] = options;
+                        } else {
+                            current.chatTriggers ??= {};
+                            current.chatTriggers[channel] = field;
+                        }
+                        if ((learning || field === 'mention') && current.learning) delete current.learning[channel];
+                        return current;
+                    });
+                    if (!learning) service.setTrigger(channel,field);
+                    revision++;
+                    await refresh(guild, loc, await readStats(), true);
+                }
+            }
         }
-        const state = await store.read(key);
-        check(state?.channels.includes(target), '請選擇已啟用 AI 的文字頻道。');
-        const options = optionsFor(state, target);
-        const id = session(i, { type: 'learning', panel: loc.token, target, snapshot: JSON.stringify(options) });
-        const toggle = (field, name) => button('ai_admin:' + id + ':learn-' + field,
-            name + (options[field] ? ' · 開' : ' · 關'), options[field] ? ButtonStyle.Success : ButtonStyle.Secondary);
-        return i.editReply(card(color, '自動學習設定', [
-            '<#' + target + '>　' + (options.enabled ? '自動學習已開啟' : '自動學習已關閉'),
-            '文字與預覽包含一般文字、自訂表情名稱、貼圖名稱、網址預覽標題與描述。' +
-                (options.previews === false ? '舊頻道目前排除網址預覽，關閉再開啟此類即可納入。' : ''),
-            '附件包含圖片、文字檔及影片縮圖，依訊息是否明確提及 Bot 分開設定。',
-            '切換會清除本頻道待學習定位，保留已收錄記憶。仍受成員授權及隱私設定限制。'
-        ], row(toggle('enabled','自動學習')), row(toggle('text','文字與預覽'),
-            toggle('tagged','提及 Bot 的附件'), toggle('untagged','未提及 Bot 的附件'))));
+        check(channel && available(i,state).includes(channel), '目前沒有可管理的 AI 頻道。');
+        const id = session(i, { type, panel: loc.token, channel, version: state.channelVersions?.[channel] ?? 0 });
+        const base = 'ai_admin:' + id + ':' + prefix;
+        const select = picker(i,state,channel,base + 'pick');
+        const toggle = (field, name, on) => button(base + field, name, on ? ButtonStyle.Success : ButtonStyle.Secondary);
+        const mode = triggerFor(state,channel);
+        if (!learning) {
+            const index = levels.indexOf(mode);
+            const controls = levels.map((field, i) => ({
+                ...toggle(field,triggers[field][0],i <= index), disabled: i < index
+            }));
+            return i.editReply(triggerView(color, client.user, notice, select, row(...controls), now()));
+        }
+        const options = optionsFor(state,channel);
+        const batch = state.learning?.[channel];
+        const minutes = settings.learningIntervalMinutes;
+        const duration = minutes % 60 === 0 ? minutes / 60 + ' 小時' : minutes + ' 分鐘';
+        const time = now();
+        const status = mode === 'mention' ? '僅限提及，已暫停' : !active(state,channel) ? '已關閉'
+            : batch?.retry > time ? '退避中' : batch && require('./learning').ready(batch,time,settings) ? '已達門檻' : '累積中';
+        return i.editReply(learningView(color, client.user, {
+            notice, select, toggle, options, status, count: batch?.items.length ?? 0, settings, duration, time
+        }));
     }
 
     async function admin(i, token, action) {
         const guild = i.guildId;
         const loc = await locator(guild);
-        if (action === 'learning' || action?.startsWith('learn-')) return learningPanel(i, loc, token, action);
+        if (['trigger','learning'].includes(action) || /^(trigger|learn)-/.test(action)) return settingsPanel(i, loc, token, action);
         let target;
         if (action === 'confirm') {
             const s = consume(i, token, 'admin');
@@ -191,27 +254,20 @@ function createPanels(context, service, now = Date.now) {
         } else {
             check(loc?.message === i.message?.id && loc?.channel === i.channelId);
             target = i.values?.[0];
-            if (action === 'remove' || action === 'delete') {
+            if (action === 'remove') {
                 check(loc?.token === token && loc.guild === guild);
-                if (action === 'remove') check((await store.read('guild-' + guild))?.channels.includes(target));
+                check((await store.read('guild-' + guild))?.channels.includes(target));
                 const confirm = session(i, { type: 'admin', token, action, target });
-                return i.editReply(card(color, '確認操作', action === 'delete' ? '只移除面板，頻道設定與服務狀態不變。'
-                    : '停止 <#' + target + '> 的 AI 功能，恢復原關鍵字規則，保留既有資料。',
+                return i.editReply(card(color, '確認操作', '停止 <#' + target + '> 的 AI 功能，恢復原關鍵字規則，保留既有資料。',
                 row(button('ai_admin:' + confirm + ':confirm', '確認移除', ButtonStyle.Danger))));
             }
         }
         check(loc?.message && loc.token === token && loc.guild === guild);
-        const msg = await messageAt(loc);
-        if (action === 'reports') {
-            const counts = await store.read('reports-' + guild);
-            return i.editReply(card(color, '本服匿名回報累計', Object.entries(reports)
-                .map(([key, label]) => label + '　' + (counts?.[key] ?? 0)).join('\n')));
-        }
-        if (action === 'delete') {
-            await msg.delete();
-            await store.write('panel-' + guild, {});
-            rendered.delete(guild);
-            return infoReply(i, '已移除面板，頻道設定不變。');
+        await messageAt(loc);
+        if (/^page-\d{1,3}$/.test(action)) {
+            pages.set(guild, Number(action.slice(5)));
+            await refresh(guild, loc, await readStats(), true);
+            return infoReply(i, '已切換頻道清單。');
         }
         if (action === 'add' || action === 'remove') {
             const channels = (await store.read('guild-' + guild))?.channels ?? [];
@@ -223,7 +279,7 @@ function createPanels(context, service, now = Date.now) {
             } else check(channels.includes(target));
             await service.access.channel(guild, target, action === 'add');
             for (const [key, pending] of sessions) {
-                if (pending.type === 'admin' && pending.guild === guild && pending.target === target) sessions.delete(key);
+                if (pending.guild === guild && (pending.channel === target || pending.target === target)) sessions.delete(key);
             }
         } else if (action === 'pause' || action === 'resume') {
             await service.pause('guild-' + guild, action === 'pause');
@@ -246,16 +302,6 @@ function createPanels(context, service, now = Date.now) {
                 await service.access.erase(i.guildId, i.user.id, s.operation === 'leave');
                 return personal(i, null, null, '已清除可識別的個人使用紀錄，保留隱私選擇及去識別帳務。');
             }
-            if (action === 'report') {
-                const category = i.values?.[0];
-                check(Object.hasOwn(reports, category));
-                await store.update('reports-' + i.guildId, value => {
-                    const counts = value ?? {};
-                    counts[category] = (counts[category] ?? 0) + 1;
-                    return counts;
-                });
-                return personal(i, null, null, '已匿名記錄問題類別，供本服管理員查閱。');
-            }
             if (action === 'erase' || action === 'leave') {
                 const key = session(i, { type: 'self', mode, operation: action });
                 return i.editReply(card(color, '確認刪除', '清除本人可識別的使用紀錄，保留去識別帳務。' +
@@ -267,7 +313,7 @@ function createPanels(context, service, now = Date.now) {
             mode = action;
             invalidatePersonal(i);
         }
-        return i.editReply(personalView(color, session(i, { type: 'self', mode }), mode, modeLabel(settings, i.guildId) + (settings.memoryEnabled ? ' · 右鍵教導每日共 5 次' : ' · 教導尚未開放'), settings.memoryEnabled, notice));
+        return i.editReply(personalView(color, session(i, { type: 'self', mode }), mode, modeLabel(state,i.channelId) + (settings.memoryEnabled ? ' · 右鍵教導每日共 5 次' : ' · 教導尚未開放'), settings.memoryEnabled, notice));
     }
 
     async function ownerRoom() {
@@ -411,9 +457,29 @@ function createPanels(context, service, now = Date.now) {
             if (action === 'memories') s = { type, page: 0, query: '', mode };
             else check(s.memory);
         }
-        const visible = r => r.sources.some(src => mine ? src.author === i.user.id
-            : client.channels.cache.get(src.channel)?.permissionsFor(i.member)?.has([P.ViewChannel, P.ReadMessageHistory]));
-        const rows = (data.memories ?? []).filter(r => visible(r) && r.summary.toLowerCase().includes(s.query.toLowerCase()));
+        if (!mine) {
+            const loc = await locator(guild);
+            if (action === 'memories') {
+                s.panel = token;
+                s.channel = available(i,data)[0];
+            }
+            check(loc?.token === s.panel);
+            if (action === 'mChannel') {
+                s.channel = i.values?.[0];
+                s.query = '';
+                s.page = 0;
+                action = 'memories';
+            }
+            check(s.channel && available(i,data).includes(s.channel), '目前沒有可管理的 AI 頻道。');
+        }
+        const visible = r => mine ? belongs(r,r.sources[0]?.channel) && r.sources.some(src => src.author === i.user.id) : belongs(r,s.channel);
+        let all = (data.memories ?? []).filter(visible);
+        if (action === 'mAll') {
+            s.query = '';
+            s.page = 0;
+            return render(all);
+        }
+        const rows = all.filter(r => r.summary.toLowerCase().includes(s.query.toLowerCase()));
         const selected = rows.find(r => r.key === s.target);
         if (action === 'mSearch' || action === 'mEdit') {
             check(!mine);
@@ -439,25 +505,33 @@ function createPanels(context, service, now = Date.now) {
             check(index >= 0 && s.options?.some(o => o.key === target && o.version === rows[index].version));
             s.page = index;
         } else if (action === 'mPrev') s.page = Math.floor(s.page / size) * size - size;
-        else if (action === 'mNext') s.page = Math.floor(s.page / size) * size + size;
-        else if (action === 'mReset' || action === 'mRoom') {
-            check(!mine && selected && selected.version === s.version);
-            const channel = action === 'mRoom' ? selected.sources[0].channel : null;
-            const key = session(i, { ...s, channel, revision: data.memoryRevision ?? 0, reset: true });
-            return i.editReply(card(color, '確認清空記憶', channel ? '將移除 <#' + channel + '> 的全部來源，包含釘選。' : '將清空本服所有記憶，包含釘選及未顯示項目。',
-                row(button(prefix + key + ':mConfirm', '確認清空', ButtonStyle.Danger), button(prefix + key + ':mBack', '取消'))));
+        else if (action === 'mNext') {
+            const next = Math.floor(s.page / size) * size + size;
+            if (next < rows.length) s.page = next;
+        }
+        else if (action === 'mDelete' || action === 'mRoom') {
+            check(!mine && all.length);
+            const reset = action === 'mRoom';
+            check(reset ? s.revision === snapshot(data,s.channel) : selected && selected.version === s.version);
+            const key = session(i, { ...s, confirm: reset ? 'reset' : 'delete' });
+            return i.editReply(card(color, reset ? '確認清空記憶' : '確認刪除記憶',
+                '<#' + s.channel + '>　' + (reset ? '清空本頻道全部 ' + all.length + ' 筆記憶，包含已保護的記憶及待學習訊息定位。'
+                    : '刪除 1 筆記憶：' + selected.summary),
+                row(button(prefix + key + ':mConfirm', reset ? '確認清空' : '確認刪除', ButtonStyle.Danger),
+                    button(prefix + key + ':mBack', '取消'))));
         } else if (action !== 'memories' && action !== 'mBack') {
-            const op = { mSubmit: 'edit', mPin: 'pin', mDelete: 'delete', mRevoke: 'revoke', mConfirm: 'reset' }[action];
+            const op = { mSubmit: 'edit', mPin: 'pin', mRevoke: 'revoke', mConfirm: s.confirm }[action];
             check(op && (mine ? op === 'revoke' : op !== 'revoke'));
-            check(op === 'reset' ? s.reset : selected && selected.version === s.version);
+            check(op === 'reset' || (selected && selected.version === s.version));
             if (op === 'edit') check(s.form === 'mEdit');
             await service.memory.manage(guild, op, s, mine ? i.user.id : null, op === 'edit' ? i.fields.getTextInputValue('value').trim() : undefined);
-            service.invalidate('guild-' + guild);
+            service.invalidate('channel-' + (s.channel ?? selected.sources[0].channel));
             const latest = await service.memory.read(guild);
-            const filtered = latest.memories.filter(r => visible(r) && r.summary.toLowerCase().includes(s.query.toLowerCase()));
+            all = latest.memories.filter(visible);
+            const filtered = all.filter(r => r.summary.toLowerCase().includes(s.query.toLowerCase()));
             const position = filtered.findIndex(r => r.key === s.target);
             if (position >= 0) s.page = position;
-            const labels = { edit: '已更新摘要', pin: selected?.pinned ? '已解除釘選' : '已釘選',
+            const labels = { edit: '已更新摘要',
                 delete: '已刪除記憶', revoke: '已撤銷你的貢獻', reset: '已清空指定範圍' };
             return render(filtered, labels[op]);
         }
@@ -468,25 +542,36 @@ function createPanels(context, service, now = Date.now) {
             const start = Math.floor(s.page / size) * size;
             const items = list.slice(start, start + size);
             const options = items.map(({ key, version }) => ({ key, version }));
-            const key = prefix + session(i, { type, mode, page: s.page, query: s.query, options, memory: true, target: r?.key, version: r?.version }) + ':';
+            const key = prefix + session(i, { type, mode, channel: s.channel, panel: s.panel,
+                revision: mine ? undefined : snapshot({ channels: [s.channel], memories: all },s.channel), page: s.page, query: s.query, options, memory: true, target: r?.key, version: r?.version }) + ':';
             const controls = [];
-            if (start) controls.push(button(key + 'mPrev', '上一頁'));
-            if (start + size < list.length) controls.push(button(key + 'mNext', '下一頁'));
-            if (!mine) controls.push(button(key + 'mSearch', '搜尋'));
+            if (start || !mine) controls.push({ ...button(key + 'mPrev', '上一頁'), disabled: !start });
+            if (start + size < list.length || !mine) controls.push({ ...button(key + 'mNext', '下一頁'), disabled: start + size >= list.length });
+            if (!mine) controls.push(button(key + 'mSearch', '搜尋'), { ...button(key + 'mAll', '清除搜尋'), disabled: !s.query });
             if (mine) controls.push(button(key + 'home', '返回隱私設定'));
             if (mine && r) controls.push(button(key + 'mRevoke', '撤銷我的貢獻', ButtonStyle.Danger));
-            return i.editReply(card(color, mine ? '我的教導' : '群體記憶',
-                [notice, ...(r ? [(s.page + 1) + '／' + list.length + ' ・ ' + (r.shared ? '群體文化' : '<#' + r.sources[0].channel + '>') +
-                    (r.pinned ? ' ・ 已釘選' : ''), r.summary] : ['沒有符合的記憶。'])].filter(Boolean),
-                ...(r ? [row({ type: ComponentType.StringSelect, custom_id: key + 'mPick',
-                    placeholder: mine ? '選擇我的教導' : '選擇群體記憶',
-                    options: items.map((item, index) => ({
-                        label: (start + index + 1) + ' ・ ' + Array.from(item.summary.trim()).slice(0, 45).join(''),
-                        value: item.key, default: item === r
-                    })) })] : []),
-                ...(controls.length ? [row(...controls)] : []),
-                ...(!mine && r ? [row(button(key + 'mEdit', '編輯'), button(key + 'mPin', r.pinned ? '解除釘選' : '釘選'),
-                    button(key + 'mDelete', '刪除', ButtonStyle.Danger)), row(button(key + 'mRoom', '清空來源頻道…'), button(key + 'mReset', '清空全服…'))] : [])));
+            const select = r && row({ type: ComponentType.StringSelect, custom_id: key + 'mPick',
+                placeholder: mine ? '選擇我的教導' : '選擇群體記憶',
+                options: items.map((item, index) => {
+                    const number = start + index + 1;
+                    const prefix = mine ? number + ' ・ ' : String(number).padStart(2,'0') + '. ';
+                    return { label: prefix + Array.from(item.summary.trim()).slice(0,45).join(''),
+                        value: item.key, default: item === r };
+                }) });
+            if (mine) return i.editReply(panel(color, '我的教導',
+                [notice, ...(r ? [(s.page + 1) + '／' + list.length + ' ・ <#' + r.sources[0].channel + '>' +
+                    (r.pinned ? ' ・ 已保護' : ''), r.summary] : ['沒有符合的記憶。'])].filter(Boolean), null,
+                ...(select ? [select] : []), row(...controls)));
+            return i.editReply(memoryView(color, client.user, {
+                notice, all, channel: picker(i,data,s.channel,key + 'mChannel'), total: list.length,
+                index: s.page, size, searching: !!s.query, entry: r, select, navigation: row(...controls),
+                actions: row(
+                    { ...button(key + 'mPin', '保護', r?.pinned ? ButtonStyle.Success : ButtonStyle.Secondary), disabled: !r },
+                    { ...button(key + 'mEdit', '編輯'), disabled: !r },
+                    { ...button(key + 'mDelete', '刪除', ButtonStyle.Danger), disabled: !r }),
+                clear: row({ ...button(key + 'mRoom', '清空本頻道記憶', ButtonStyle.Danger), disabled: !all.length }),
+                time: now()
+            }));
         }
     }
 

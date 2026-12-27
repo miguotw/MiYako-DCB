@@ -597,12 +597,13 @@ function modelEntry({ provider, model, tools = true, vision, input = 1, cached =
 }
 
 test('正式 AI 模組缺省停用，舊位置、驗收選項、錯誤引用及重複模型拒絕啟動', () => {
-    for (const variant of ['absent','old','trial','live','mode','collect','alias','duplicate','empty','missing','budget','enabled']) {
+    for (const variant of ['absent','emoji','old','trial','live','mode','collect','alias','duplicate','empty','missing','budget','enabled']) {
         const documents = createValidConfigDocuments();
         const ai = documents['configModules.yml'].aiChat;
         ai.enabled = true;
         documents['secrets.yml'].deepseek.apiKey = 'synthetic-key';
         if (variant === 'absent') delete documents['configModules.yml'].aiChat;
+        ai.emoji = variant === 'emoji' ? {} : '🌟';
         if (variant === 'old') documents['config.yml'].aiChat = {};
         if (variant === 'trial') ai.trialGuildId = '123456789012345678';
         if (variant === 'live') ai.liveUserIds = [];
@@ -619,6 +620,7 @@ test('正式 AI 模組缺省停用，舊位置、驗收選項、錯誤引用及�
             else {
                 const config = loadConfig();
                 assert.equal(config.startup.aiChat.enabled, variant === 'enabled');
+                assert.equal(config.startup.aiChat.emoji, variant === 'enabled' ? '🌟' : '🤖');
                 assert.equal(config.startup.aiChat.monthlyUsd, 8);
                 assert.equal(require('../core/sendLog').createLogTools(config).sanitizeLogText('synthetic-key'), '[已遮罩]');
             }
@@ -656,7 +658,7 @@ test('正式模組各組邊界值、學習相依性及共用別名', () => {
         [{ learningMode: 'auto' }, false], [{ learningMode: 'collect' }, false],
         [{ learningChannels: ['bad'] }, false], [{ learningMedia: 'yes' }, false], [{ learningMedia: true }, false],
         [{ learningEnabled: true }, false],
-        [{ learningEnabled: true, memoryEnabled: true, chatTrigger: 'auto' }, true],
+        [{ learningEnabled: true, memoryEnabled: true }, true], [{ chatTrigger: 'auto' }, false],
         [{ recoveryHold: true }, true], [{ recoveryHold: 'true' }, false],
         [{ memoryEnabled: 'true' }, false], [{ memoryEnabled: true }, true],
         [{ imageLimit: 11 }, false], [{ documentLimit: 10001 }, false], [{ imageLimit: 1, documentLimit: 10 }, true],

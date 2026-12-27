@@ -112,7 +112,7 @@ test('I 首次依啟用時間，成功後清除定位，獨立來源強化、撤
     assert.equal(f.batch().items.length,0);
     const first = f.state().memories[0];
     assert.equal(first.confidence,1/3);
-    assert.ok(first.shared);
+    assert.equal(first.shared,false);
     assert.equal(f.requests.length,1);
     first.vector = { revision: first.version };
     await f.fill(20,'5');
@@ -190,7 +190,7 @@ test('I manifest 接收、編輯、成員離開、頻道刪除及停止清理', 
     assert.deepEqual(f.ctx.client.eventNames(),[]);
 });
 
-test('I 受限頻道不可升級共用、獨立提及及釘選衝突不覆寫', async t => {
+test('I 受限頻道不可升級共用、獨立提及及保護衝突不覆寫', async t => {
     const f = fixture(t);
     f.channel.permissionsFor = () => ({ has: () => false });
     await f.fill(20);
@@ -369,4 +369,19 @@ test('舊頻道不自動擴大範圍，停用後不再建立批次', async t => 
     await f.learn.sync();
     await f.fill(1);
     assert.equal(f.batch(), undefined);
+});
+
+test('J.1.7 三來源全關或舊版總開關停用時不累積，其他頻道的僅提及不影響本頻道', async t => {
+    const f = fixture(t);
+    for (const options of [{ text: false, tagged: false, untagged: false }, { enabled: false, text: true, tagged: true }]) {
+        f.state().learningOptions[2] = options;
+        await f.learn.sync();
+        await f.fill(1);
+        assert.equal(f.state().learning?.[2],undefined);
+    }
+    f.state().chatTriggers = { 3: 'mention', 2: 'auto' };
+    f.state().learningOptions[2] = { text: true, tagged: false, untagged: false };
+    await f.learn.sync();
+    await f.fill(1);
+    assert.equal(f.batch().items.length,1);
 });

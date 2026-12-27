@@ -25,7 +25,7 @@ function createManifest(config, { live } = {}) {
         : createReplyTools(config).validationReply(interaction, hold ? 'AI 資料還原隔離中，暫停操作。請聯絡擁有者。' : 'AI 管理功能尚未就緒。', { ephemeral: true });
     const admin = createFeature({
         name: 'aiChat', scope: 'admin',
-        intents: listen ? live.directGuild ? [GatewayIntentBits.GuildMessages] : [GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent] : [],
+        intents: listen ? [GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent] : [],
         command: {
             data: new SlashCommandBuilder().setName('ai-chat').setDescription('AI 群友管理')
                 .addSubcommand(sub => sub.setName('setup').setDescription('建立或重建 AI 群友管理面板')
@@ -38,7 +38,8 @@ function createManifest(config, { live } = {}) {
         async initializer(_client, context) {
             if (hold) return;
             let chat, task, indexTask, learnTask;
-            const service = createService(context, { ...live, invalidate: scope => chat?.invalidate(scope) });
+            const triggers = new Map();
+            const service = createService(context, { ...live, triggers, invalidate: scope => chat?.invalidate(scope) });
             try {
                 const controller = createPanels(context, service);
                 task = context.scheduler.register({
@@ -53,14 +54,21 @@ function createManifest(config, { live } = {}) {
                             if (Array.isArray(grant?.users) && Array.isArray(grant.channels)) grants.set(key.slice(6), grant);
                         }
                     }
-                    chat = createLiveChat(context, service, injected ?? runtimeOptions(config.startup.aiChat, grants));
+                    const options = injected ?? runtimeOptions(config.startup.aiChat, grants);
+                    for (const guild of options.guilds ?? []) {
+                        const state = await context.store.aiChat.read('guild-' + guild);
+                        for (const channel of state?.channels ?? []) {
+                            triggers.set(channel, require('../../util/aiChat/learningOptions').triggerFor(state, channel));
+                        }
+                    }
+                    chat = createLiveChat(context, service, { ...options, triggerFor: (_guild, channel) => triggers.get(channel) ?? 'auto' });
                 }
                 if (chat?.learning) {
                     await chat.learning.sync();
                     if (config.startup.aiChat.learningEnabled) {
                         learnTask = context.scheduler.register({
                             name: 'aiChat.learning', intervalMs: 60000, timeoutMs: 180000, immediate: true,
-                            run: job => diag.trace(context.logger, '背景學習', () => chat.learning.tick(job), { quiet: true })
+                            run: job => diag.trace(context.logger, '自主學習', () => chat.learning.tick(job), { quiet: true })
                         });
                     }
                 }

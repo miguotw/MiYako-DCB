@@ -11,7 +11,7 @@ const { candidates, priceFor, rateAt } = require('./models');
 const { createProvider, createSdkRequest } = require('./provider');
 const { decide } = require('./tools');
 
-function createService(context, { now = Date.now, prices = {}, request, random = Math.random, invalidate = () => {} } = {}) {
+function createService(context, { now = Date.now, prices = {}, triggers = new Map(), request, random = Math.random, invalidate = () => {} } = {}) {
     const config = context.config.startup.aiChat;
     const store = context.store.aiChat;
     const ledger = createLedger(store, config.monthlyUsd, now);
@@ -28,13 +28,20 @@ function createService(context, { now = Date.now, prices = {}, request, random =
     function cancel(scope) {
         queue.cancel(scope);
         embeddings.cancel(scope);
-        semantic.clear();
+        semantic.clear(scope);
         invalidate(scope);
     }
     const access = createAccess(store, {
         now, excluded: [config.ownerChannelId, context.config.log.channel],
-        cancel: (guild, channel) => cancel(channel ? 'channel-' + channel : 'guild-' + guild)
+        cancel: (guild, channel) => {
+            if (channel) triggers.delete(channel);
+            cancel(channel ? 'channel-' + channel : 'guild-' + guild);
+        }
     });
+    function setTrigger(channel, mode) {
+        triggers.set(channel, mode);
+        cancel('channel-' + channel);
+    }
     async function pause(scope, value) {
         await ledger.pause(scope, value);
         if (value) cancel(scope);
@@ -156,7 +163,7 @@ function createService(context, { now = Date.now, prices = {}, request, random =
         await Promise.all([queue.stop(), embeddings.stop()]);
         semantic.clear();
     }
-    return { run, pause, access, invalidate, semantic, compact: () => ledger.compact(config), memory: createMemory(store, config, now, semantic.invalidate), queueStatus, stop, health: provider.health, verified: provider.verified };
+    return { run, pause, access, setTrigger, invalidate, semantic, compact: () => ledger.compact(config), memory: createMemory(store, config, now, semantic.invalidate), queueStatus, stop, health: provider.health, verified: provider.verified };
 }
 
 module.exports = { createService };

@@ -5,6 +5,7 @@ function createLogger(config) {
     const { sendLog } = createLogTools(config);
     let client = null;
     return {
+        aiChatEmoji: config.startup?.aiChat?.emoji,
         attachClient(value) { client = value; },
         info(message, details) { return sendLog(client, message, 'INFO', details?.error); },
         warn(message, details) { return sendLog(client, message, 'WARN', details?.error); },

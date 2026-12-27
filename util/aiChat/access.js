@@ -31,7 +31,10 @@ function createAccess(store, { now = Date.now, cancel, excluded = [] }) {
             if (enabled && !channels.has(target)) {
                 state.learningOptions ??= {};
                 state.learningOptions[target] = { ...defaults };
+                state.chatTriggers ??= {};
+                state.chatTriggers[target] = 'auto';
             }
+            if (!enabled && state.chatTriggers) delete state.chatTriggers[target];
             if (!enabled && state.learningOptions) delete state.learningOptions[target];
             if (enabled) channels.add(target);
             else channels.delete(target);

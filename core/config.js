@@ -133,13 +133,13 @@ const modelDefinition = strictObject({
     && (provider === 'deepseek' || r.offPeakFactor === 1));
 
 const aiModule = strictObject({
+    emoji: emoji('aiChat.emoji').default('🤖'),
     enabled: z.boolean().default(false),
     ownerChannelId: snowflake('aiChat.ownerChannelId').optional(),
     maintenance: strictObject({
         recoveryHold: z.boolean().default(false)
     }).prefault({}),
     chat: strictObject({
-        trigger: z.enum(['mention', 'conversation', 'auto']).default('mention'),
         auto: strictObject({
             triggerPercent: z.int().min(0).max(100).default(50),
             cooldownSeconds: z.int().nonnegative().max(2147483).default(60)
@@ -210,9 +210,9 @@ const aiModule = strictObject({
     };
     return {
         enabled: value.enabled,
+        emoji: value.emoji,
         ownerChannelId: value.ownerChannelId,
         recoveryHold: value.maintenance.recoveryHold,
-        chatTrigger: value.chat.trigger,
         autoTriggerPercent: value.chat.auto.triggerPercent,
         autoCooldownSeconds: value.chat.auto.cooldownSeconds,
         contextLimit: value.chat.context.limit,

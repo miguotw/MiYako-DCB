@@ -17,6 +17,7 @@ function prune(state, remove) {
     for (const row of state.memories ?? []) {
         const kept = row.sources.filter(s => !remove(s, row));
         if (kept.length !== row.sources.length) {
+            if (new Set(row.sources.map(s => s.channel)).size > 1) row.mixed = true;
             row.sources = kept;
             row.confidence = confidence(row);
             delete row.vector;
@@ -38,10 +39,16 @@ function score(text, query) {
     for (let n = 1; n < b.length; n++) if (a.includes(b.slice(n - 1, n + 1))) grams.add(b.slice(n - 1, n + 1));
     return Math.min(99, grams.size);
 }
-function visible(state, channel, publicSources) {
+// 舊版混合來源摘要無法安全拆分，禁止在任一頻道使用。
+function belongs(row, channel) {
+    return !row.mixed && row.sources.length > 0 && row.sources.every(s => s.channel === channel);
+}
+function visible(state, channel) {
     if (!state?.channels.includes(channel)) return [];
-    return (state.memories ?? []).filter(r => r.sources.some(s => state.channels.includes(s.channel)
-        && (s.channel === channel || (r.shared && s.public && publicSources(s.channel)))));
+    return (state.memories ?? []).filter(r => belongs(r, channel));
+}
+function snapshot(state, channel) {
+    return JSON.stringify(visible(state, channel).map(r => [r.key, r.version]));
 }
 
 function createMemory(store, settings, now = Date.now, invalidate = () => {}) {
@@ -59,9 +66,9 @@ function createMemory(store, settings, now = Date.now, invalidate = () => {}) {
         invalidate(guild);
         return updated;
     }
-    async function search(guild, channel, query, publicSources) {
+    async function search(guild, channel, query) {
         const state = await read(guild);
-        return visible(state, channel, publicSources)
+        return visible(state, channel)
             .map(r => ({ target: r.key, summary: r.summary, version: r.version, score: score(r.summary, query) }))
             .filter(r => r.score).sort((a,b) => b.score - a.score).slice(0, 5);
     }
@@ -69,17 +76,17 @@ function createMemory(store, settings, now = Date.now, invalidate = () => {}) {
         const { guild, channel, author, message, revision, once } = source;
         check(!unsafe(data.summary), '摘要可能包含敏感資料或指令，未收錄。');
         await change(guild, state => {
-            check(state.channels.includes(channel) && (state.memoryRevision ?? 0) === revision);
+            check(state.channels.includes(channel) && (typeof revision === 'string' ? snapshot(state,channel) : state.memoryRevision ?? 0) === revision);
             check((state.modes[author] ?? 'normal') === (once ? 'live' : 'normal'));
             const batch = state.learning?.[channel];
             if (batch) batch.items = batch.items.filter(i => i.message !== message);
-            const shared = !!source.public && data.category === 'culture';
+            const shared = false;
             const rows = state.memories;
-            let row = rows.find(r => r.shared === shared && (shared || r.sources.some(s => s.channel === channel))
+            let row = rows.find(r => belongs(r, channel)
                 && normalize(r.summary) === normalize(data.summary));
             if (previous) {
                 const old = rows.find(r => r.key === previous.target);
-                check(old && old.version === previous.version && old.sources.every(s => s.author === author && s.channel === channel),
+                check(old && belongs(old,channel) && old.version === previous.version && old.sources.every(s => s.author === author && s.channel === channel),
                     '有其他獨立來源，保留原值，請交由管理員確認。');
                 check(!row || row === old);
                 row = old;
@@ -92,8 +99,9 @@ function createMemory(store, settings, now = Date.now, invalidate = () => {}) {
                 row = { key: 'k' + randomBytes(10).toString('hex'), summary: data.summary, shared,
                     category: data.category ?? 'context', confidence: 1, importance: data.importance ?? 2,
                     pinned: false, sources: [], version: 0, updated: now() };
-                if (rows.length >= 300) {
-                    const lowest = rows.filter(r => !r.pinned).sort((a,b) => rank(a, now()) - rank(b, now()))[0];
+                const local = visible(state, channel);
+                if (local.length >= 300) {
+                    const lowest = local.filter(r => !r.pinned).sort((a,b) => rank(a, now()) - rank(b, now()))[0];
                     check(lowest && rank(lowest, now()) < rank(row, now()), '記憶已滿，保留原有內容。');
                     rows.splice(rows.indexOf(lowest), 1);
                 }
@@ -110,19 +118,18 @@ function createMemory(store, settings, now = Date.now, invalidate = () => {}) {
     async function manage(guild, action, ref, user, text) {
         await change(guild, state => {
             if (action === 'reset') {
-                check(!user && ref.revision === (state.memoryRevision ?? 0));
-                if (ref.channel && state.learning) delete state.learning[ref.channel];
-                else if (!ref.channel) delete state.learning;
-                prune(state, s => !ref.channel || s.channel === ref.channel);
+                check(!user && state.channels.includes(ref.channel) && ref.revision === snapshot(state,ref.channel));
+                if (state.learning) delete state.learning[ref.channel];
+                state.memories = state.memories.filter(r => !belongs(r,ref.channel));
                 return;
             }
             const row = state.memories.find(r => r.key === ref.target);
-            check(row && row.version === ref.version);
+            check(row && row.version === ref.version && (user || (state.channels.includes(ref.channel) && belongs(row,ref.channel))));
             if (user) check(action === 'revoke' && row.sources.some(s => s.author === user));
             if (action === 'delete' || action === 'revoke') {
                 prune(state, (s,r) => r === row && (!user || s.author === user));
             } else if (action === 'pin') {
-                check(row.pinned || state.memories.filter(r => r.pinned).length < Math.floor(3 * settings.pinPercent), '釘選已達上限。');
+                check(row.pinned || visible(state,row.sources[0].channel).filter(r => r.pinned).length < Math.floor(3 * settings.pinPercent), '已達本頻道的記憶保護上限。');
                 row.pinned = !row.pinned;
                 row.version++;
             } else {
@@ -154,4 +161,4 @@ function createMemory(store, settings, now = Date.now, invalidate = () => {}) {
     return { read, save, manage, search, sweep, change };
 }
 
-module.exports = { confidence, normalize, rank, visible, score, createMemory, prune, unsafe, check };
+module.exports = { belongs, snapshot, confidence, normalize, rank, visible, score, createMemory, prune, unsafe, check };
