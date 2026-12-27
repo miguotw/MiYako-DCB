@@ -72,6 +72,8 @@ function createLedger(store, monthlyUsd, now = Date.now) {
         const account = id(guild) + (kind === 'teach' ? '-' + id(user) : '');
         const state = await change(state => {
             const providers = job.providers ?? ['openai'];
+            if (kind === 'learn' && job.commit && Object.values(state.entries).some(item =>
+                item.kind === kind && item.account === account && item.pending)) throw Error('reservation');
             const available = providers.filter(p => !state.paused.includes('provider-' + p));
             if (!available.length || scopes(job).some(s => state.paused.includes(s))) throw new Error('paused');
             let trialSpent = state.archivedTrial ?? 0;

@@ -148,6 +148,18 @@ aiChat:
   documentLimit: 5000
   # 主動教導及群體記憶。僅在聊天名單全員同意保存摘要及來源後開啟，需重新發布測試服指令。
   memoryEnabled: false
+  # 背景學習。off 停止並清除待處理定位，collect 僅驗證定位與門檻，active 由備用模型審核。切換模式不沿用測試定位。
+  learningMode: "off"
+  # 每頻道累積多少則合格訊息即可學習（1～300），不需等待時間門檻。
+  learningMessageCount: 100
+  # 自啟用或上次成功學習起算的分鐘數（正整數），1440 為 24 小時。
+  learningIntervalMinutes: 1440
+  # 達到時間門檻時至少要有幾則合格訊息（1～300）。沒有訊息不呼叫模型。
+  learningMinMessages: 20
+  # 已取得背景學習授權的文字頻道 ID 字串清單（最多 3 個），仍須在 AI 面板啟用。空清單不收集。
+  learningChannels: []
+  # 另獲授權後才可開啟。允許學習 Discord 網址預覽摘要及明確標記 Bot 的當則附件，仍由模型決定是否讀取附件。
+  learningMedia: false
   # 每服可釘選的記憶比例（整數百分比 0～100）。每服容量 300 筆時，30 代表最多 90 筆。
   pinPercent: 30
   # 自動整理群體記憶的間隔（天，正整數）。

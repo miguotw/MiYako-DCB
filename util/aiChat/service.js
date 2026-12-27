@@ -134,6 +134,10 @@ function createService(context, { now = Date.now, prices = {}, trial, request, r
                     };
                 }
                 const result = await decide({ ...job, handlers, ask, signal });
+                if (job.kind === 'learn' && job.commit) {
+                    signal.throwIfAborted();
+                    await job.commit(signal);
+                }
                 if (background || job.kind === 'teach') counted = true;
                 return result;
             } finally {

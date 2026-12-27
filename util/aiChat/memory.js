@@ -9,11 +9,16 @@ const stale = '資料已變更或無權操作，請重新查詢。';
 function check(value, message = stale) {
     if (!value) throw Object.assign(Error(message), { isValidationError: true });
 }
+function confidence(row) {
+    return row.sources.some(s => s.kind !== 'learn') ? 1
+        : Math.min(1, new Set(row.sources.map(s => s.author)).size / 3);
+}
 function prune(state, remove) {
     for (const row of state.memories ?? []) {
         const kept = row.sources.filter(s => !remove(s, row));
         if (kept.length !== row.sources.length) {
             row.sources = kept;
+            row.confidence = confidence(row);
             delete row.vector;
             row.version++;
             row.updated = Math.max(0, ...kept.map(s => s.time));
@@ -66,6 +71,8 @@ function createMemory(store, settings, now = Date.now, invalidate = () => {}) {
         await change(guild, state => {
             check(state.channels.includes(channel) && (state.memoryRevision ?? 0) === revision);
             check((state.modes[author] ?? 'normal') === (once ? 'live' : 'normal'));
+            const batch = state.learning?.[channel];
+            if (batch) batch.items = batch.items.filter(i => i.message !== message);
             const shared = !!source.public && data.category === 'culture';
             const rows = state.memories;
             let row = rows.find(r => r.shared === shared && (shared || r.sources.some(s => s.channel === channel))
@@ -94,6 +101,7 @@ function createMemory(store, settings, now = Date.now, invalidate = () => {}) {
             }
             if (!row.sources.some(s => s.author === author && s.channel === channel)) {
                 row.sources.push({ author, channel, message, time: now(), public: !!source.public, kind: source.kind });
+                row.confidence = confidence(row);
                 row.updated = now();
                 row.version++;
             }
@@ -103,6 +111,8 @@ function createMemory(store, settings, now = Date.now, invalidate = () => {}) {
         await change(guild, state => {
             if (action === 'reset') {
                 check(!user && ref.revision === (state.memoryRevision ?? 0));
+                if (ref.channel && state.learning) delete state.learning[ref.channel];
+                else if (!ref.channel) delete state.learning;
                 prune(state, s => !ref.channel || s.channel === ref.channel);
                 return;
             }
@@ -118,6 +128,7 @@ function createMemory(store, settings, now = Date.now, invalidate = () => {}) {
             } else {
                 check(action === 'edit' && !unsafe(text), '請輸入安全的群體知識摘要。');
                 row.summary = text;
+                row.curated = true;
                 row.version++;
             }
         });
@@ -129,11 +140,11 @@ function createMemory(store, settings, now = Date.now, invalidate = () => {}) {
         if (time - (state.checked ?? 0) < 3600000) return;
         await change(guild, current => {
             current.checked = time;
+            prune(current, s => time - s.lost >= 30 * DAY);
             for (const row of current.memories) for (const s of row.sources) {
                 if (current.channels.includes(s.channel) && available(s.channel)) delete s.lost;
                 else s.lost ??= time;
             }
-            prune(current, s => time - s.lost >= 30 * DAY);
             if (time - (current.cleaned ?? 0) >= settings.cleanupDays * DAY) {
                 current.cleaned = time;
                 current.memories = current.memories.filter(r => r.pinned || rank(r, time) >= 0.5);
@@ -143,4 +154,4 @@ function createMemory(store, settings, now = Date.now, invalidate = () => {}) {
     return { read, save, manage, search, sweep, change };
 }
 
-module.exports = { visible, score, createMemory, prune, unsafe, check };
+module.exports = { confidence, normalize, rank, visible, score, createMemory, prune, unsafe, check };

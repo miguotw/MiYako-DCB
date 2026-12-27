@@ -110,7 +110,7 @@ function createPanels(context, service, now = Date.now) {
             }, true);
             if (!metadata) unavailable.push(id);
         }
-        return guildView(color, guild, state, stats, token, unavailable, modeLabel(settings, guild), settings.memoryEnabled);
+        return guildView(color, guild, state, stats, token, unavailable, modeLabel(settings, guild), settings.memoryEnabled, settings);
     }
 
     async function setup(i) {

@@ -89,7 +89,7 @@ function summarize(ledger, settings, health, now, verified = new Set()) {
             !model ? '未設定' : labels[provider] + ' ・ ' + model + (health.has(key) ? '（故障）' : verified.has(key) ? '（正常）' : '（未確認）')) };
 }
 
-function guildView(color, guild, state, stats, token, unavailable = [], status = '即時聊天尚未開放', memory = false) {
+function guildView(color, guild, state, stats, token, unavailable = [], status = '即時聊天尚未開放', memory = false, settings = {}) {
     const entries = stats.entries.filter(e => e.account.split('-')[0] === guild && e.count);
     const count = (kind, channel) => {
         const items = entries.filter(e => e.kind === kind && (!channel || e.channel === channel));
@@ -100,8 +100,15 @@ function guildView(color, guild, state, stats, token, unavailable = [], status =
     const paused = stats.paused.includes('guild-' + guild);
     const managed = stats.paused.includes('ownerGuild-' + guild);
     const global = stats.paused.includes('global') || stats.providers.every(p => stats.paused.includes('provider-' + p));
+    function progress(channel) {
+        const batch = state.learning?.[channel];
+        if (!batch) return '';
+        const due = require('./learning').ready(batch, stats.now, settings);
+        const status = batch.retry > stats.now ? '退避中' : due ? '已達門檻' : '累積中';
+        return ' · ' + (batch.mode === 'collect' ? '定位驗收' : '自動學習') + ' ' + batch.items.length + ' 則（' + status + '）';
+    }
     const lines = state.channels.map(c => '<#' + c + '>　接話 ' + count('chat', c).join('／') +
-        ' · 學習 ' + count('learn', c).join('／') + (unavailable.includes(c) ? ' · 無法存取' : ''));
+        ' · 學習 ' + count('learn', c).join('／') + progress(c) + (unavailable.includes(c) ? ' · 無法存取' : ''));
     const prefix = 'ai_admin:' + token + ':';
     const select = (action, placeholder) => row({ type: T.ChannelSelect, channel_types: [ChannelType.GuildText],
         custom_id: prefix + action, placeholder, min_values: 1, max_values: 1 });

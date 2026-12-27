@@ -45,6 +45,12 @@ function rateAt(price, time) {
 
 function runtimeOptions(settings, owner) {
     const mode = operatingMode(settings);
+    const learning = settings.learningMode && settings.learningMode !== 'off';
+    if (learning && (!settings.memoryEnabled || !settings.learningChannels?.length || mode === 'panel'
+        || !['conversation','auto'].includes(settings.chatTrigger)
+        || (settings.learningMode === 'active' && !modelRef(settings.fallbackModel).model))) {
+        throw Error('自動學習需開啟群聊、記憶及學習頻道，正式學習需備用模型');
+    }
     if (mode === 'panel') return;
     const trial = mode === 'trial';
     const guildId = trial ? settings.trialGuildId : settings.liveGuildId;

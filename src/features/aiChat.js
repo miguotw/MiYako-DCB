@@ -34,7 +34,7 @@ function createManifest(config, { live } = {}) {
             componentHandlers: { ai_admin: handle('admin') }
         },
         async initializer(_client, context) {
-            let chat, task, indexTask;
+            let chat, task, indexTask, learnTask;
             const service = createService(context, { ...live, invalidate: scope => chat?.invalidate(scope) });
             try {
                 const controller = createPanels(context, service);
@@ -42,6 +42,15 @@ function createManifest(config, { live } = {}) {
                     name: 'aiChat.panels', intervalMs: 60000, timeoutMs: 55000, immediate: true, run: job => diag.trace(context.logger, '面板維護', () => controller.tick(job), { quiet: true })
                 });
                 if (listen) chat = createLiveChat(context, service, live);
+                if (chat?.learning) {
+                    await chat.learning.sync();
+                    if (config.startup.aiChat.learningMode && config.startup.aiChat.learningMode !== 'off') {
+                        learnTask = context.scheduler.register({
+                            name: 'aiChat.learning', intervalMs: 60000, timeoutMs: 180000, immediate: true,
+                            run: job => diag.trace(context.logger, '背景學習', () => chat.learning.tick(job), { quiet: true })
+                        });
+                    }
+                }
                 if (chat && live.group && service.semantic.enabled) {
                     indexTask = context.scheduler.register({
                         name: 'aiChat.embedding', intervalMs: 60000, timeoutMs: 20000, immediate: true,
@@ -59,11 +68,11 @@ function createManifest(config, { live } = {}) {
                 panels = controller;
                 return async () => {
                     panels = null;
-                    try { await Promise.all([task.stop(), indexTask?.stop()]); }
+                    try { await Promise.all([task.stop(), indexTask?.stop(), learnTask?.stop()]); }
                     finally { await Promise.all([chat?.stop(), controller.stop(), service.stop()]); }
                 };
             } catch (error) {
-                await Promise.allSettled([chat?.stop(), task?.stop(), indexTask?.stop(), service.stop()]);
+                await Promise.allSettled([chat?.stop(), task?.stop(), indexTask?.stop(), learnTask?.stop(), service.stop()]);
                 throw error;
             }
         }

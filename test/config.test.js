@@ -673,6 +673,14 @@ test('E.4 模式及價目表嚴格驗證，拒絕未授權的備援及空白名�
     for (const [patch, valid] of [
         [{ embeddingDimensions: -1 }, false], [{ embeddingDimensions: 4097 }, false], [{ embeddingDimensions: 2 }, false],
         [{ embeddingVersion: 0 }, false], [{ embeddingVersion: 2 }, true],
+        [{ learningMessageCount: 3, learningIntervalMinutes: 10, learningMinMessages: 1 }, true],
+        [{ learningMessageCount: 301 }, false], [{ learningMessageCount: 0 }, false],
+        [{ learningIntervalMinutes: 0 }, false], [{ learningIntervalMinutes: 1.5 }, false],
+        [{ learningMinMessages: 0 }, false], [{ learningMinMessages: 301 }, false],
+        [{ learningMode: 'auto' }, false], [{ learningMode: 'collect' }, false],
+        [{ learningChannels: ['bad'] }, false], [{ learningMedia: 'yes' }, false], [{ learningMedia: true }, true],
+        ...['collect','active'].map(learningMode => [{ learningMode, memoryEnabled: true, chatTrigger: 'auto',
+            learningChannels: ['123456789012345678'] }, learningMode === 'collect']),
         [{ memoryEnabled: 'true' }, false], [{ memoryEnabled: true }, true],
         [{ imageLimit: 11 }, false], [{ documentLimit: 10001 }, false], [{ imageLimit: 1, documentLimit: 10 }, true],
         [{ autoCooldownSeconds: 0 }, true], [{ autoCooldownSeconds: 120 }, true],
@@ -695,6 +703,12 @@ test('E.4 模式及價目表嚴格驗證，拒絕未授權的備援及空白名�
                 assert.equal(loadConfig().startup.aiChat.mode, 'live');
                 assert.equal(loadConfig().startup.aiChat.embeddingDimensions, 0);
                 assert.equal(loadConfig().startup.aiChat.embeddingVersion, patch.embeddingVersion ?? 1);
+                const ai = loadConfig().startup.aiChat;
+                assert.equal(ai.learningMessageCount, patch.learningMessageCount ?? 100);
+                assert.equal(ai.learningIntervalMinutes, patch.learningIntervalMinutes ?? 1440);
+                assert.equal(ai.learningMinMessages, patch.learningMinMessages ?? 20);
+                assert.equal(loadConfig().startup.aiChat.learningMedia, patch.learningMedia ?? false);
+                assert.equal(loadConfig().startup.aiChat.learningMode, patch.learningMode ?? 'off');
                 assert.equal(loadConfig().startup.aiChat.memoryEnabled, patch.memoryEnabled ?? false);
                 assert.equal(loadConfig().startup.aiChat.autoCooldownSeconds, patch.autoCooldownSeconds ?? 60);
                 assert.equal(loadConfig().startup.aiChat.autoTriggerPercent, patch.autoTriggerPercent ?? 50);

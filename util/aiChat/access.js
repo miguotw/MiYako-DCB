@@ -29,6 +29,10 @@ function createAccess(store, { now = Date.now, cancel, excluded = [] }) {
             if (enabled) channels.add(target);
             else channels.delete(target);
             if (channels.size > 3) throw new Error('channel-limit');
+            if (state.learning && !enabled) delete state.learning[target];
+            if (!enabled) for (const row of state.memories ?? []) {
+                for (const source of row.sources) if (source.channel === target) source.lost ??= now();
+            }
             state.channels = [...channels];
         });
         if (!enabled) {
@@ -43,6 +47,11 @@ function createAccess(store, { now = Date.now, cancel, excluded = [] }) {
         if (!['normal', 'live', 'out'].includes(value)) throw new Error('mode');
         await change(guild, state => {
             state.modes[id(user)] = value;
+            if (eraseSources || value !== 'normal') {
+                for (const batch of Object.values(state.learning ?? {})) {
+                    batch.items = batch.items.filter(item => item.author !== id(user));
+                }
+            }
             if (eraseSources) require('./memory').prune(state, s => s.author === id(user));
         });
         for (const [token, grant] of grants) {

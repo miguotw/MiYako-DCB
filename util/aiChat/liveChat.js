@@ -4,6 +4,7 @@ const diag = require('./diagnostics');
 
 const { randomUUID } = require('node:crypto');
 const { ChannelType, Events, PermissionFlagsBits: P } = require('discord.js');
+const { createLearning } = require('./learning');
 const { createTeaching } = require('./teaching');
 const { capture } = require('./media');
 const persona = require('./persona');
@@ -24,6 +25,11 @@ function createLiveChat(context, service, { authorize, maximum, trial, directGui
     const stop = new AbortController();
     const root = AbortSignal.any([stop.signal, context.signal]);
 
+    const home = trial || settings.liveGuildId;
+    const learning = group && settings.memoryEnabled && home ? createLearning({
+        settings, guild: home, trial, client, service, http: context.http, store: store.aiChat, now, authorize, estimate, usable,
+        excluded: [config.log.channel, settings.ownerChannelId]
+    }) : null;
     const teaching = createTeaching({ settings, client, rooms, permitted, service, trial, estimate, maximum, root, now });
 
     function usable(channel) {
@@ -231,7 +237,7 @@ function createLiveChat(context, service, { authorize, maximum, trial, directGui
     async function receive(message) {
         const { guildId: guild, channelId, author, channel, content = '', id } = message;
         if (root.aborted || !guild || !author || author.bot || author.id === client.user.id || message.webhookId ||
-            message.system || (!content?.trim() && (!group || !message.attachments?.size)) || !usable(channel) || guild !== channel.guildId || channelId !== channel.id ||
+            message.system || (!content?.trim() && (!group || !message.attachments?.size && !(learning && message.stickers?.size))) || !usable(channel) || guild !== channel.guildId || channelId !== channel.id ||
             pending.has(id) || pending.size >= 128 || (content.match(/<@/g)?.length ?? 0) > 4) return;
         if (directGuild && (guild !== directGuild || !message.mentions?.users?.has(client.user.id)
             || ![ '<@' + client.user.id + '>', '<@!' + client.user.id + '>' ].some(tag => content.includes(tag)))) return;
@@ -257,6 +263,16 @@ function createLiveChat(context, service, { authorize, maximum, trial, directGui
             if (hits.length >= 5 || room.items.some(m => m.author === author.id && content && m.text === content && time - m.time < 10000)) return diag.debug('略過 洗頻或重複內容');
             room.spam.set(author.id, [...hits, time]);
             for (const [key, times] of room.spam) if (time - times.at(-1) >= 10000) room.spam.delete(key);
+            if (learning && settings.learningMode && settings.learningMode !== 'off') {
+                try { await learning.collect(message, root, () => queued.cancelled); }
+                catch (error) { diag.warn('定位寫入失敗', error); }
+                if (queued.cancelled || root.aborted || rooms.get(channelId) !== room) return;
+                if (!content.trim() && !message.attachments?.size) {
+                    room.expires = time + idle;
+                    arm(room);
+                    return;
+                }
+            }
             room.items.push({ id, author: author.id, nickname: message.member?.displayName ?? author.username,
                 time, text: content, reply: message.reference?.messageId, reactions: new Map(), ...capture(message),
                 tagged: message.mentions?.users?.has(client.user.id) && ['<@', '<@!'].some(prefix => content.includes(prefix + client.user.id + '>')),
@@ -290,25 +306,50 @@ function createLiveChat(context, service, { authorize, maximum, trial, directGui
         active.add(work);
         return work;
     }
+    function track(work) {
+        const promise = diag.trace(context.logger, '來源失效檢查', work, { quiet: true, onFailure: report })
+            .finally(() => active.delete(promise));
+        active.add(promise);
+        return promise;
+    }
     function forget(guild, ids, channel) {
         if (!settings.memoryEnabled) return;
-        const work = diag.trace(context.logger, '來源失效檢查', () => teaching.forget(guild, ids, channel), { quiet: true, onFailure: report }).finally(() => active.delete(work));
-        active.add(work);
-        return work;
+        return track(async () => {
+            if (learning && guild === home) await learning.discard(channel, ids);
+            await teaching.forget(guild, ids, channel);
+        });
     }
     const handlers = [
         [Events.MessageCreate, listen], [Events.MessageUpdate, (_, message) => { remove(message, true); return forget(message.guildId, new Set([message.id])); }],
         [Events.MessageDelete, message => { remove(message); return forget(message.guildId, new Set([message.id])); }],
         [Events.MessageBulkDelete, messages => { for (const message of messages.values()) remove(message); return forget(messages.values().next().value?.guildId, new Set(messages.keys())); }],
         [Events.ChannelUpdate, (_, channel) => {
-            if (rooms.has(channel.id) && !usable(channel)) invalidate('channel-' + channel.id);
+            if ((rooms.has(channel.id) || channel.guildId === home) && !usable(channel)) {
+                invalidate('channel-' + channel.id);
+                if (learning && channel.guildId === home) return track(() => learning.discard(channel.id));
+            }
         }],
         [Events.ChannelDelete, channel => { invalidate('channel-' + channel.id); return forget(channel.guildId, null, channel.id); }],
-        [Events.GuildDelete, guild => invalidate('guild-' + guild.id)]
+        [Events.GuildDelete, guild => {
+            invalidate('guild-' + guild.id);
+            if (learning && guild.id === home) return track(() => learning.discard());
+        }],
+        [Events.GuildMemberRemove, member => {
+            if (!learning || member.guild.id !== home || member.id === client.user.id) return;
+            invalidate('guild-' + home);
+            return track(async () => {
+                const state = await service.memory.read(home);
+                if (!state) return;
+                await learning.discard(null, null, member.id);
+                if (state.memories?.some(r => r.sources.some(s => s.author === member.id))) {
+                    await service.access.erase(home, member.id, false);
+                }
+            });
+        }]
     ];
     for (const [event, fn] of handlers) client.on(event, fn);
     return {
-        invalidate, teaching,
+        invalidate, teaching, learning,
         async rebuild({ signal }) {
             const guild = trial || settings.liveGuildId;
             const rebuilt = await service.semantic.rebuild(guild, AbortSignal.any([root, signal]), (s, provider, activeSignal) => {
