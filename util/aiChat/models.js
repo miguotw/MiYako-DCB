@@ -60,10 +60,12 @@ function runtimeOptions(settings, owner) {
             maximum: Math.ceil(16000 * Math.max(rate.input, rate.cacheWrite ?? 0) + 512 * rate.output) };
         rates.push(rate);
     }
+    if (settings.embeddingDimensions && !modelRef(settings.embeddingModel).model) throw new Error('啟用語意檢索需設定向量模型');
     for (const ref of candidates(settings, { kind: 'embedding' })) {
         const rate = settings.rates?.find(r => r.model === ref.model && r.provider === ref.provider);
-        if (!providers.includes(ref.provider) || !rate || rate.tools) throw new Error('向量模型缺少授權或獨立價格');
-        prices[ref.provider][ref.model] = { ...rate, maximum: Math.ceil(16000 * rate.input) };
+        const local = ref.provider === 'compatible' && Boolean(settings.localEmbeddingBaseUrl);
+        if (!providers.includes(ref.provider) || !rate || rate.tools || (rate.input === 0) !== local) throw new Error('向量模型缺少授權或獨立價格');
+        prices[ref.provider][ref.model] = { ...rate, local, maximum: Math.ceil(16000 * rate.input) };
     }
     if (!guildId || !users?.length || !users.every(Boolean) || !modelRef(settings.primaryModel).model) throw new Error('AI 缺少伺服器、成員或主模型');
     // 群聊預留兩輪觀察、行動、一次替換及一次格式修正，仍由傳輸層限制實際大小。

@@ -676,3 +676,61 @@ test('G 右鍵教導先辨識本人隱私模式，舊訊息不送審也不公開
     assert.equal(f.sent.length, 0);
     assert.equal(f.state.ledger, undefined);
 });
+
+test('開發日誌逐筆保留同輪事件 ID、工具與帳務，日誌失敗不重播行動', async t => {
+    const f = await fixture(t, { respond: () => [send('不能記錄的回覆')] });
+    const lines = [];
+    f.context.logger.info = async line => {
+        lines.push(line);
+        throw Error('log unavailable');
+    };
+    await f.post('不能記錄的原文');
+    await f.run();
+    const events = lines.filter(line => !line.includes('等待合併'));
+    const source = lines[0].match(/trace=([\da-f-]+)/)[1];
+    assert.ok(events.some(line => line.includes('來源追蹤=' + source)));
+    assert.ok(!JSON.stringify(f.requests).includes(source));
+    assert.ok(events.some(line => line.includes('請求 openai/fake')));
+    assert.ok(events.some(line => line.includes('工具 sendMessage 完成')));
+    assert.ok(events.some(line => line.includes('結算 微美元=')));
+    assert.equal(new Set(events.map(line => line.match(/trace=([\da-f-]+)/)[1])).size, 1);
+    assert.doesNotMatch(lines.join(''), /不能記錄|群友|台灣美食/);
+    assert.equal(f.sent.length, 1);
+});
+
+test('開發日誌保留失敗階段與 HTTP 狀態，未知回應、對話內容不外洩', async t => {
+    const f = await fixture(t, { respond: () => {
+        throw Object.assign(Error('機密內容'), { response: { status: 403, data: { error: { code: '機密內容' } } } });
+    } });
+    const lines = [];
+    f.context.logger.warn = line => lines.push(line);
+    await f.post('機密內容');
+    await f.run();
+    assert.equal(f.errors.length, 1);
+    const id = f.errors[0].match(/事件 ID ([\da-f-]+)/)[1];
+    assert.ok(lines.some(line => line.includes(id) && line.includes('請求失敗') && line.includes('HTTP=403')));
+    assert.doesNotMatch(lines.concat(f.errors).join(''), /機密內容/);
+});
+
+test('AI 開發日誌沿用既有 logger，主控台與 Discord 逐筆一致', async t => {
+    const { createLogger } = require('../core/logger');
+    const diag = require('../util/aiChat/diagnostics');
+    const logger = createLogger(loadConfig());
+    const payloads = [], lines = [];
+    t.mock.method(console, 'log', line => lines.push(line));
+    logger.attachClient({ isReady: () => true, channels: { cache: { get: () => ({
+        send: async payload => payloads.push(payload)
+    }) } } });
+    await diag.trace(logger, '測試', () => {
+        diag.debug('查詢');
+        diag.warn('失敗', Object.assign(Error('不可印出'), { code: 'ECONNREFUSED' }));
+    }, { quiet: true });
+    assert.equal(payloads.length, 2);
+    assert.equal(lines.length, 2);
+    for (const [i, payload] of payloads.entries()) {
+        assert.ok(payload.content.includes(lines[i]));
+        assert.deepEqual(payload.allowedMentions, { parse: [] });
+    }
+    assert.match(lines[1], /ECONNREFUSED/);
+    assert.doesNotMatch(lines[1], /不可印出/);
+});

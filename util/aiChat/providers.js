@@ -20,7 +20,7 @@ const registry = {
         load: async options => (await import('@ai-sdk/google')).createGoogleGenerativeAI(options)
     },
     compatible: {
-        label: 'OpenAI 相容',
+        label: 'OpenAI 相容', embedding: true,
         load: async options => (await import('@ai-sdk/openai-compatible')).createOpenAICompatible({
             ...options, name: 'compatible'
         })
@@ -38,4 +38,9 @@ function validEndpoint(value) {
         && url.href.replace(/\/$/, '') === value.replace(/\/$/, '');
 }
 
-module.exports = { registry, names, labels, pauseScopes, validEndpoint };
+function localEndpoint(value) {
+    return /^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}(?:\/[a-zA-Z0-9_-]+)*$/.test(value)
+        && URL.canParse(value);
+}
+
+module.exports = { localEndpoint, registry, names, labels, pauseScopes, validEndpoint };

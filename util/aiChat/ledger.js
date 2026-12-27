@@ -29,7 +29,7 @@ function cost(usage, price) {
     if (![input, cached, output, reasoning].every(v => Number.isSafeInteger(v) && v >= 0)
         || cached > input || reasoning > output || !price
         || ![price.input, price.cached, price.output].every(v => Number.isFinite(v) && v >= 0)
-        || !price.input) throw new Error('pricing');
+        || (!price.input && !price.local)) throw new Error('pricing');
     const write = usage.cacheWrite ?? 0;
     if (!Number.isSafeInteger(write) || write < 0 || cached + write > input
         || (write && !(price.cacheWrite > 0))) throw new Error('pricing');
@@ -61,7 +61,8 @@ function createLedger(store, monthlyUsd, now = Date.now) {
     }
     async function reserve(job) {
         const { guild, channelId, kind, maximum, direct, user } = job;
-        if (!Number.isSafeInteger(maximum) || maximum <= 0
+        if (!Number.isSafeInteger(maximum) || maximum < 0
+            || (maximum === 0 && !(kind === 'embedding' && job.local && job.providers?.[0] === 'compatible'))
             || !['chat', 'learn', 'teach', 'reaction', 'recall', 'cleanup', 'embedding'].includes(kind)) {
             throw new Error('reservation');
         }

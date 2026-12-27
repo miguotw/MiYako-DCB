@@ -1,5 +1,7 @@
 'use strict';
 
+const diag = require('./diagnostics');
+
 const { pauseScopes } = require('./providers');
 
 const { randomBytes } = require('node:crypto');
@@ -44,7 +46,6 @@ function createPanels(context, service, now = Date.now) {
     const fetchChannel = id => client.channels.fetch(id, { force: true });
     const guildKeys = async () => (await store.listKeys()).filter(k => /^guild-\d+$/.test(k));
     const locator = key => store.read('panel-' + key);
-    const warn = message => context.logger.warn(message);
     let revision = 0;
 
     // 只序列化同一面板操作，Discord I/O 始終在 repository updater 外。
@@ -87,12 +88,12 @@ function createPanels(context, service, now = Date.now) {
         const loc = { guild: channel.guildId, channel: channel.id, message: msg.id, token };
         try { await store.write('panel-' + key, loc); }
         catch (error) {
-            await msg.delete().catch(() => warn('AI 新面板清理失敗。'));
+            await msg.delete().catch(cause => diag.warn('AI 新面板清理失敗。', cause));
             throw error;
         }
         if (old?.message) {
             try { await (await messageAt(old)).delete(); }
-            catch { await warn('AI 舊面板已失效，無法移除原訊息。'); }
+            catch (error) { diag.warn('AI 舊面板已失效，無法移除原訊息。', error); }
         }
         rendered.delete(key);
         return loc;
@@ -443,7 +444,11 @@ function createPanels(context, service, now = Date.now) {
         }
     }
 
-    async function execute(i, type) {
+    function execute(i, type) {
+        return diag.trace(context.logger, '面板 ' + type, () => interact(i, type));
+    }
+
+    async function interact(i, type) {
         const parts = i.customId?.split(':') ?? [];
         const [, token, action] = parts;
         const modal = (type === 'owner' && action === 'guild') || (type === 'admin' && ['mEdit','mSearch'].includes(action));
@@ -463,7 +468,10 @@ function createPanels(context, service, now = Date.now) {
                 return ownerAction(i, token, action);
             });
         } catch (error) {
-            if (error.isValidationError) return validationReply(i, error.message, { ephemeral: modal });
+            if (error.isValidationError) {
+                diag.debug('面板驗證未通過');
+                return validationReply(i, error.message, { ephemeral: modal });
+            }
             if (modal) await i.deferReply({ flags: MessageFlags.Ephemeral });
             throw error;
         }
@@ -480,7 +488,7 @@ function createPanels(context, service, now = Date.now) {
         }
         if (settings.ownerChannelId) {
             try { await serial('owner', () => syncOwner(false, signal)); }
-            catch { await warn('AI 擁有者面板更新失敗，請檢查私人頻道及權限。'); }
+            catch (error) { diag.warn('AI 擁有者面板更新失敗，請檢查私人頻道及權限。', error); }
         }
         let snapshot, version;
         for (const key of keys.filter(k => /^panel-\d+$/.test(k))) {
@@ -497,7 +505,7 @@ function createPanels(context, service, now = Date.now) {
                     signal.throwIfAborted();
                     await refresh(guild, loc, snapshot, false, signal);
                 });
-            } catch { await warn('AI 伺服器面板更新失敗，請檢查頻道或重新建立。'); }
+            } catch (error) { diag.warn('AI 伺服器面板更新失敗，請檢查頻道或重新建立。', error); }
         }
     }
 

@@ -106,11 +106,11 @@ E.3 舊設定省略 mode 且有 trialGuildId 時沿用 trial，其他預設 pane
 | deepseek | DeepSeek | 非思考模式 | 未接入 |
 | anthropic | Anthropic Claude | 支援 | 未接入 |
 | google | Google Gemini | 支援 | 支援 |
-| compatible | 一個經審核的 OpenAI 相容 HTTPS 端點 | 支援 | 未接入 |
+| compatible | OpenAI 相容 HTTPS，向量另可用本機服務 | 支援 | 支援 |
 
-相容服務填寫 compatibleBaseUrl，例如 `https://api.example.org/v1`，不含 /chat/completions。僅使用信任且支援強制工具呼叫、Bearer 金鑰及完整用量的服務，端點由部署者審核。切換端點須一併更換專用金鑰、授權及價格。禁止重導。
+遠端相容服務填寫 compatibleBaseUrl，例如 `https://api.example.org/v1`，不含 /chat/completions。僅使用信任且支援強制工具呼叫、Bearer 金鑰及完整用量的服務，端點由部署者審核。切換端點須一併更換專用金鑰、授權及價格。禁止重導。
 
-Claude 的快取讀取計入 cached；若有快取寫入，另填 cacheWrite 每百萬 Token 費率，缺價時保留預扣。Gemini 的推理計入輸出一次。向量模型使用獨立 rates 項目，tools 填 false、output 填 0。Gemini 向量缺少用量時以 UTF-8 位元組數估算輸入，費用明細標註估算。向量僅接通介面，群體記憶使用關鍵字檢索。
+Claude 的快取讀取計入 cached；若有快取寫入，另填 cacheWrite 每百萬 Token 費率，缺價時保留預扣。Gemini 的推理計入輸出一次。向量模型使用獨立 rates 項目，tools 填 false、output 填 0。Gemini 向量缺少用量時以 UTF-8 位元組數估算輸入，費用明細標註估算。群體記憶預設使用關鍵字檢索。
 
 **主備模型**　各自設定 provider 與 model。例如下列設定將 DeepSeek 作為主模型，備用模型留空。實際部署時請保留其他設定。
 
@@ -124,7 +124,25 @@ aiChat:
     model: ""
 ```
 
-舊字串仍代表 OpenAI。啟用時按非空模型要求相應供應商金鑰，若所有模型空白則沿用主要供應商金鑰檢查。只用 DeepSeek 不需要 OpenAI 金鑰。`embeddingModel` 支援 OpenAI 或 Google，可留空。變更供應商或金鑰後重啟服務。正式資料對每個接收方均須另確認授權，跨供應商備援可能傳送同一批上下文。
+舊字串仍代表 OpenAI。遠端服務啟用時按非空模型要求相應供應商金鑰，若所有模型空白則沿用主要供應商金鑰檢查。只用 DeepSeek 不需要 OpenAI 金鑰。`embeddingModel` 支援 OpenAI、Google 或 compatible，可留空。變更供應商或金鑰後重啟服務。正式資料對每個接收方均須另確認授權，跨供應商備援可能傳送同一批上下文。
+
+**語意檢索（H）**
+
+1. 先確認已保存摘要及新搜尋詞可傳給選定的向量供應商。設定 memoryEnabled、conversation 或 auto，填入 embeddingModel 的供應商與模型，將供應商加入 allowedProviders，配置獨立費率，遠端另填 secrets.yml 金鑰。聊天主備模型可保持不變。
+2. embeddingDimensions 預設 0，確認授權後填寫模型實際回傳的維度（1～4096）。此值只檢查回傳資料，不要求供應商縮短向量。embeddingVersion 預設 1，同名模型變更時請遞增。重啟後生效，單獨修改向量設定不需重發 Discord 指令。
+3. 啟動後每分鐘最多重建一筆合格摘要，300 筆約需 5 小時或更久。只使用現有已核准的記憶，跳過無權或非正常參與的來源。停機後可續建。查詢及重建均計入既有預算，查詢向量不落盤。
+4. 搜尋先篩選可見範圍，再合併關鍵字和餘弦相似度，最多回傳 5 筆。查無結果時模型可核對近期對話。故障、超額、維度或版本不符時仍可使用關鍵字。設回 0 會停止建立與使用向量，既有向量隨記憶更新或刪除清除。
+
+**H.1 OpenAI 相容向量部署**
+
+模型及推論服務獨立於 Bot。先部署支援 POST /v1/embeddings 的服務，請求包含 model 和單筆字串陣列 input，回傳 data[0].embedding 浮點陣列及 usage.prompt_tokens。遠端沿用 compatibleBaseUrl 和 compatible.apiKey，填正數輸入費率，留空 localEmbeddingBaseUrl。不要將同一組金鑰轉送給其他主機。
+
+本機可用 ONNX Runtime CPU 搭配 [量化權重與 tokenizer](https://huggingface.co/Xenova/bge-small-zh-v1.5/tree/75c43b069aac4d136ba6bc1122f995fedcfd2781)。取最後隱藏層首個 token，做 L2 正規化。服務只監聽 127.0.0.1，單執行緒，限制一核心及 512 MiB。用以下設定合併至 aiChat，保留聊天費率及供應商。
+
+- 在 allowedProviders 加入 compatible，embeddingModel 填 { provider: compatible, model: bge-small-zh-v1.5 }。在 rates 追加同名項目，tools、vision 為 false，input、cached、output 均為 0。
+- localEmbeddingBaseUrl 填 http://127.0.0.1:8081/v1，省略 /embeddings。只接受明確的 IPv4 回環位址與連接埠。本機不送金鑰，不走代理或重導。這個設定不影響 compatible 聊天端點。
+- embeddingDimensions 填 512，embeddingQueryPrefix 填「为这个句子生成表示以用于检索相关文章：」（不含引號），embeddingDocumentPrefix 留空。替換端點、權重或文件前綴時遞增 embeddingVersion。embeddingThreshold 預設 0.70，可按語料調整，測試服暫用 0.50。
+- 重啟後確認索引及帳本。向量請求仍受暫停、頻率與預算政策控制，本機記錄零美元。召回摘要仍可能隨聊天上下文送到聊天供應商。若需停用向量，設 embeddingDimensions 為 0 並重啟。
 
 - 啟停 AI 後需重新部署對應範圍的指令。管理員用 `/admin ai-chat setup 頻道` 建立或重建常駐面板，`admin` 依實際管理指令名稱替換。建議選擇管理員專用文字頻道，Bot 需檢視、發送及讀取訊息歷史權限。移除面板不會移除 AI 頻道。
 - 群友用 `/ai` 私密管理隱私、確認刪除或匿名回報問題類別。私密操作五分鐘內有效，操作後可再次使用指令。記憶開啟時，可在「我的教導」撤銷本人貢獻。

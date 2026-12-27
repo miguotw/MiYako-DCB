@@ -1,5 +1,7 @@
 'use strict';
 
+const diag = require('./diagnostics');
+
 const { randomUUID } = require('node:crypto');
 const { ChannelType, Events, PermissionFlagsBits: P } = require('discord.js');
 const { createTeaching } = require('./teaching');
@@ -12,6 +14,11 @@ function createLiveChat(context, service, { authorize, maximum, trial, directGui
     const { client, config, store, scheduler } = context;
     const settings = config.startup.aiChat;
     const rooms = new Map();
+    // 追蹤碼只存在記憶體，避免混入送給模型的訊息物件。
+    const origins = new WeakMap();
+    function recordTriggers(items) {
+        for (const item of items) diag.debug('採用訊息 來源追蹤=' + origins.get(item));
+    }
     const pending = new Map();
     const idle = settings.idleMinutes * 60000;
     const stop = new AbortController();
@@ -24,11 +31,12 @@ function createLiveChat(context, service, { authorize, maximum, trial, directGui
             channel.permissionsFor(channel.guild.members.me)?.has([P.ViewChannel, P.SendMessages, P.ReadMessageHistory]);
     }
 
-    async function permitted(channel, authors, signal = root, provider) {
+    async function permitted(channel, authors, signal = root, provider, onEnabled) {
         const guild = channel.guildId, channelId = channel.id;
         if (root.aborted || !usable(channel) || [config.log.channel, settings.ownerChannelId].includes(channelId)) return false;
         const state = await store.aiChat.read('guild-' + guild);
         if (!state?.channels.includes(channelId)) return false;
+        onEnabled?.();
         for (const author of authors) {
             if (!['normal', 'live'].includes(state.modes[author] ?? 'normal')
                 || await authorize({ guild, channelId, author, purpose: 'chat', provider, signal }) !== true) return false;
@@ -56,11 +64,13 @@ function createLiveChat(context, service, { authorize, maximum, trial, directGui
         }
     }
 
-    async function report(error) {
-        if (root.aborted || error.name === 'AbortError' ||
-            ['paused','denied','quota','budget','restricted','busy','rate','offline'].includes(error.message)) return;
-        try { await context.logger.error('AI 即時對話失敗，事件 ID ' + randomUUID()); }
-        catch { /* 日誌失敗不可令 deadline 重播已完成的行動。 */ }
+    function report(error) {
+        if (root.aborted || error?.name === 'AbortError' ||
+            ['paused','denied','quota','budget','restricted','busy','rate'].includes(error?.message)) {
+            return diag.debug('即時對話停止', error);
+        }
+        if (error?.message === 'offline') return diag.warn('沒有可用模型', error);
+        diag.error('AI 即時對話失敗，事件 ID ' + diag.id(), error);
     }
 
     async function flush(room, signal) {
@@ -70,15 +80,17 @@ function createLiveChat(context, service, { authorize, maximum, trial, directGui
         room.fresh.clear();
         room.due = null;
         const triggers = items.filter(m => fresh.has(m.id));
-        if (!usable(channel)) return clear(room);
+        recordTriggers(triggers);
+        if (!usable(channel)) { diag.debug('略過 頻道不可用'); return clear(room); }
         if (!triggers.length) return;
         const direct = triggers.some(m => m.direct || items.some(p => p.self && p.id === m.reply));
         const continuation = triggers.some(m => m.author === room.lastSpeaker && m.time >= room.lastSent && m.time - room.lastSent < 30000
             && /^(那|所以|可是|還有|然後|不過|為什麼|真的嗎)/.test(m.text));
         const instruction = settings.memoryEnabled && triggers.some(m => /記住|教你|請記|記得|學起來|撤銷|忘掉|忘記|教導/.test(m.text));
         const priority = instruction || direct || continuation || triggers.some(m => /記住|教你|撤回|收回/.test(m.text));
-        if (group && settings.chatTrigger === 'conversation' && !direct && !continuation && !instruction) return;
-        if (!priority && now() < room.cooldown) return;
+        if (group && settings.chatTrigger === 'conversation' && !direct && !continuation && !instruction) return diag.debug('略過 非對話觸發');
+        if (!priority && now() < room.cooldown) return diag.debug('略過 冷卻中');
+        diag.debug('判定 ' + (direct ? '直接' : instruction ? '教導' : priority ? '延續或撤回' : '一般'));
         const authors = new Set(items.filter(m => !m.self).map(m => m.author));
         const current = new AbortController();
         room.current = current;
@@ -124,6 +136,7 @@ function createLiveChat(context, service, { authorize, maximum, trial, directGui
                     room.fresh.delete(item.id);
                 }
                 if (!room.fresh.size) room.due = null;
+                recordTriggers(added);
                 triggers.push(...added);
                 if (!await valid()) throw new Error('denied');
                 return JSON.stringify({ messages: tools.append(added) });
@@ -161,6 +174,7 @@ function createLiveChat(context, service, { authorize, maximum, trial, directGui
             }
         } catch (error) {
             if (directGuild || !error.chatQuota || combined.aborted) throw error;
+            diag.debug('聊天配額用盡 改用表情');
             await service.run({ ...job, kind: 'reaction' });
         } finally {
             room.current = null;
@@ -179,12 +193,14 @@ function createLiveChat(context, service, { authorize, maximum, trial, directGui
                     clear(room);
                     // 即時上下文仍按原期限清空，較長的冷卻只保留截止時間。
                     if (room.cooldown > now()) room.job.reschedule(room.cooldown);
+                    await diag.trace(context.logger, '期限', () => diag.debug('上下文已清空'), { quiet: true });
                     return;
                 }
                 try {
-                    if (room.due !== null && now() >= room.due) await flush(room, signal);
-                } catch (error) { await report(error); }
-                finally { if (!root.aborted && !signal.aborted) arm(room); }
+                    if (room.due !== null && now() >= room.due) {
+                        await diag.trace(context.logger, '即時對話', () => flush(room, signal), { onFailure: report });
+                    }
+                } finally { if (!root.aborted && !signal.aborted) arm(room); }
             },
             onComplete() { if (rooms.get(room.id) === room) rooms.delete(room.id); }
         });
@@ -200,6 +216,10 @@ function createLiveChat(context, service, { authorize, maximum, trial, directGui
         if (!item) return;
         room.fresh.delete(item.id);
         if (!room.fresh.size) room.due = null;
+        const work = diag.trace(context.logger, '訊息異動', () => {
+            diag.debug(edit ? '更新上下文' : '移除上下文');
+        }, { quiet: true }).finally(() => active.delete(work));
+        active.add(work);
         if (!directGuild && edit && message.content && message.author?.id === item.author && !item.self) {
             item.edited = true;
             item.text = message.content;
@@ -219,18 +239,22 @@ function createLiveChat(context, service, { authorize, maximum, trial, directGui
         const queued = { guild, channelId, time: now() };
         pending.set(id, queued);
         try {
-            if (!await permitted(channel, [author.id]) || queued.cancelled || root.aborted || now() - queued.time > 10000) return;
+            let enabled = false;
+            const access = await permitted(channel, [author.id], root, undefined, () => { enabled = true; });
+            if (!enabled) return;
+            if (!access) return diag.debug('略過 未授權、隱私限制或暫停');
+            if (queued.cancelled || root.aborted || now() - queued.time > 10000) return diag.debug('略過 接收取消或逾時');
             let room = rooms.get(channelId);
             if (!room) {
                 room = { guild, id: channelId, items: [], fresh: new Set(), spam: new Map(), cooldown: 0, due: null };
                 rooms.set(channelId, room);
             }
             if (now() >= room.expires) clear(room);
-            if (room.items.some(m => m.id === id)) return;
+            if (room.items.some(m => m.id === id)) return diag.debug('略過 重複事件');
             const time = queued.time;
             const recent = room.spam.get(author.id) ?? [];
             const hits = recent.filter(t => time - t < 10000);
-            if (hits.length >= 5 || room.items.some(m => m.author === author.id && content && m.text === content && time - m.time < 10000)) return;
+            if (hits.length >= 5 || room.items.some(m => m.author === author.id && content && m.text === content && time - m.time < 10000)) return diag.debug('略過 洗頻或重複內容');
             room.spam.set(author.id, [...hits, time]);
             for (const [key, times] of room.spam) if (time - times.at(-1) >= 10000) room.spam.delete(key);
             room.items.push({ id, author: author.id, nickname: message.member?.displayName ?? author.username,
@@ -239,13 +263,16 @@ function createLiveChat(context, service, { authorize, maximum, trial, directGui
                 direct: room.items.some(m => m.self && m.id === message.reference?.messageId)
                     || message.mentions?.users?.has(client.user.id) === true ||
                     (message.reference?.messageId && message.mentions?.repliedUser?.id === client.user.id) });
+            origins.set(room.items.at(-1), diag.id());
             room.items.sort((a, b) => a.time - b.time);
             room.items = room.items.slice(-settings.contextLimit);
             if (!content.trim()) {
+                diag.debug('僅保存附件上下文');
                 room.expires = Math.max(room.expires ?? 0, time + idle);
                 arm(room);
                 return;
             }
+            diag.debug('等待合併');
             room.fresh.add(id);
             room.fresh = new Set(room.items.filter(m => room.fresh.has(m.id)).map(m => m.id));
             room.expires = Math.max(room.expires ?? 0, time + idle);
@@ -257,13 +284,15 @@ function createLiveChat(context, service, { authorize, maximum, trial, directGui
 
     const active = new Set();
     function listen(message) {
-        const work = receive(message).catch(report).finally(() => active.delete(work));
+        const target = directGuild || (group && (trial || settings.liveGuildId));
+        if ((target && message.guildId !== target) || message.author?.bot || message.webhookId) return;
+        const work = diag.trace(context.logger, '訊息', () => receive(message), { quiet: true, onFailure: report }).finally(() => active.delete(work));
         active.add(work);
         return work;
     }
     function forget(guild, ids, channel) {
         if (!settings.memoryEnabled) return;
-        const work = teaching.forget(guild, ids, channel).catch(report).finally(() => active.delete(work));
+        const work = diag.trace(context.logger, '來源失效檢查', () => teaching.forget(guild, ids, channel), { quiet: true, onFailure: report }).finally(() => active.delete(work));
         active.add(work);
         return work;
     }
@@ -280,6 +309,14 @@ function createLiveChat(context, service, { authorize, maximum, trial, directGui
     for (const [event, fn] of handlers) client.on(event, fn);
     return {
         invalidate, teaching,
+        async rebuild({ signal }) {
+            const guild = trial || settings.liveGuildId;
+            const rebuilt = await service.semantic.rebuild(guild, AbortSignal.any([root, signal]), (s, provider, activeSignal) => {
+                const channel = client.channels.cache.get(s.channel);
+                return channel?.guildId === guild && permitted(channel, [s.author], activeSignal, provider);
+            });
+            if (rebuilt) diag.debug('向量已更新');
+        },
         async stop() {
             stop.abort();
             for (const [event, fn] of handlers) client.off(event, fn);

@@ -1,6 +1,8 @@
 'use strict';
 
-const { registry, validEndpoint } = require('./providers');
+const diag = require('./diagnostics');
+
+const { registry, validEndpoint, localEndpoint } = require('./providers');
 const { candidates } = require('./models');
 const { parseRetryAfter } = require('../../core/http');
 
@@ -57,9 +59,11 @@ function createSdkRequest(http, config) {
         const embedding = input !== undefined;
         if (!Object.hasOwn(registry, provider)) throw failure('configuration');
         const spec = registry[provider];
-        const baseURL = spec.endpoint ?? config.compatibleBaseUrl;
+        const local = embedding && provider === 'compatible' && Boolean(config.localEmbeddingBaseUrl);
+        const baseURL = local ? config.localEmbeddingBaseUrl : spec.endpoint ?? config.compatibleBaseUrl;
         const apiKey = config.keys?.[provider] || (provider === 'openai' ? config.apiKey : provider === 'deepseek' && config.deepseekApiKey);
-        if (!apiKey || !model || (embedding && !spec.embedding) || !validEndpoint(baseURL)) throw failure('configuration');
+        if (!model || (embedding && !spec.embedding)
+            || (local ? !localEndpoint(baseURL) : !apiKey || !validEndpoint(baseURL))) throw failure('configuration');
         const imageBytes = messages?.filter(m => m.role === 'user' && Array.isArray(m.content))
             .flatMap(m => m.content).reduce((n, part) => n + (Buffer.isBuffer(part.image)
                 ? 4 * Math.ceil(part.image.length / 3) : 0), 0) ?? 0;
@@ -75,16 +79,17 @@ function createSdkRequest(http, config) {
             const headers = new Headers(init.headers);
             const forwarded = { 'Content-Type': 'application/json' };
             for (const key of ['Authorization', 'x-api-key', 'anthropic-version', 'anthropic-beta', 'x-goog-api-key']) {
-                if (headers.has(key)) forwarded[key] = headers.get(key);
+                if (!local && headers.has(key)) forwarded[key] = headers.get(key);
             }
             try {
                 const response = await http.post(url, JSON.parse(init.body), {
-                    headers: forwarded,
+                    headers: forwarded, ...(local && { proxy: false, timeout: 3000 }),
                     signal: init.signal ?? signal, maxRedirects: 0
                 });
                 raw = response.data;
                 return Response.json(raw);
             } catch (error) {
+                diag.warn('供應商傳輸失敗', error);
                 const status = error.response?.status;
                 const delay = parseRetryAfter(error.response?.headers?.['retry-after']) ?? 0;
                 const unavailable = status === 429 || status === 401 || (provider === 'deepseek' && status === 402);
@@ -97,11 +102,11 @@ function createSdkRequest(http, config) {
         try {
             signal.throwIfAborted();
             const { generateText, embed, jsonSchema } = await import('ai');
-            const client = await spec.load({ apiKey, fetch, baseURL });
+            const client = await spec.load({ apiKey: local ? undefined : apiKey, fetch, baseURL });
             const common = { maxRetries: 0, abortSignal: signal };
             signal.throwIfAborted();
             if (embedding) {
-                result = await embed({ ...common, model: client.embedding(model), value: input });
+                result = await embed({ ...common, model: provider === 'compatible' ? client.embeddingModel(model) : client.embedding(model), value: input });
             } else {
                 // 不提供 execute，整批工具須先通過 decide 的權限及參數檢查。
                 result = await generateText({
@@ -114,7 +119,8 @@ function createSdkRequest(http, config) {
                     providerOptions: spec.options
                 });
             }
-        } catch {
+        } catch (error) {
+            diag.warn('SDK 異常', error);
             if (signal.aborted) throw failure('cancelled');
             if (transportError) throw transportError;
             if (!raw) throw failure('unknown');
@@ -151,7 +157,10 @@ function createProvider(config, request, now = Date.now) {
             const { key, model, provider } = ref;
             job.signal.throwIfAborted();
             const state = health.get(key);
-            if (state?.until > now() || (job.paused && await job.paused(provider))) continue;
+            if (state?.until > now() || (job.paused && await job.paused(provider))) {
+                diag.debug('略過 暫停或退避 ' + provider);
+                continue;
+            }
             try {
                 let messages = job.messages;
                 if (!job.vision?.(ref) && messages?.some(m => m.role === 'user' && Array.isArray(m.content))) {

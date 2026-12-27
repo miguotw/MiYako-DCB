@@ -1,5 +1,7 @@
 'use strict';
 
+const { AsyncLocalStorage } = require('node:async_hooks');
+
 function createQueue({ now = Date.now, parallel = 2, capacity = 20, rpm = 30 } = {}) {
     const pending = [];
     const active = new Set();
@@ -28,7 +30,7 @@ function createQueue({ now = Date.now, parallel = 2, capacity = 20, rpm = 30 } =
             const controller = new AbortController();
             const combined = AbortSignal.any([signal, controller.signal, AbortSignal.timeout(60000)]);
             combined.throwIfAborted();
-            const job = { background, scopes, work, resolve, reject, signal: combined, controller };
+            const job = { background, scopes, work: AsyncLocalStorage.bind(work), resolve, reject, signal: combined, controller };
             function abort() {
                 const index = pending.indexOf(job);
                 if (index >= 0) {

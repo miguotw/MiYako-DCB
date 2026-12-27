@@ -671,6 +671,8 @@ test('E.3 限定驗收服及 DeepSeek Flash，禁止跨供應商備援', () => {
 
 test('E.4 模式及價目表嚴格驗證，拒絕未授權的備援及空白名單', () => {
     for (const [patch, valid] of [
+        [{ embeddingDimensions: -1 }, false], [{ embeddingDimensions: 4097 }, false], [{ embeddingDimensions: 2 }, false],
+        [{ embeddingVersion: 0 }, false], [{ embeddingVersion: 2 }, true],
         [{ memoryEnabled: 'true' }, false], [{ memoryEnabled: true }, true],
         [{ imageLimit: 11 }, false], [{ documentLimit: 10001 }, false], [{ imageLimit: 1, documentLimit: 10 }, true],
         [{ autoCooldownSeconds: 0 }, true], [{ autoCooldownSeconds: 120 }, true],
@@ -691,6 +693,8 @@ test('E.4 模式及價目表嚴格驗證，拒絕未授權的備援及空白名�
         try {
             if (valid) {
                 assert.equal(loadConfig().startup.aiChat.mode, 'live');
+                assert.equal(loadConfig().startup.aiChat.embeddingDimensions, 0);
+                assert.equal(loadConfig().startup.aiChat.embeddingVersion, patch.embeddingVersion ?? 1);
                 assert.equal(loadConfig().startup.aiChat.memoryEnabled, patch.memoryEnabled ?? false);
                 assert.equal(loadConfig().startup.aiChat.autoCooldownSeconds, patch.autoCooldownSeconds ?? 60);
                 assert.equal(loadConfig().startup.aiChat.autoTriggerPercent, patch.autoTriggerPercent ?? 50);
@@ -709,7 +713,7 @@ test('E.4.1 供應商註冊、第三方端點、獨立金鑰遮罩與向量授�
         const embeddingModel = { provider: 'google', model: 'gemini-test' };
         const refs = [primaryModel, fallbackModel, embeddingModel];
         Object.assign(documents['config.yml'].aiChat, { enabled: true, mode: 'trial', trialGuildId: '123456789012345678',
-            primaryModel, fallbackModel, embeddingModel, compatibleBaseUrl: url, allowedProviders: refs.map(r => r.provider),
+            primaryModel, fallbackModel, embeddingModel, embeddingDimensions: 768, compatibleBaseUrl: url, allowedProviders: refs.map(r => r.provider),
             rates: refs.map(r => ({ ...r, tools: r !== embeddingModel, input: 1, cached: 0, output: r === embeddingModel ? 0 : 1 })) });
         for (const r of refs) documents['secrets.yml'][r.provider].apiKey = 'synthetic-' + r.provider;
         const fixture = useFixture({ documents });
@@ -733,6 +737,28 @@ test('F 每個模型分別宣告圖片能力，省略關閉，拒絕字串', () 
         try {
             if (typeof vision === 'string') assert.throws(loadConfig, ConfigError);
             else assert.equal(loadConfig().startup.aiChat.rates[0].vision, vision ?? false);
+        } finally { removeConfigFixture(fixture.directory); }
+    }
+});
+
+test('H.1 免金鑰和零費率僅適用本機相容向量，外部仍需 HTTPS', () => {
+    const localEmbeddingBaseUrl = 'http://127.0.0.1:8081/v1';
+    for (const [patch, ok] of [[{}, true], [{ localEmbeddingBaseUrl: '' }, false],
+        [{ localEmbeddingBaseUrl: 'http://127.0.0.1:65536' }, false], [{ embeddingThreshold: 0 }, false],
+        [{ localEmbeddingBaseUrl: 'http://127.0.0.1:8081@evil.example/v1' }, false],
+        [{ allowedProviders: ['deepseek'] }, false], [{ embeddingQueryPrefix: 'x'.repeat(129) }, false]]) {
+        const documents = createValidConfigDocuments();
+        const embeddingModel = { provider: 'compatible', model: 'org/vec' };
+        const primaryModel = { provider: 'deepseek', model: 'deepseek-flash' };
+        Object.assign(documents['config.yml'].aiChat, { enabled: true, mode: 'trial', trialGuildId: '123456789012345678',
+            primaryModel, embeddingModel, localEmbeddingBaseUrl, embeddingDimensions: 512, allowedProviders: ['deepseek','compatible'],
+            rates: [{ ...primaryModel, tools: true, input: 1, cached: 0, output: 1 },
+                { ...embeddingModel, tools: false, input: 0, cached: 0, output: 0 }], ...patch });
+        documents['secrets.yml'].deepseek.apiKey = 'synthetic';
+        const fixture = useFixture({ documents });
+        try {
+            if (ok) assert.equal(loadConfig().startup.aiChat.embeddingThreshold, 0.7);
+            else assert.throws(loadConfig, ConfigError);
         } finally { removeConfigFixture(fixture.directory); }
     }
 });

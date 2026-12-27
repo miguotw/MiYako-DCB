@@ -14,6 +14,7 @@ function prune(state, remove) {
         const kept = row.sources.filter(s => !remove(s, row));
         if (kept.length !== row.sources.length) {
             row.sources = kept;
+            delete row.vector;
             row.version++;
             row.updated = Math.max(0, ...kept.map(s => s.time));
         }
@@ -30,25 +31,32 @@ function score(text, query) {
     if (a.includes(b)) return 100;
     const grams = new Set();
     for (let n = 1; n < b.length; n++) if (a.includes(b.slice(n - 1, n + 1))) grams.add(b.slice(n - 1, n + 1));
-    return grams.size;
+    return Math.min(99, grams.size);
 }
-function createMemory(store, settings, now = Date.now) {
+function visible(state, channel, publicSources) {
+    if (!state?.channels.includes(channel)) return [];
+    return (state.memories ?? []).filter(r => r.sources.some(s => state.channels.includes(s.channel)
+        && (s.channel === channel || (r.shared && s.public && publicSources(s.channel)))));
+}
+
+function createMemory(store, settings, now = Date.now, invalidate = () => {}) {
     const key = guild => 'guild-' + id(guild);
     const read = guild => store.read(key(guild));
     async function change(guild, fn) {
-        return store.update(key(guild), state => {
+        const updated = await store.update(key(guild), state => {
             check(state);
             state.memories ??= [];
             fn(state);
+            for (const row of state.memories) if (row.vector && row.vector.revision !== row.version) delete row.vector;
             state.memoryRevision = (state.memoryRevision ?? 0) + 1;
             return state;
         });
+        invalidate(guild);
+        return updated;
     }
     async function search(guild, channel, query, publicSources) {
         const state = await read(guild);
-        if (!state?.channels.includes(channel)) return [];
-        return (state.memories ?? []).filter(r => r.sources.some(s => state.channels.includes(s.channel)
-            && (s.channel === channel || (r.shared && s.public && publicSources(s.channel)))))
+        return visible(state, channel, publicSources)
             .map(r => ({ target: r.key, summary: r.summary, version: r.version, score: score(r.summary, query) }))
             .filter(r => r.score).sort((a,b) => b.score - a.score).slice(0, 5);
     }
@@ -135,4 +143,4 @@ function createMemory(store, settings, now = Date.now) {
     return { read, save, manage, search, sweep, change };
 }
 
-module.exports = { createMemory, prune, unsafe, check };
+module.exports = { visible, score, createMemory, prune, unsafe, check };

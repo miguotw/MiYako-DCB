@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const yaml = require('yaml');
 const { z } = require('zod');
-const { names, registry, validEndpoint } = require('../util/aiChat/providers');
+const { names, registry, validEndpoint, localEndpoint } = require('../util/aiChat/providers');
 const { runtimeOptions, flashRate } = require('../util/aiChat/models');
 
 const PROJECT_ROOT = path.resolve(__dirname, '..');
@@ -138,15 +138,22 @@ const baseConfigSchema = strictObject({
             model: compatibleModel.shape.model.refine(v => v !== '__proto__'),
             provider: z.enum(names), tools: z.boolean(), vision: z.boolean().default(false),
             cacheWrite: z.number().positive().max(100000).optional(),
-            input: z.number().positive().max(100000), cached: z.number().nonnegative(),
+            input: z.number().nonnegative().max(100000), cached: z.number().nonnegative(),
             output: z.number().nonnegative().max(100000), offPeakFactor: z.number().positive().max(1).default(1)
-        }).refine(r => (r.provider === 'compatible' || !r.model.includes('/')) && r.cached <= r.input && (!r.tools || r.output > 0) && (r.provider === 'deepseek' || r.offPeakFactor === 1)))
+        }).refine(r => r.input > 0 || (r.provider === 'compatible' && !r.tools && !r.output && !r.cacheWrite))
+            .refine(r => (r.provider === 'compatible' || !r.model.includes('/')) && r.cached <= r.input && (!r.tools || r.output > 0) && (r.provider === 'deepseek' || r.offPeakFactor === 1)))
             .refine(rows => new Set(rows.map(r => r.provider + '/' + r.model)).size === rows.length)
             .default([flashRate]),
         trialGuildId: snowflake('aiChat.trialGuildId').optional(),
         primaryModel: chatModel,
         fallbackModel: chatModel,
-        embeddingModel: modelSchema(z.enum(names.filter(name => registry[name].embedding))),
+        localEmbeddingBaseUrl: z.string().max(512).refine(v => !v || localEndpoint(v)).default(''),
+        embeddingQueryPrefix: z.string().max(128).default(''),
+        embeddingDocumentPrefix: z.string().max(128).default(''),
+        embeddingThreshold: z.number().positive().max(1).default(0.7),
+        embeddingDimensions: z.int().min(0).max(4096).default(0),
+        embeddingVersion: z.int().positive().default(1),
+        embeddingModel: z.union([compatibleModel, modelSchema(z.enum(names.filter(name => registry[name].embedding)))]).default(''),
         monthlyUsd: z.number().min(0.1).max(100000).default(8),
         ownerChannelId: snowflake('aiChat.ownerChannelId').optional(),
         contextLimit: z.int().positive().default(30),
@@ -480,10 +487,12 @@ function loadConfig() {
         const { primaryModel, fallbackModel, embeddingModel } = base.aiChat;
         try { runtimeOptions(base.aiChat, commands.about.provider); }
         catch (error) { throw new ConfigError(error.message); }
-        const providers = new Set([primaryModel, fallbackModel, embeddingModel]
+        const local = Boolean(base.aiChat.localEmbeddingBaseUrl);
+        if (local && embeddingModel.provider !== 'compatible') throw new ConfigError('本機端點僅限 compatible 向量模型');
+        const providers = new Set([primaryModel, fallbackModel, local ? '' : embeddingModel]
             .filter(value => typeof value === 'string' ? value : value.model)
             .map(value => value.provider ?? 'openai'));
-        if (!providers.size) providers.add(primaryModel.provider ?? 'openai');
+        if (!providers.size && !local) providers.add(primaryModel.provider ?? 'openai');
         if (providers.has('compatible') && !base.aiChat.compatibleBaseUrl) throw new ConfigError('缺少 compatibleBaseUrl');
         for (const provider of providers) {
             if (!secrets[provider].apiKey) throw new ConfigError('secrets.yml 缺少 ' + provider + '.apiKey');

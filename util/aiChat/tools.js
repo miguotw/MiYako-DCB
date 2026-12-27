@@ -1,5 +1,7 @@
 'use strict';
 
+const diag = require('./diagnostics');
+
 const { z } = require('zod');
 
 const ref = z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/);
@@ -36,6 +38,7 @@ async function decide({ ask, handlers, allowed, signal, input, persona, refresh,
         signal.throwIfAborted();
         const visible = tools.filter(({ function: fn }) => Object.hasOwn(handlers, fn.name)
             && (!(replaced || round >= 3) || !readers.has(fn.name)));
+        diag.debug('決策 輪次=' + round);
         let calls = await ask({ messages: history.slice(), tools: visible, signal });
         if (!Array.isArray(calls) || !calls.length || calls.length > 6) throw new Error('invalid-tools');
         if (mandatory.length && handlers.recallMessage && !readers.has(calls[0].name)) {
@@ -46,13 +49,19 @@ async function decide({ ask, handlers, allowed, signal, input, persona, refresh,
         const observing = readers.has(calls[0].name);
         const batch = new Set();
         const checked = calls.map(({ name, args, id }) => {
+            diag.debug('提議工具 ' + (typeof name === 'string' && Object.hasOwn(schemas, name) ? name : '未註冊'));
             if (typeof id !== 'string' || !id || seen.has(id) || !visible.some(t => t.function.name === name)
                 || readers.has(name) !== observing || (name === 'staySilent' && calls.length !== 1)) {
                 throw new Error('invalid-tool');
             }
             seen.add(id);
             const data = z.strictObject(schemas[name]).safeParse(args);
-            if (!data.success) throw new Error('invalid-arguments');
+            if (!data.success) {
+                const issue = data.error.issues[0];
+                const field = issue.path[0];
+                diag.warn('參數錯誤 ' + issue.code + ' 欄位=' + (Object.hasOwn(schemas[name], field) ? field : '未知'));
+                throw new Error('invalid-arguments');
+            }
             const key = name === 'sendMessage' ? name : name + JSON.stringify(data.data);
             if (batch.has(key)) throw new Error('duplicate');
             batch.add(key);
@@ -104,7 +113,9 @@ async function decide({ ask, handlers, allowed, signal, input, persona, refresh,
         const images = [];
         for (const call of checked) {
             await verify(call);
+            diag.debug('執行工具 ' + call.name);
             const result = await handlers[call.name](call.args, signal);
+            diag.debug('工具 ' + call.name + (result === false ? ' 未執行' : ' 完成'));
             if (result?.images) {
                 for (const image of result.images) images.push({ type: 'image', image, mediaType: 'image/png' });
                 result.images = result.images.length;

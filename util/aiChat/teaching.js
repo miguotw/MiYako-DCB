@@ -1,5 +1,7 @@
 'use strict';
 
+const diag = require('./diagnostics');
+
 const { PermissionFlagsBits: P } = require('discord.js');
 const { check, unsafe, prune } = require('./memory');
 const { randomBytes } = require('node:crypto');
@@ -59,9 +61,11 @@ function createTeaching({ settings, client, rooms, permitted, service, trial, es
             try {
                 await memory.save({ guild, channel: channel.id, author, message: item.id, revision, once,
                     kind: natural ? 'natural' : 'contextMenu', public: publicRoom(channel) }, args, previous);
+                diag.debug(natural ? '自然教導已保存' : '右鍵教導已保存');
                 outcome = '已收錄群體知識。';
             } catch (error) {
                 if (!error.isValidationError) throw error;
+                diag.debug('教導驗證未通過');
                 outcome = error.message;
             }
         }
@@ -80,9 +84,12 @@ function createTeaching({ settings, client, rooms, permitted, service, trial, es
         const state = await memory.read(room.guild);
         const revision = state.memoryRevision ?? 0;
         const visible = new Map();
-        const lookup = async query => {
-            const rows = await memory.search(room.guild, room.id, query, publicSource);
+        const lookup = async (query, signal) => {
+            const rows = service.semantic.enabled
+                ? await service.semantic.search({ guild: room.guild, channel: room.id, query, publicSource, valid: current, signal })
+                : await memory.search(room.guild, room.id, query, publicSource);
             for (const row of rows) visible.set(row.target, row);
+            if (!rows.length && service.semantic.enabled) return { matches: [], hint: '沒有可用記憶。可用 readContext 核對近期對話，沒有依據不要猜測。' };
             return rows;
         };
         const current = async provider => {
@@ -113,7 +120,7 @@ function createTeaching({ settings, client, rooms, permitted, service, trial, es
                 && state.memories?.some(r => r.key === call.args.target && r.sources.some(s => s.author === single().author));
             return original(call, prior);
         };
-        job.handlers.searchMemory = ({ query }) => lookup(query);
+        job.handlers.searchMemory = ({ query }, signal) => lookup(query, signal);
         job.handlers.createMemory = ({ source }) => { nomination = tools.resolve(source); };
         job.handlers.revokeTeaching = async ({ target }) => {
             await memory.manage(room.guild, 'revoke', visible.get(target), single().author);
@@ -129,6 +136,7 @@ function createTeaching({ settings, client, rooms, permitted, service, trial, es
         const matches = s => channel ? s.channel === channel : ids.has(s.message);
         if ((await memory.read(guild))?.memories?.some(r => r.sources.some(matches))) {
             await memory.change(guild, state => prune(state, matches));
+            diag.debug('已撤除失效來源');
         }
     }
     return { prepare, review, connect, forget };

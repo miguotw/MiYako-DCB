@@ -1,5 +1,7 @@
 'use strict';
 
+const diag = require('../../util/aiChat/diagnostics');
+
 const { ContextMenuCommandBuilder, ApplicationCommandType, SlashCommandBuilder, ChannelType, GatewayIntentBits } = require('discord.js');
 const { createFeature } = require('./factory');
 const { createService } = require('../../util/aiChat/service');
@@ -32,23 +34,36 @@ function createManifest(config, { live } = {}) {
             componentHandlers: { ai_admin: handle('admin') }
         },
         async initializer(_client, context) {
-            let chat, task;
+            let chat, task, indexTask;
             const service = createService(context, { ...live, invalidate: scope => chat?.invalidate(scope) });
             try {
                 const controller = createPanels(context, service);
                 task = context.scheduler.register({
-                    name: 'aiChat.panels', intervalMs: 60000, timeoutMs: 55000, immediate: true, run: controller.tick
+                    name: 'aiChat.panels', intervalMs: 60000, timeoutMs: 55000, immediate: true, run: job => diag.trace(context.logger, '面板維護', () => controller.tick(job), { quiet: true })
                 });
                 if (listen) chat = createLiveChat(context, service, live);
+                if (chat && live.group && service.semantic.enabled) {
+                    indexTask = context.scheduler.register({
+                        name: 'aiChat.embedding', intervalMs: 60000, timeoutMs: 20000, immediate: true,
+                        async run(job) {
+                            try { await diag.trace(context.logger, '向量重建', () => chat.rebuild(job), { quiet: true }); }
+                            catch (error) {
+                                if (job.signal.aborted) return;
+                                if (['budget','restricted','paused','denied'].includes(error.message)) return;
+                                throw Error('AI 向量重建失敗，保留關鍵字檢索。' + diag.reason(error));
+                            }
+                        }
+                    });
+                }
                 service.teaching = chat?.teaching;
                 panels = controller;
                 return async () => {
                     panels = null;
-                    try { await task.stop(); }
+                    try { await Promise.all([task.stop(), indexTask?.stop()]); }
                     finally { await Promise.all([chat?.stop(), controller.stop(), service.stop()]); }
                 };
             } catch (error) {
-                await Promise.allSettled([chat?.stop(), task?.stop(), service.stop()]);
+                await Promise.allSettled([chat?.stop(), task?.stop(), indexTask?.stop(), service.stop()]);
                 throw error;
             }
         }

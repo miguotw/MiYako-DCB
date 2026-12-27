@@ -1,5 +1,7 @@
 'use strict';
 
+const diag = require('./diagnostics');
+
 function capture(message) {
     const files = [];
     for (const file of message.attachments?.values() ?? []) {
@@ -68,7 +70,8 @@ function createReader({ http, settings, clean, guard }) {
                         pictures--;
                         images.push(value);
                     } else texts.push(value);
-                } catch {
+                } catch (error) {
+                    diag.warn('附件讀取失敗', error);
                     unavailable = true;
                 }
                 await guard(signal);

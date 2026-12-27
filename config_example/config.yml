@@ -118,9 +118,21 @@ aiChat:
   fallbackModel:
     provider: openai  # 可選 openai、deepseek、anthropic、google、compatible
     model: ""  # 模型 ID，留空表示未設定
-  # 語意檢索用的 Embedding 模型 ID（功能待開放）。
+  # 僅供 compatible 向量使用，留空沿用遠端 HTTPS 與金鑰。本機範例 http://127.0.0.1:8081/v1，免金鑰且費率填 0。
+  localEmbeddingBaseUrl: ""
+  # 搜尋詞前綴，依模型說明設定，保留所需空格。
+  embeddingQueryPrefix: ""
+  # 摘要前綴，變更後請遞增 embeddingVersion 重建。
+  embeddingDocumentPrefix: ""
+  # 餘弦相似度門檻，大於 0 且不超過 1，越高越嚴格。
+  embeddingThreshold: 0.7
+  # 語意檢索回傳維度。0 關閉，確認所有來源及查詢的傳輸授權後填入模型實際維度（1～4096）。
+  embeddingDimensions: 0
+  # 同名模型更換版本或向量格式變更時遞增，正整數。舊索引會逐筆重建。
+  embeddingVersion: 1
+  # 語意檢索用的 Embedding 模型，需獨立費率、遠端金鑰及 allowedProviders 授權。
   embeddingModel:
-    provider: openai  # 可選 openai 或 google
+    provider: openai  # 可選 openai、google 或 compatible
     model: ""  # 模型 ID，留空表示未設定
   # 所有伺服器共用的每月美元預算（0.10～100000），內含 0.10 美元撤回專款。每月 1 日台灣時間 04:00 重置。
   monthlyUsd: 8
