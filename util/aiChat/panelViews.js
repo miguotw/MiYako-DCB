@@ -90,13 +90,34 @@ function learningView(color, user, { notice, select, toggle, options, status, co
 
 const summaryBlock = summary => '```\n' + summary.replace(/`(?=`)/g, '`\u200b') + '\n```';
 
+function confirmationView(color, user, { title, intro, details, prefix, remove, reset, time }) {
+    const label = remove ? '確認移除' : reset ? '確認清空' : '確認刪除';
+    return panel(color, personalTitle(user,title),[intro,details], '更新於 ' + stamp(time),
+        row(button(prefix + (remove ? 'confirm' : 'mConfirm'),label,B.Danger),
+            button(prefix + (remove ? 'cancel' : 'mBack'),'取消')));
+}
+
+function removeView(color, user, channel, prefix, time) {
+    return confirmationView(color,user,{ title: '確認移除頻道', intro: '確定要停用 <#' + channel + '> 的 AI 群友功能嗎？',
+        details: '**影響範圍**\n- 停止對話與學習，恢復原有的關鍵字回應規則\n- 清除短期上下文、待學習訊息定位及群體語氣\n- 已收錄的群體記憶依原有規則保留',
+        prefix, remove: true, time });
+}
+
+function memoryConfirmView(color, user, channel, prefix, reset, count, entry, time) {
+    const title = reset ? '確認清空記憶' : '確認刪除記憶';
+    const intro = '確定要' + (reset ? '清空 <#' + channel + '> 的全部 ' + count + ' 筆記憶' : '刪除 <#' + channel + '> 的這筆記憶') + '嗎？';
+    const details = reset ? '**影響範圍**\n- 清除所有記憶，包含已保護的記憶\n- 清除群體語氣及待學習訊息定位'
+        : '**記憶內容**\n' + summaryBlock(entry.summary) + (entry.pinned ? '\n- 狀態：已保護' : '');
+    return confirmationView(color,user,{ title, intro, details: details + '\n> 刪除後相關資料將無法復原', prefix, reset, time });
+}
+
 function memoryView(color, user, { notice, all, channel, total, index, size, searching, entry, select, navigation, actions, clear, time }) {
     const instructions = [
         '**功能說明**',
         '- 保護：避免選取的記憶被自動淘汰或在學習時被改寫，再次點擊可解除保護',
         '- 編輯：修改選取的記憶內容',
         '- 刪除：確認後移除選取的記憶',
-        '- 清空本頻道記憶：確認後移除本頻道所有記憶（含已保護的記憶）及待學習訊息定位'
+        '- 清空本頻道記憶：確認後移除本頻道所有記憶（含已保護的記憶）、群體語氣及待學習訊息定位'
     ].join('\n');
     const summary = [notice,
         '**目前頻道**\n- 狀態：`已收錄 ' + all.length + ' 筆` | `已保護 ' + all.filter(m => m.pinned).length + ' 筆`'
@@ -257,18 +278,18 @@ function personalView(color, user, { token, mode, memory, notice, time }) {
     const intro = '選擇你在本伺服器與 <@' + user.id + '> 互動的方式。';
     const explanation = [
         '**模式說明**',
-        '- 完全參與：參與即時對話' + (memory ? '，允許學習及教導，確認授權後也會學習群體語氣' : ''),
+        '- 完全參與：參與即時對話' + (memory ? '，允許教導、群體記憶及語氣學習' : ''),
         '- 即時對話：不參與學習' + (memory ? '，可透過右鍵「教導 AI」單次授權' : ''),
         '- 完全退出：不參與即時對話、教導或學習'
     ].join('\n');
-    const current = [notice, '**目前模式**', '> 切換模式會保留已收錄的記憶。'].filter(Boolean).join('\n');
+    const current = [notice, '**目前模式**', '> 切換模式會保留已收錄的記憶'].filter(Boolean).join('\n');
     const teaching = ['**我的教導**',
         memory ? '> 查看你在本伺服器參與建立的群體記憶，並撤銷你對個別記憶的貢獻。' : '> 群體記憶尚未啟用，無法使用教導功能。'
     ].join('\n');
     return panel(color, personalTitle(user,'我的 AI 隱私'), [intro, explanation, current], '更新於 ' + stamp(time),
         row(...Object.entries(modes).map(([key, label]) => button(prefix + key, label, key === mode ? B.Success : B.Secondary))),
         divider(), textBlock(teaching), ...(memory ? [row(button(prefix + 'memories', '我的教導'))] : []),
-        divider(), textBlock('**個人資料管理**\n> 刪除後相關資料將無法復原。'),
+        divider(), textBlock('**個人資料管理**\n> 刪除後相關資料將無法復原'),
         row(button(prefix + 'erase', '刪除我的資料', B.Danger)));
 }
 
@@ -463,4 +484,4 @@ function costView(color, client, stats, prefix, state, { items, subtotal }) {
         divider(),textBlock(list),pageRow(prefix,state.page,count,'prev','next'));
 }
 
-module.exports = { toneView, learningView, memoryView, triggerView, panel, stamp, triggers, contributionsView, eraseView, consentView, resultView, summarize, guildView, ownerView, serverView, workView, costView, entryGuild, personalView, details, modes, kinds, card, button, row };
+module.exports = { removeView, memoryConfirmView, toneView, learningView, memoryView, triggerView, panel, stamp, triggers, contributionsView, eraseView, consentView, resultView, summarize, guildView, ownerView, serverView, workView, costView, entryGuild, personalView, details, modes, kinds, card, button, row };

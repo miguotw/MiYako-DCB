@@ -430,3 +430,26 @@ test('正式授權限伺服器、頻道及成員，重啟定位另行同意，�
     await setAiGrant({ ...input, users: [] }, db);
     assert.equal((await load()).authorize({ guild, channelId, author }), false);
 });
+
+test('J.1.13 舊頻道明確升級保留退出，受管範圍限定單服、頻道與供應商', async t => {
+    const { setAiGrant } = require('../scripts/setAiGrant');
+    const { runtimeOptions } = require('../util/aiChat/models');
+    const db = fixture(t).store.aiChat;
+    const guild = '111111111111111111', channelId = '222222222222222222', author = '333333333333333333';
+    const key = 'guild-' + guild;
+    await db.write(key,{ channels:[channelId],modes:{ [author]:'out' } });
+    await assert.rejects(setAiGrant({ guild,managedChannels:[author] },db));
+    await setAiGrant({ guild,managedChannels:[channelId] },db);
+    const state = await db.read(key);
+    assert.ok(state.enabledAt[channelId]);
+    assert.equal(state.modes[author],'out');
+    await assert.rejects(setAiGrant({ guild,users:[],restoreUsers:[],channels:[] },db),/managed/);
+    const live = runtimeOptions({ primaryModel:{ provider:'deepseek',model:'deepseek-flash' } });
+    live.setManaged(guild,channelId,true);
+    const query = { guild,channelId,author:'4' };
+    assert.equal(live.authorize(query),true);
+    assert.equal(live.consent(guild,channelId,'4'),true);
+    for (const patch of [{ guild:'4' },{ channelId:'4' },{ provider:'openai' }]) assert.equal(live.authorize({ ...query,...patch }),false);
+    live.setManaged(guild,channelId,false);
+    assert.equal(live.authorize(query),false);
+});

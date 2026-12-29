@@ -1,5 +1,6 @@
 'use strict';
 
+const { includesMember } = require('./grants');
 const { labels, names } = require('./providers');
 
 function modelRef(value) {
@@ -71,11 +72,20 @@ function runtimeOptions(settings, grants = new Map()) {
     }
     return {
         group: true, prices, estimate, guilds: [...grants.keys()],
-        consent: (guild, channel, author) => grants.get(guild)?.restoreUsers?.includes(author) === true
-            && grants.get(guild).channels.includes(channel) && grants.get(guild).users.includes(author),
+        grantFor: guild => grants.get(guild),
+        setManaged(guild, channel, enabled) {
+            if (!grants.has(guild)) grants.set(guild, {});
+            const grant = grants.get(guild);
+            grant.managed ??= new Set();
+            if (enabled) grant.managed.add(channel);
+            else {
+                grant.managed.delete(channel);
+                if (!grant.managed.size && !grant.channels) grants.delete(guild);
+            }
+        },
+        consent: (guild, channel, author) => includesMember(grants.get(guild),channel,author,'restoreUsers'),
         maximum: 2 * Math.max(...rates.map(r => prices[r.provider][r.model].maximum)),
-        authorize: ({ guild, channelId, author, provider }) => grants.get(guild)?.users.includes(author) === true
-            && grants.get(guild).channels.includes(channelId)
+        authorize: ({ guild, channelId, author, provider }) => includesMember(grants.get(guild),channelId,author)
             && (!provider || providers.includes(provider))
     };
 }

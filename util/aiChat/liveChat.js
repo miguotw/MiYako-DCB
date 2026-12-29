@@ -13,7 +13,7 @@ const persona = require('./persona');
 const { createLiveTools } = require('./liveTools');
 const { scopes } = require('./ledger');
 
-function createLiveChat(context, service, { authorize, maximum, consent, guilds = [], triggerFor = () => 'auto', group: supportsGroup, estimate, now = Date.now, sleep }) {
+function createLiveChat(context, service, { authorize, maximum, consent, grantFor, setManaged, enabledChannel, guilds = [], triggerFor = () => 'auto', group: supportsGroup, estimate, now = Date.now, sleep }) {
     const { client, config, store, scheduler } = context;
     const settings = config.startup.aiChat;
     const rooms = new Map();
@@ -27,14 +27,17 @@ function createLiveChat(context, service, { authorize, maximum, consent, guilds 
     const stop = new AbortController();
     const root = AbortSignal.any([stop.signal, context.signal]);
 
+    const authorizedGuilds = new Set(guilds);
     const learners = new Map();
-    if (supportsGroup && settings.memoryEnabled) for (const guild of guilds) {
+    function registerGuild(guild) {
+        if (!supportsGroup || !settings.memoryEnabled || learners.has(guild)) return;
         learners.set(guild, createLearning({
-            settings, guild, client, service, http: context.http, store: store.aiChat, now, authorize, estimate, usable,
+            settings, guild, client, service, grantFor, http: context.http, store: store.aiChat, now, authorize, estimate, usable,
             excluded: [config.log.channel, settings.ownerChannelId]
         }));
     }
-    const learning = learners.size ? {
+    for (const guild of guilds) registerGuild(guild);
+    const learning = supportsGroup && settings.memoryEnabled && (learners.size || setManaged) ? {
         async sync() { for (const learner of learners.values()) await learner.sync(); },
         async tick(job) { for (const learner of learners.values()) await learner.tick(job); }
     } : null;
@@ -50,7 +53,7 @@ function createLiveChat(context, service, { authorize, maximum, consent, guilds 
         if (root.aborted || !usable(channel) || [config.log.channel, settings.ownerChannelId].includes(channelId)) return false;
         const state = await store.aiChat.read('guild-' + guild);
         if (!state?.channels.includes(channelId)) return false;
-        onEnabled?.();
+        onEnabled?.(state.enabledAt?.[channelId]);
         for (const author of authors) {
             if (!['normal', 'live'].includes(state.modes[author] ?? 'normal')
                 || await authorize({ guild, channelId, author, purpose: 'chat', provider, signal }) !== true) return false;
@@ -200,8 +203,8 @@ function createLiveChat(context, service, { authorize, maximum, consent, guilds 
         if (group && !tools.recallRequest && settings.memoryEnabled && settings.learningEnabled
             && Buffer.byteLength(tools.input) < 6800) {
             const state = await store.aiChat.read('guild-' + room.guild);
-            const grant = await store.aiChat.read('grant-' + room.guild);
             const hint = tone.hint(state,room.id,now());
+            const grant = hint && (grantFor ? grantFor(room.guild) : await store.aiChat.read('grant-' + room.guild));
             if (hint && Buffer.byteLength(hint) <= 1024 && state.tones[room.id].rows.every(r =>
                 r.sources.every(s => tone.accepts(grant,room.id,s.author) && (state.modes[s.author] ?? 'normal') === 'normal'))) {
                 revision = tone.version(state,room.id);
@@ -314,7 +317,9 @@ function createLiveChat(context, service, { authorize, maximum, consent, guilds 
         pending.set(id, queued);
         try {
             let enabled = false;
-            const access = await permitted(channel, [author.id], root, undefined, () => { enabled = true; });
+            const access = await permitted(channel, [author.id], root, undefined, since => {
+                enabled = !since || (message.createdTimestamp ?? queued.time) >= since;
+            });
             if (!enabled) return;
             if (!access) return diag.debug('略過 未授權、隱私限制或暫停');
             if (queued.cancelled || root.aborted || now() - queued.time > 10000) return diag.debug('略過 接收取消或逾時');
@@ -369,7 +374,8 @@ function createLiveChat(context, service, { authorize, maximum, consent, guilds 
 
     const active = new Set();
     function listen(message) {
-        if (((consent || guilds.length) && !guilds.includes(message.guildId)) || message.author?.bot || message.webhookId) return;
+        if (enabledChannel && !enabledChannel(message.channelId)) return;
+        if (((consent || guilds.length) && !authorizedGuilds.has(message.guildId)) || message.author?.bot || message.webhookId) return;
         const work = diag.trace(context.logger, '訊息', () => receive(message), { quiet: true, onFailure: report }).finally(() => active.delete(work));
         active.add(work);
         return work;
@@ -381,7 +387,7 @@ function createLiveChat(context, service, { authorize, maximum, consent, guilds 
         return promise;
     }
     function forget(guild, ids, channel) {
-        if (!settings.memoryEnabled) return;
+        if (!settings.memoryEnabled || (enabledChannel && !authorizedGuilds.has(guild))) return;
         return track(async () => {
             await learners.get(guild)?.discard(channel, ids);
             await teaching.forget(guild, ids, channel);
@@ -420,9 +426,20 @@ function createLiveChat(context, service, { authorize, maximum, consent, guilds 
     for (const [event, fn] of handlers) client.on(event, fn);
     return {
         invalidate, teaching, learning,
+        channelChanged(guild,channel,enabled,count) {
+            if (!setManaged) return;
+            setManaged(guild,channel,enabled);
+            if (enabled) {
+                authorizedGuilds.add(guild);
+                registerGuild(guild);
+            } else if (!count) {
+                authorizedGuilds.delete(guild);
+                learners.delete(guild);
+            }
+        },
         restore() { if (cache) return track(() => cache.restore()); },
         async rebuild({ signal }) {
-            for (const guild of guilds) {
+            for (const guild of authorizedGuilds) {
                 const rebuilt = await service.semantic.rebuild(guild, AbortSignal.any([root, signal]), (s, provider, activeSignal) => {
                     const channel = client.channels.cache.get(s.channel);
                     return channel?.guildId === guild && permitted(channel, [s.author], activeSignal, provider);

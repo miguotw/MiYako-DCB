@@ -11,7 +11,7 @@ const { candidates, priceFor, rateAt } = require('./models');
 const { createProvider, createSdkRequest } = require('./provider');
 const { decide } = require('./tools');
 
-function createService(context, { now = Date.now, prices = {}, triggers = new Map(), request, random = Math.random, invalidate = () => {} } = {}) {
+function createService(context, { now = Date.now, prices = {}, triggers = new Map(), channelChanged, request, random = Math.random, invalidate = () => {} } = {}) {
     const config = context.config.startup.aiChat;
     const store = context.store.aiChat;
     const ledger = createLedger(store, config.monthlyUsd, now);
@@ -32,9 +32,12 @@ function createService(context, { now = Date.now, prices = {}, triggers = new Ma
         invalidate(scope);
     }
     const access = createAccess(store, {
-        now, excluded: [config.ownerChannelId, context.config.log.channel],
+        now, channelChanged(guild, channel, enabled, count) {
+            if (enabled) triggers.set(channel,'auto');
+            else triggers.delete(channel);
+            channelChanged?.(guild,channel,enabled,count);
+        }, excluded: [config.ownerChannelId, context.config.log.channel],
         cancel: (guild, channel) => {
-            if (channel) triggers.delete(channel);
             cancel(channel ? 'channel-' + channel : 'guild-' + guild);
         }
     });

@@ -39,29 +39,35 @@ function createManifest(config, { live } = {}) {
             if (hold) return;
             let chat, task, indexTask, learnTask;
             const triggers = new Map();
-            const service = createService(context, { ...live, triggers, invalidate: scope => chat?.invalidate(scope) });
+            const service = createService(context, { ...live, triggers,
+                channelChanged: (...args) => chat?.channelChanged(...args),
+                invalidate: scope => chat?.invalidate(scope) });
             try {
                 const controller = createPanels(context, service);
                 task = context.scheduler.register({
                     name: 'aiChat.panels', intervalMs: 60000, timeoutMs: 55000, immediate: true, run: job => diag.trace(context.logger, '面板維護', () => controller.tick(job), { quiet: true })
                 });
                 if (listen) {
+                    const store = context.store.aiChat;
                     const grants = new Map();
-                    if (!injected) {
-                        for (const key of await context.store.aiChat.listKeys()) {
-                            if (!/^grant-\d+$/.test(key)) continue;
-                            const grant = await context.store.aiChat.read(key);
-                            if (Array.isArray(grant?.users) && Array.isArray(grant.channels)) grants.set(key.slice(6), grant);
+                    const guilds = injected ? injected.guilds ?? [] : (await store.listKeys())
+                        .filter(key => /^guild-\d+$/.test(key)).map(key => key.slice(6));
+                    for (const guild of guilds) {
+                        const state = await store.read('guild-' + guild);
+                        if (!state?.channels?.length) continue;
+                        if (!injected) {
+                            const managed = new Set(state.channels.filter(id => Number.isSafeInteger(state.enabledAt?.[id]) && state.enabledAt[id] > 0));
+                            const legacy = managed.size < state.channels.length ? await store.read('grant-' + guild) : null;
+                            grants.set(guild,{ ...legacy, managed });
                         }
-                    }
-                    const options = injected ?? runtimeOptions(config.startup.aiChat, grants);
-                    for (const guild of options.guilds ?? []) {
-                        const state = await context.store.aiChat.read('guild-' + guild);
-                        for (const channel of state?.channels ?? []) {
+                        for (const channel of state.channels) {
                             triggers.set(channel, require('../../util/aiChat/learningOptions').triggerFor(state, channel));
                         }
                     }
-                    chat = createLiveChat(context, service, { ...options, triggerFor: (_guild, channel) => triggers.get(channel) ?? 'auto' });
+                    const options = injected ?? runtimeOptions(config.startup.aiChat, grants);
+                    chat = createLiveChat(context, service, { ...options,
+                        enabledChannel: injected ? undefined : channel => triggers.has(channel),
+                        triggerFor: (_guild, channel) => triggers.get(channel) ?? 'auto' });
                 }
                 if (chat?.learning) {
                     await chat.learning.sync();

@@ -8,8 +8,8 @@ const enabled = (state, id) => state.tones?.[id]?.enabled !== false;
 const version = (state, id) => state.tones?.[id]?.revision ?? 0;
 const allowed = (state, id) => !!state && enabled(state,id) && state.channels.includes(id)
     && triggerFor(state,id) !== 'mention' && optionsFor(state,id).text;
-const accepts = (grant, id, author) => grant?.toneUsers?.includes(author) === true
-    && grant.users.includes(author) && grant.channels.includes(id);
+const { includesMember } = require('./grants');
+const accepts = (grant, id, author) => includesMember(grant,id,author,'toneUsers');
 
 function room(state, id) {
     state.tones ??= {};

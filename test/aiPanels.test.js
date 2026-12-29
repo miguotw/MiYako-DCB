@@ -18,13 +18,14 @@ const signal = new AbortController().signal;
 const buttons = payload => payload.components[0].components.filter(c => c.type === 1).flatMap(r => r.components);
 const action = (payload, key) => buttons(payload).find(c => c.custom_id.endsWith(':' + key)).custom_id;
 
-async function fixture(t, memory = false) {
+async function fixture(t, memory = false, settings = {}) {
     const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'panels-'));
     t.after(() => fs.rmSync(dataRoot, { recursive: true, force: true }));
     const config = structuredClone(loadConfig());
     config.startup.aiChat.enabled = true;
     config.startup.aiChat.memoryEnabled = memory;
     config.startup.aiChat.ownerChannelId = '90';
+    Object.assign(config.startup.aiChat,settings);
     config.commands.about.provider = '9';
     config.log.channel = '91';
     const client = new EventEmitter();
@@ -57,7 +58,8 @@ async function fixture(t, memory = false) {
     client.channels = { cache: rooms, fetch: async id => rooms.get(id) };
     const store = createStoreRegistry({ dataRoot }).aiChat;
     const ctx = { signal, client, config, store: { aiChat: store }, logger: { warn: message => warnings.push(message) },
-        scheduler: { register(job) { jobs.push(job); return { stop: async () => { job.stopped = true; } }; } } };
+        scheduler: { scheduleDeadline(job) { jobs.push(job); return { stop() {}, reschedule() {} }; },
+            register(job) { jobs.push(job); return { stop: async () => { job.stopped = true; } }; } } };
     const feature = createManifest(config);
     const catalog = buildCommandCatalog([feature], { adminCommandName: '管理' });
     const router = createInteractionRouter({ config });
@@ -676,11 +678,19 @@ test('J.1.7 群體記憶切換、刪除及清空僅作用於目前頻道', async
     view = await click('mChannel',['12']);
     await dispatch({ customId: old });
     assert.doesNotMatch(JSON.stringify(view.payload),/條目0/);
+    const edit = await click('mEdit');
+    assert.equal(edit.modal.title,'編輯群體記憶');
+    view = await dispatch({ customId:edit.modal.custom_id, fields:{ getTextInputValue: () => '已更新的群體知識' } });
+    assert.match(JSON.stringify(view.payload),/已更新記憶內容/);
+    view = await click('mDelete');
+    assert.match(JSON.stringify(view.payload),/確認刪除記憶.*已更新的群體知識.*無法復原.*更新於/s);
+    view = await click('mBack');
     view = await click('mDelete');
     assert.equal((await store.read('guild-1')).memories.length,3);
     view = await click('mConfirm');
     assert.equal((await store.read('guild-1')).memories.length,2);
     view = await click('mRoom');
+    assert.match(JSON.stringify(view.payload),/確認清空記憶.*群體語氣.*更新於/s);
     view = await click('mConfirm');
     assert.match(JSON.stringify(view.payload),/本頻道尚未收錄記憶/);
     assert.deepEqual((await store.read('guild-1')).memories,[memories[0]]);
@@ -806,4 +816,68 @@ test('J.1.11 群體語氣私密面板分頻道、開關、確認重置及舊面�
     assert.equal((await store.read('guild-1')).tones[11].rows.length,1);
     await click(await click(await open(),'reset'),'confirm');
     assert.deepEqual((await store.read('guild-1')).tones[11].rows,[]);
+});
+
+test('J.1.12 確認移除可取消，舊按鈕不能移除重新啟用的頻道', async t => {
+    const { dispatch,panel,store } = await fixture(t,true);
+    await dispatch();
+    const message = await panel();
+    const select = name => dispatch({ message,customId: action(message.payload,name),values: ['11'] });
+    await select('add');
+    const view = await select('remove');
+    assert.match(JSON.stringify(view.payload),/確認移除頻道.*群體語氣.*更新於/s);
+    await dispatch({ customId: action(view.payload,'cancel') });
+    await dispatch({ customId: action(view.payload,'confirm') });
+    assert.deepEqual((await store.read('guild-1')).channels,['11']);
+    const obsolete = await select('remove');
+    await dispatch({ customId: action((await select('remove')).payload,'confirm') });
+    await select('add');
+    await dispatch({ customId: action(obsolete.payload,'confirm') });
+    assert.deepEqual((await store.read('guild-1')).channels,['11']);
+});
+
+test('J.1.13 新服無名單從現有面板直接啟用，尊重個人隱私，重啟與移除即時生效', async t => {
+    const model = { provider: 'deepseek',model: 'deepseek-flash' };
+    const { ctx,dispatch,panel,store,rooms,jobs,feature,messages } = await fixture(t,true,{
+        primaryModel:model, fallbackModel:model, learningEnabled:true, allowedProviders:['deepseek'], rates: undefined
+    });
+    const setMode = async (id,mode) => {
+        const user = { id };
+        const v = await dispatch({ commandName:'ai',user });
+        await dispatch({ customId:action(v.payload,mode),user });
+    };
+    await setMode('5','live');
+    await setMode('6','out');
+    await dispatch();
+    const message = await panel();
+    const select = name => dispatch({ message,customId:action(message.payload,name),values:['11'] });
+    let serial = 0;
+    const post = (id,channel = '11',createdTimestamp = Date.now()) => ctx.client.listeners('messageCreate')[0]({
+        guildId:'1',channelId:channel,channel:rooms.get(channel),author:{ id },content:'新訊息' + ++serial,
+        id:String(serial),createdTimestamp
+    });
+    const state = () => store.read('guild-1');
+    assert.ok(jobs.some(j => j.name === 'aiChat.learning'));
+    await select('add');
+    assert.equal(messages.size,1);
+    assert.ok((await state()).enabledAt[11]);
+    await post('3','12');
+    await post('3','11',1);
+    await post('6');
+    assert.ok(!jobs.some(j => j.name.startsWith('aiChat.live.')));
+    await post('5');
+    assert.ok(jobs.some(j => j.name.startsWith('aiChat.live.')));
+    await post('3');
+    assert.deepEqual((await state()).learning[11].items.map(i => [i.author,i.tone]),[['3',true]]);
+    await feature.stop(ctx);
+    await feature.start(ctx);
+    await post('7');
+    await post('6');
+    assert.deepEqual((await state()).learning[11].items.map(i => i.author),['3','7']);
+    await setMode('3','out');
+    assert.deepEqual((await state()).learning[11].items.map(i => i.author),['7']);
+    await dispatch({ customId:action((await select('remove')).payload,'confirm') });
+    await post('7');
+    assert.equal((await state()).learning[11],undefined);
+    assert.equal((await state()).enabledAt[11],undefined);
 });

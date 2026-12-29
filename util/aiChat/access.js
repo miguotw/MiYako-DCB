@@ -11,7 +11,7 @@ function capacity({ size, pinned, pinPercent = 30, limit = 300 }) {
     return { add: size < limit, pin: pinned < Math.floor(limit * pinPercent / 100) };
 }
 
-function createAccess(store, { now = Date.now, cancel, excluded = [] }) {
+function createAccess(store, { now = Date.now, cancel, channelChanged, excluded = [] }) {
     const grants = new Map();
     const key = guild => 'guild-' + id(guild);
     function change(guild, mutate) {
@@ -25,16 +25,21 @@ function createAccess(store, { now = Date.now, cancel, excluded = [] }) {
 
     async function channel(guild, channelId, enabled) {
         const target = id(channelId);
-        await change(guild, state => {
+        let changed = false;
+        const updated = await change(guild, state => {
             const channels = new Set(state.channels);
             if (enabled && excluded.includes(target)) throw new Error('excluded');
-            if (enabled && !channels.has(target)) {
+            changed = enabled !== channels.has(target);
+            if (enabled && changed) {
+                state.enabledAt ??= {};
+                state.enabledAt[target] = now();
                 state.learningOptions ??= {};
                 state.learningOptions[target] = { ...defaults };
                 state.chatTriggers ??= {};
                 state.chatTriggers[target] = 'auto';
             }
             if (!enabled) {
+                if (state.enabledAt) delete state.enabledAt[target];
                 if (state.tones) delete state.tones[target];
                 state.channelVersions ??= {};
                 state.channelVersions[target] = (state.channelVersions[target] ?? 0) + 1;
@@ -50,6 +55,7 @@ function createAccess(store, { now = Date.now, cancel, excluded = [] }) {
             }
             state.channels = [...channels];
         });
+        if (changed) channelChanged?.(id(guild),target,enabled,updated.channels.length);
         if (!enabled) {
             for (const [token, grant] of grants) {
                 if (grant.binding[0] === id(guild) && grant.binding[4] === target) grants.delete(token);

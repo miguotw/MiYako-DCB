@@ -72,9 +72,10 @@ function merge(rows, data, source, time, ref) {
     delete row.vector;
 }
 
-function createLearning({ settings, guild, client, service, http, store, now = Date.now, authorize, estimate, usable, excluded }) {
+function createLearning({ settings, guild, client, service, grantFor, http, store, now = Date.now, authorize, estimate, usable, excluded }) {
     const mode = settings.learningEnabled ? 'active' : 'off';
     const key = 'guild-' + guild;
+    const readGrant = () => grantFor ? grantFor(guild) : store.read('grant-' + guild);
     const { provider } = modelRef(settings.fallbackModel);
     const publicSource = channel => !!channel.guild.roles?.everyone &&
         !!channel.permissionsFor(channel.guild.roles.everyone)?.has([P.ViewChannel,P.ReadMessageHistory]);
@@ -95,7 +96,7 @@ function createLearning({ settings, guild, client, service, http, store, now = D
     async function sync() {
         const state = await store.read(key);
         if (!state?.channels) return;
-        const grant = await store.read('grant-' + guild);
+        const grant = await readGrant();
         const expired = (id,s,row) => (channelFor(id) && !open(id)) || !normal(state,s.author) || !tone.accepts(grant,id,s.author)
             || !tone.weight(row,now());
         if (Object.entries(state.tones ?? {}).some(([id,data]) => data.rows.some(r => r.sources.some(s => expired(id,s,r))))) {
@@ -120,7 +121,7 @@ function createLearning({ settings, guild, client, service, http, store, now = D
         const options = optionsFor(snapshot,id);
         const media = mediaFor(message,client,options);
         if (!extract(message,media,options.text) || !await permitted(id, author.id, signal) || await paused(id)) return;
-        const grant = await store.read('grant-' + guild);
+        const grant = await readGrant();
         const time = message.createdTimestamp ?? now();
         let count;
         await update(state => {
@@ -156,7 +157,7 @@ function createLearning({ settings, guild, client, service, http, store, now = D
     async function processBatch(id, batch, signal) {
         if (await paused(id)) return;
         const channel = channelFor(id);
-        const grant = await store.read('grant-' + guild);
+        const grant = await readGrant();
         const rows = new Map(), invalid = new Set();
         let size = 0;
         for (const item of batch.items.slice(0,100)) {
