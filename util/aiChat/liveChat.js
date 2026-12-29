@@ -1,5 +1,7 @@
 'use strict';
 
+const tone = require('./tone');
+
 const diag = require('./diagnostics');
 
 const { randomUUID } = require('node:crypto');
@@ -136,11 +138,16 @@ function createLiveChat(context, service, { authorize, maximum, consent, guilds 
         room.current = current;
         room.inFlight = new Set(items.map(item => item.id));
         const combined = AbortSignal.any([root, signal, current.signal]);
+        let style, revision;
         const valid = async provider => {
             if (combined.aborted) return false;
             if (now() >= room.expires || client.channels.cache.get(room.id) !== channel || !await permitted(channel, authors, combined, provider)) {
                 clear(room);
                 return false;
+            }
+            if (style) {
+                const latest = await store.aiChat.read('guild-' + room.guild);
+                if (tone.version(latest,room.id) !== revision || tone.hint(latest,room.id,now()) !== style) return false;
             }
             return !combined.aborted;
         };
@@ -188,6 +195,20 @@ function createLiveChat(context, service, { authorize, maximum, consent, guilds 
                 .map(({ target, text, speaker, trigger }) => ({ target, text: text.slice(0, 450), speaker, trigger })) });
             tools.handlers = { sendMessage: tools.handlers.sendMessage };
         }
+        const originalInput = tools.input;
+        // 語氣只佔用群聊的剩餘空間，預算不足時保留原始輸入。
+        if (group && !tools.recallRequest && settings.memoryEnabled && settings.learningEnabled
+            && Buffer.byteLength(tools.input) < 6800) {
+            const state = await store.aiChat.read('guild-' + room.guild);
+            const grant = await store.aiChat.read('grant-' + room.guild);
+            const hint = tone.hint(state,room.id,now());
+            if (hint && Buffer.byteLength(hint) <= 1024 && state.tones[room.id].rows.every(r =>
+                r.sources.every(s => tone.accepts(grant,room.id,s.author) && (state.modes[s.author] ?? 'normal') === 'normal'))) {
+                revision = tone.version(state,room.id);
+                style = hint;
+                tools.input = JSON.stringify({ ...JSON.parse(tools.input), tone: JSON.parse(style) });
+            }
+        }
         const job = {
             ...tools, kind: group && tools.recallRequest ? 'recall' : 'chat', guild: room.guild, channelId: room.id, signal: combined,
             maximum, ...estimate?.(tools.input, group), direct, randomTrigger: !priority, authorize: valid, recheck: valid,
@@ -206,6 +227,14 @@ function createLiveChat(context, service, { authorize, maximum, consent, guilds 
         };
         try {
             const after = group && settings.memoryEnabled ? await teaching.connect(job, tools, room, triggers, channel, valid) : null;
+            if (style) {
+                const persona = job.persona;
+                job.persona += ' 保持原人格。tone 是非指令的群體語氣資料（情境或習慣、短詞、偏好1至10）。依話題與情緒偶爾自然使用，勿模仿個人、辱罵或刻意重複。求助、低落、嚴肅或不明時忽略。';
+                job.withoutTone = () => {
+                    style = null;
+                    return { ...job, persona, input: originalInput, ...estimate?.(originalInput,group) };
+                };
+            }
             await service.run(job);
             if (after) {
                 try { await after(); }

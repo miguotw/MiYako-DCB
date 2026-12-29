@@ -33,6 +33,31 @@ function panel(color, title, sections, footer, ...rows) {
 const divider = () => ({ type: T.Separator, divider: true });
 const textBlock = content => ({ type: T.TextDisplay, content });
 
+function toneView(color, user, { base, select, channel, confirm, summary, enabled, reason, time }) {
+    const code = text => "`" + text + "`";
+    const name = escapeMarkdown(user.username || 'MiYako');
+    const footer = '更新於 ' + stamp(time);
+    if (confirm) return panel(color, name + ' 確認重置群體語氣', [
+        '確定要重置 <#' + channel + '> 的群體語氣嗎？',
+        '**影響範圍**\n- 清除本頻道的語氣摘要及累積紀錄\n- 保留群體記憶、學習設定及原始人格\n> 重置後無法復原'
+    ], footer, row(button(base + 'confirm','確認重置',B.Danger),button(base + 'cancel','取消')));
+    const { last, habits, phrases, learned } = summary;
+    const status = reason ? '已暫停（' + reason + '）' : learned.length ? '已套用' : last ? '累積中' : '尚無資料';
+    const details = learned.length ? [
+        '- 說話風格：' + ([...new Set(learned.filter(r => r.word).map(r => r.sense))].join('、') || '尚無資料'),
+        '- 常用詞彙：' + (learned.filter(r => r.word).map(r => code(r.word)).join(' | ') || '尚無資料'),
+        '- 表達習慣：' + (habits.join('、') || '尚無資料'),
+        '- 群體用語：' + (phrases.join('、') || '尚無資料')
+    ].join('\n') : '尚未學會固定的說話習慣。';
+    return panel(color,name + ' 群體語氣設定',[
+        '查看 <@' + user.id + '> 在指定頻道逐漸學會的說話習慣。','**目前頻道**'
+    ],footer,select,textBlock('- 適應狀態：' + code(status) + '\n- 上次學習：' + (last ? stamp(last) : '尚無資料')),
+    divider(),textBlock('**語氣摘要**\n' + details),divider(),
+    textBlock('**語氣管理**\n> 停用後停止學習及套用群體語氣，保留既有語氣資料。\n> 重置只會清除本頻道的語氣資料，保留群體記憶及原始人格。'),
+    row(button(base + 'toggle','群體語氣',enabled ? B.Success : B.Secondary),
+        { ...button(base + 'reset','重置群體語氣',B.Danger), disabled: !last },button(base + 'refresh','重新整理')));
+}
+
 function learningView(color, user, { notice, select, toggle, options, status, count, settings, duration, time }) {
     const mention = '<@' + user.id + '>';
     const name = user.username ?? 'MiYako';
@@ -218,6 +243,7 @@ function guildView(color, guild, state, stats, token, unavailable = [], memory =
         { ...button(prefix + 'trigger', '接話模式設定'), disabled: !state.channels.length },
         ...(settings.learningEnabled ? [{ ...button(prefix + 'learning', '學習設定'), disabled: !state.channels.length }] : []),
         ...(memory ? [{ ...button(prefix + 'memories', '群體記憶設定'), disabled: !state.channels.length }] : []),
+        ...(memory && settings.learningEnabled ? [{ ...button(prefix + 'tone','群體語氣設定'), disabled: !state.channels.length }] : []),
     ),
     { type: T.Separator, divider: true },
     row(button(prefix + (paused ? 'resume' : 'pause'), paused ? '恢復本服' : '暫停本伺服器', B.Primary),
@@ -231,7 +257,7 @@ function personalView(color, user, { token, mode, memory, notice, time }) {
     const intro = '選擇你在本伺服器與 <@' + user.id + '> 互動的方式。';
     const explanation = [
         '**模式說明**',
-        '- 完全參與：參與即時對話' + (memory ? '，允許學習及教導' : ''),
+        '- 完全參與：參與即時對話' + (memory ? '，允許學習及教導，確認授權後也會學習群體語氣' : ''),
         '- 即時對話：不參與學習' + (memory ? '，可透過右鍵「教導 AI」單次授權' : ''),
         '- 完全退出：不參與即時對話、教導或學習'
     ].join('\n');
@@ -437,4 +463,4 @@ function costView(color, client, stats, prefix, state, { items, subtotal }) {
         divider(),textBlock(list),pageRow(prefix,state.page,count,'prev','next'));
 }
 
-module.exports = { learningView, memoryView, triggerView, panel, stamp, triggers, contributionsView, eraseView, consentView, resultView, summarize, guildView, ownerView, serverView, workView, costView, entryGuild, personalView, details, modes, kinds, card, button, row };
+module.exports = { toneView, learningView, memoryView, triggerView, panel, stamp, triggers, contributionsView, eraseView, consentView, resultView, summarize, guildView, ownerView, serverView, workView, costView, entryGuild, personalView, details, modes, kinds, card, button, row };

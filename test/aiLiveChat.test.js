@@ -53,7 +53,7 @@ async function fixture(t, options = {}) {
     const live = {
         triggers: options.triggers, triggerFor: options.triggerFor ?? (() => options.settings?.chatTrigger ?? 'auto'), group: !!options.group, guilds: ['1'], consent: options.cache ? () => true : undefined,
         authorize: async ({ author: id }) => allowed && (!options.group || [author, '4'].includes(id)), now: () => time, random: () => options.random ?? 0,
-        maximum: 800, prices: { fake: { maximum: 100, input: 1, output: 2, cached: 1 } },
+        estimate: options.estimate, maximum: 800, prices: { fake: { maximum: 100, input: 1, output: 2, cached: 1 } },
         sleep: options.sleep ?? (async () => {}),
         async request({ messages, tools }) {
             requests.push({ messages, tools });
@@ -870,4 +870,41 @@ test('分服接話模式即時生效，切換後不再沿用先前上下文', as
     await f.run();
     assert.equal(f.requests.length,2);
     assert.doesNotMatch(JSON.stringify(f.requests[1]),/直接提及|普通對話/);
+});
+
+test('J.1.11 語氣僅隨聊天請求送出，進行中重置阻止過期回覆', async t => {
+    const f = await fixture(t,{ group: true, settings: { memoryEnabled: true,learningEnabled: true },
+        respond() {
+            require('../util/aiChat/tone').configure(f.state['guild-1'],'2',true);
+            return [send('不應送出')];
+        } });
+    const state = f.state['guild-1'];
+    state.learningOptions = { 2: { text: true } };
+    state.tones = { 2: { enabled: true, revision: 1, rows: [{ word: '確實',sense: '認同',
+        sources: [1,2,3].map(time => ({ time,author })) }] } };
+    f.state['grant-1'] = { channels: ['2'], users: [author], toneUsers: [author] };
+    await f.post('今天過得如何');
+    await f.run();
+    assert.equal(f.requests.length,1);
+    assert.match(JSON.stringify(f.requests[0].messages),/確實/);
+    assert.equal(f.sent.length,0);
+});
+
+test('J.1.11 預扣不足只送原人格，打字時重置會中止已套用語氣的回覆', async t => {
+    for (const fallback of [true,false]) {
+        const f = await fixture(t,{ group: true, settings: { memoryEnabled: true, learningEnabled: true, monthlyUsd: 8 },
+            estimate: input => ({ maximum: fallback && JSON.parse(input).tone ? 9000000 : 800 }),
+            respond: () => [send('好喔')],
+            sleep: async () => require('../util/aiChat/tone').configure(f.state['guild-1'],'2',true) });
+        const state = f.state['guild-1'];
+        state.learningOptions = { 2: { text: true } };
+        state.tones = { 2: { enabled: true, revision: 1, rows: [{ word: '確實',sense: '認同',
+            sources: [1,2,3].map(time => ({ time,author })) }] } };
+        f.state['grant-1'] = { channels: ['2'], users: [author], toneUsers: [author] };
+        await f.post('今天過得如何');
+        await f.run();
+        assert.equal(f.requests.length,1);
+        assert.equal(!!JSON.parse(f.requests[0].messages[1].content).tone,!fallback);
+        assert.equal(f.sent.length,Number(fallback));
+    }
 });

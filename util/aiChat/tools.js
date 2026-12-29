@@ -17,6 +17,9 @@ const schemas = {
     sendMessage: { segments: z.array(text).min(1).max(3), replyTo: ref.nullable() },
     setReaction: { ...target, emoji: z.string().min(1).max(64), remove: z.boolean(), replace: z.string().min(1).max(64).nullable().optional() },
     recallMessage: target,
+    observeTone: { terms: z.array(z.strictObject({
+        word: z.string(), sense: z.enum(require('./tone').senses), sources: z.array(ref)
+    })) },
     createMemory: knowledge,
     updateMemory: { ...target, ...knowledge },
     revokeTeaching: target,

@@ -529,7 +529,7 @@ test('管理員分頻道切換學習與三類來源，清除舊定位並拒絕�
     const message = await panel();
     for (const id of ['11','12']) await dispatch({ message, customId: action(message.payload,'add'), values: [id] });
     assert.deepEqual(buttons(message.payload).filter(c => c.type === 2).map(c => c.label),
-        ['接話模式設定','學習設定','群體記憶設定','暫停本伺服器','重新整理']);
+        ['接話模式設定','學習設定','群體記憶設定','群體語氣設定','暫停本伺服器','重新整理']);
     const state = () => store.read('guild-1');
     const initial = { text: true, tagged: true, untagged: false };
     assert.deepEqual((await state()).learningOptions[11],initial);
@@ -704,7 +704,7 @@ test('J.1.7 常駐面板按頻道列出今日與本月用量，分開設定與�
     assert.equal(items[7].content,'**距額度重置**\n- 今日：將於 <t:72000:R> 後重置\n- 本月：將於 <t:2664000:R> 後重置');
     assert.match(items[9].content,/頻道設定.*\n> 本功能與「關鍵字回應」不相容，啟用後將停用該頻道的「關鍵字回應」功能。/);
     assert.equal(items[11].components[0].placeholder,'移除已啟用的頻道');
-    assert.deepEqual(items.at(-5).components.map(b => b.label),['接話模式設定','學習設定','群體記憶設定']);
+    assert.deepEqual(items.at(-5).components.map(b => b.label),['接話模式設定','學習設定','群體記憶設定','群體語氣設定']);
     assert.deepEqual(items.at(-3).components.map(b => b.label),['暫停本伺服器','重新整理']);
     assert.match(items.at(-1).content,/^-# 更新於/);
     stats.paused.push('guild-1');
@@ -775,4 +775,35 @@ test('J.1.10 費用交叉篩選、雙向翻頁、前期未結及伺服器隔離'
     ctx.client.guilds.cache.delete('2');
     await click('switch');
     assert.deepEqual((await store.read('ledger')).paused,[]);
+});
+
+test('J.1.11 群體語氣私密面板分頻道、開關、確認重置及舊面板競態', async t => {
+    const { ctx, dispatch, store, panel } = await fixture(t,true);
+    ctx.config.startup.aiChat.learningEnabled = true;
+    await dispatch();
+    const message = await panel();
+    for (const id of ['11','12']) await dispatch({ message, customId: action(message.payload,'add'), values: [id] });
+    await store.update('guild-1', state => ({ ...state, tones: { 11: { revision: 1, enabled: true,
+        rows: [{ word: '確實',sense: '認同',sources: [1,2,3].map(time => ({ time: Date.now()-time,author: '4' })) }] } } }));
+    await store.update('grant-1', () => ({ users: ['4'],toneUsers: ['4'],channels: ['11'] }));
+    const open = () => dispatch({ message, customId: action(message.payload,'tone') });
+    const click = (v,key,extra) => dispatch({ customId: action(v.payload,'tone-' + key),...extra });
+    const view = await open();
+    assert.match(JSON.stringify(view.payload),/已套用.*確實/);
+    assert.equal(buttons(view.payload)[1].style,3);
+    const other = await click(view,'pick',{ values: ['12'] });
+    assert.doesNotMatch(JSON.stringify(other.payload),/確實/);
+    const off = await click(other,'toggle');
+    assert.equal(buttons(off.payload)[1].style,2);
+    const next = await click(off,'pick',{ values: ['11'] });
+    const reset = await click(next,'reset');
+    assert.match(JSON.stringify(reset.payload),/確認重置/);
+    const cancelled = await click(reset,'cancel');
+    assert.match(JSON.stringify(cancelled.payload),/確實/);
+    const stale = await click(cancelled,'reset');
+    await click(await open(),'toggle');
+    await click(stale,'confirm');
+    assert.equal((await store.read('guild-1')).tones[11].rows.length,1);
+    await click(await click(await open(),'reset'),'confirm');
+    assert.deepEqual((await store.read('guild-1')).tones[11].rows,[]);
 });

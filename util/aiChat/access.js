@@ -34,6 +34,11 @@ function createAccess(store, { now = Date.now, cancel, excluded = [] }) {
                 state.chatTriggers ??= {};
                 state.chatTriggers[target] = 'auto';
             }
+            if (!enabled) {
+                if (state.tones) delete state.tones[target];
+                state.channelVersions ??= {};
+                state.channelVersions[target] = (state.channelVersions[target] ?? 0) + 1;
+            }
             if (!enabled && state.chatTriggers) delete state.chatTriggers[target];
             if (!enabled && state.learningOptions) delete state.learningOptions[target];
             if (enabled) channels.add(target);
@@ -62,6 +67,7 @@ function createAccess(store, { now = Date.now, cancel, excluded = [] }) {
         await change(guild, state => {
             if (!eraseSources) state.modes[id(user)] = value;
             if (eraseSources || value !== 'normal') {
+                require('./tone').prune(state, (_,s) => s.author === id(user));
                 for (const batch of Object.values(state.learning ?? {})) {
                     batch.items = batch.items.filter(item => item.author !== id(user));
                 }

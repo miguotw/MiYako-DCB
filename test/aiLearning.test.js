@@ -385,3 +385,72 @@ test('J.1.7 三來源全關或舊版總開關停用時不累積，其他頻道�
     await f.fill(1);
     assert.equal(f.batch().items.length,1);
 });
+
+const tone = require('../util/aiChat/tone');
+test('J.1.11 只學授權後正文，跨批重啟、語意區分、撤銷與淡忘', async t => {
+    const f = fixture(t);
+    f.aiChat.learningMessageCount = 1;
+    const post = async () => f.learn.collect(f.message('4','確實好看！'),signal,() => false);
+    await post();
+    f.data['grant-1'] = { channels: ['2'], users: ['4'], toneUsers: ['4'] };
+    await f.learn.tick({ signal });
+    assert.equal(f.state().tones,undefined);
+    f.respond = () => [{ name: 'observeTone', id: 't', args: { terms: [
+        { word: '確實', sense: '認同', sources: ['s0','s0','s2'] },
+        { word: '亂寫', sense: '認同', sources: ['s0'] }
+    ] } }];
+    for (let i = 0; i < 3; i++) {
+        f.advance(day);
+        await post();
+        await f.make().tick({ signal });
+        assert.equal(f.batch().items.length,0);
+        assert.equal(!!tone.hint(f.state(),'2',f.live.now()),i === 2);
+    }
+    const state = f.state(), at = f.live.now();
+    assert.equal(f.requests.length,4);
+    assert.deepEqual(tone.summary(state,'2',at).phrases,['認同「確實」']);
+    assert.doesNotMatch(JSON.stringify(state.tones),/確實好看|亂寫/);
+    assert.equal(tone.hint(state,'3',at),'');
+    const row = state.tones[2].rows[0];
+    assert.equal(tone.weight(row,at + 90*day),1);
+    assert.equal(tone.weight(row,at + 135*day),0.5);
+    assert.equal(tone.hint(state,'2',at + 180*day),'');
+    await f.learn.discard(null,new Set(['4']));
+    assert.equal(tone.hint(f.state(),'2',at),'');
+    await f.service.access.mode('1','4','live');
+    assert.deepEqual(f.state().tones[2].rows,[]);
+});
+
+test('J.1.11 語氣重置不干擾在途知識收錄，停用期間不補學', async t => {
+    const f = fixture(t);
+    f.data['grant-1'] = { channels: ['2'], users: ['4'], toneUsers: ['4'] };
+    f.aiChat.learningMessageCount = 1;
+    await f.fill(1);
+    const original = f.respond;
+    f.respond = () => {
+        tone.configure(f.state(),'2',true);
+        return original();
+    };
+    await f.learn.tick({ signal });
+    assert.equal(f.state().memories.length,1);
+    assert.deepEqual(f.state().tones[2].rows,[]);
+    tone.configure(f.state(),'2',false);
+    await f.fill(1);
+    tone.configure(f.state(),'2',false);
+    f.respond = original;
+    await f.learn.tick({ signal });
+    assert.equal(f.requests[1].tools.some(t => t.function.name === 'observeTone'),false);
+});
+
+test('J.1.11 去重、洗頻、過濾攻擊與同詞不同義', () => {
+    const state = { channels: ['2'], learningOptions: { 2: { text: true } } };
+    const add = (time,message,sense) => tone.merge(state,'2',new Map([['s0',{
+        author: '4', message, time, body: '好喔去死', tone: true
+    }]]),['好喔','去死'].map(word => ({ word,sense,sources: ['s0'] })),time);
+    add(day,'1','認同');
+    add(day+1,'2','認同');
+    add(day+60000,'1','認同');
+    add(day+120000,'3','認同');
+    add(day+240000,'4','開玩笑');
+    assert.deepEqual(state.tones[2].rows.filter(r => r.word).map(r => [r.word,r.sources.length]),[['好喔',2],['好喔',1]]);
+});

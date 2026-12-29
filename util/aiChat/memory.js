@@ -119,6 +119,9 @@ function createMemory(store, settings, now = Date.now, invalidate = () => {}) {
         await change(guild, state => {
             if (action === 'reset') {
                 check(!user && state.channels.includes(ref.channel) && ref.revision === snapshot(state,ref.channel));
+                const tone = require('./tone');
+                if (ref.toneVersion !== undefined) check(ref.toneVersion === tone.version(state,ref.channel));
+                tone.configure(state,ref.channel,true);
                 if (state.learning) delete state.learning[ref.channel];
                 state.memories = state.memories.filter(r => !belongs(r,ref.channel));
                 return;

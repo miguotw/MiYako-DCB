@@ -1,5 +1,7 @@
 'use strict';
 
+const tone = require('./tone');
+
 const diag = require('./diagnostics');
 
 const { belongs, snapshot } = require('./memory');
@@ -9,7 +11,7 @@ const { randomBytes } = require('node:crypto');
 const { ComponentType, ChannelType, PermissionFlagsBits: P, MessageFlags, ButtonStyle, ModalBuilder,
     ActionRowBuilder, TextInputBuilder, TextInputStyle } = require('discord.js');
 const { createReplyTools } = require('../../core/Reply');
-const { triggerView, learningView, memoryView, triggers, contributionsView, eraseView, consentView, resultView, summarize, guildView, ownerView, serverView, workView, costView, entryGuild, personalView, details, modes, kinds, card, button, row } = require('./panelViews');
+const { toneView, triggerView, learningView, memoryView, triggers, contributionsView, eraseView, consentView, resultView, summarize, guildView, ownerView, serverView, workView, costView, entryGuild, personalView, details, modes, kinds, card, button, row } = require('./panelViews');
 
 const nonce = () => randomBytes(9).toString('hex');
 const stale = '操作已過期或無效，請重新開啟面板。';
@@ -163,6 +165,55 @@ function createPanels(context, service, now = Date.now) {
         return row({ type: ComponentType.StringSelect, custom_id: customId, placeholder: '選擇頻道', options });
     }
 
+    async function tonePanel(i, loc, token, action) {
+        const guild = i.guildId;
+        const key = 'guild-' + guild;
+        check(settings.memoryEnabled && settings.learningEnabled && loc?.message && loc.guild === guild);
+        let state = await store.read(key);
+        let channel, saved;
+        if (action === 'tone') {
+            check(loc.token === token && loc.message === i.message?.id && loc.channel === i.channelId);
+            channel = available(i,state)[0];
+        } else {
+            saved = consume(i,token,'tone');
+            check(saved.panel === loc.token && (saved.confirm ? ['tone-confirm','tone-cancel']
+                : ['tone-pick','tone-refresh','tone-toggle','tone-reset']).includes(action));
+            channel = action === 'tone-pick' ? i.values?.[0] : saved.channel;
+        }
+        const accessible = current => channel && available(i,current).includes(channel)
+            && usable(client.channels.cache.get(channel),guild);
+        check(accessible(state),'目前沒有可管理的 AI 頻道。');
+        const confirm = action === 'tone-reset';
+        if (confirm || action === 'tone-confirm' || action === 'tone-toggle') {
+            const verify = current => check(accessible(current) && saved.version === tone.version(current,channel)
+                && saved.settingsVersion === (current.channelVersions?.[channel] ?? 0)
+                && (action === 'tone-toggle' || tone.summary(current,channel,now()).last),
+            '資料已變更，請重新開啟群體語氣設定。');
+            verify(state);
+            if (!confirm) {
+                await messageAt(loc);
+                state = await store.update(key, current => {
+                    verify(current);
+                    tone.configure(current,channel,action === 'tone-confirm');
+                    return current;
+                });
+            }
+        }
+        const grant = await store.read('grant-' + guild);
+        const paused = (await store.read('ledger'))?.paused ?? [];
+        const enabled = tone.enabled(state,channel);
+        const reason = !enabled ? '已關閉' : triggerFor(state,channel) === 'mention' ? '僅限提及'
+            : !optionsFor(state,channel).text ? '文字與預覽已關閉'
+                : !grant?.toneUsers?.some(author => tone.accepts(grant,channel,author) && (state.modes[author] ?? 'normal') === 'normal')
+                    ? '尚無授權成員' : require('./ledger').scopes({ guild, channelId: channel, kind: 'chat' })
+                        .some(scope => paused.includes(scope)) ? '服務暫停' : '';
+        const id = session(i,{ type: 'tone', panel: loc.token, channel, version: tone.version(state,channel),
+            settingsVersion: state.channelVersions?.[channel] ?? 0, confirm });
+        const base = 'ai_admin:' + id + ':tone-';
+        return i.editReply(toneView(color,client.user,{ base, channel, confirm, enabled, reason, time: now(),
+            summary: tone.summary(state,channel,now()), select: picker(i,state,channel,base + 'pick') }));
+    }
+
     async function settingsPanel(i, loc, token, action) {
         const guild = i.guildId;
         const key = 'guild-' + guild;
@@ -245,6 +296,7 @@ function createPanels(context, service, now = Date.now) {
     async function admin(i, token, action) {
         const guild = i.guildId;
         const loc = await locator(guild);
+        if (action === 'tone' || action.startsWith('tone-')) return tonePanel(i,loc,token,action);
         if (['trigger','learning'].includes(action) || /^(trigger|learn)-/.test(action)) return settingsPanel(i, loc, token, action);
         let target;
         if (action === 'confirm') {
@@ -562,12 +614,13 @@ function createPanels(context, service, now = Date.now) {
             if (next < rows.length) s.page = next;
         }
         else if (action === 'mDelete' || action === 'mRoom') {
-            check(!mine && all.length);
+            check(!mine && (all.length || (action === 'mRoom' && data.tones?.[s.channel]?.rows.length)));
             const reset = action === 'mRoom';
+            if (reset) check(s.toneVersion === tone.version(data,s.channel));
             check(reset ? s.revision === snapshot(data,s.channel) : selected && selected.version === s.version);
             const key = session(i, { ...s, confirm: reset ? 'reset' : 'delete' });
             return i.editReply(card(color, reset ? '確認清空記憶' : '確認刪除記憶',
-                '<#' + s.channel + '>　' + (reset ? '清空本頻道全部 ' + all.length + ' 筆記憶，包含已保護的記憶及待學習訊息定位。'
+                '<#' + s.channel + '>　' + (reset ? '清空本頻道全部 ' + all.length + ' 筆記憶，包含已保護的記憶、群體語氣及待學習訊息定位。'
                     : '刪除 1 筆記憶：' + selected.summary),
                 row(button(prefix + key + ':mConfirm', reset ? '確認清空' : '確認刪除', ButtonStyle.Danger),
                     button(prefix + key + ':mBack', '取消'))));
@@ -595,6 +648,7 @@ function createPanels(context, service, now = Date.now) {
             const items = list.slice(start, start + size);
             const options = items.map(({ key, version }) => ({ key, version }));
             const key = prefix + session(i, { type, mode, channel: s.channel, panel: s.panel,
+                toneVersion: mine ? undefined : tone.version(data,s.channel),
                 revision: mine ? undefined : snapshot({ channels: [s.channel], memories: all },s.channel), page: s.page, query: s.query, options, memory: true, target: r?.key, version: r?.version }) + ':';
             const controls = [
                 { ...button(key + 'mPrev', '上一頁'), disabled: !start },
@@ -619,7 +673,7 @@ function createPanels(context, service, now = Date.now) {
                     { ...button(key + 'mPin', '保護', r?.pinned ? ButtonStyle.Success : ButtonStyle.Secondary), disabled: !r },
                     { ...button(key + 'mEdit', '編輯'), disabled: !r },
                     { ...button(key + 'mDelete', '刪除', ButtonStyle.Danger), disabled: !r }),
-                clear: row({ ...button(key + 'mRoom', '清空本頻道記憶', ButtonStyle.Danger), disabled: !all.length }),
+                clear: row({ ...button(key + 'mRoom', '清空本頻道記憶', ButtonStyle.Danger), disabled: !all.length && !data.tones?.[s.channel]?.rows.length }),
                 time: now()
             }));
         }

@@ -60,7 +60,7 @@ test('啟停不產生外部請求，分服隱私、單次確認與頻道上限',
 });
 
 test('工具整批驗證、觀察兩輪及一次行動替換', async () => {
-    assert.equal(tools.length, 11);
+    assert.equal(tools.length, 12);
     const sent = [];
     const handlers = { readContext: () => ['合成'], sendMessage: args => sent.push(args) };
     const run = (responses, extra) => decide({ ...job, handlers, ask: () => responses.shift(), ...extra });
@@ -219,7 +219,7 @@ test('同服 AI 頻道互斥，暫停不回退，移除後恢復文字與反應'
 });
 
 test('所有工具依契約執行，跨批目標及相依失敗阻止發言', async () => {
-    const args = { sendMessage: send.args, staySilent: {}, searchMemory: { query: 'hi' },
+    const args = { observeTone: { terms: [] }, sendMessage: send.args, staySilent: {}, searchMemory: { query: 'hi' },
         createMemory: { source: 'm1', summary: 'hi' }, updateMemory: { target: 'm1', source: 'm1', summary: 'hi' },
         setReaction: { target: 'm1', emoji: '👍', remove: false } };
     for (const { function: { name } } of tools) {
@@ -413,7 +413,15 @@ test('正式授權限伺服器、頻道及成員，重啟定位另行同意，�
     const load = async () => runtimeOptions({ primaryModel: { provider: 'deepseek', model: 'deepseek-flash' } },
         new Map([[guild, await db.read('grant-' + guild)]]));
     await assert.rejects(setAiGrant({ ...input, restoreUsers: [guild] }, db));
+    await assert.rejects(setAiGrant({ ...input, toneUsers: [guild] }, db));
+    await setAiGrant({ ...input, toneUsers: [author] },db);
+    await db.write('guild-' + guild,{ channels: [channelId], modes: {}, tones: {
+        [channelId]: { revision: 1, rows: [{ sources: [{ author }] }] }
+    }, learning: { [channelId]: { items: [{ author, tone: true }] } } });
     await setAiGrant(input, db);
+    const removed = await db.read('guild-' + guild);
+    assert.deepEqual(removed.tones[channelId].rows,[]);
+    assert.equal(removed.learning[channelId].items[0].tone,undefined);
     const live = await load();
     assert.ok(live.authorize({ guild, channelId, author }));
     assert.equal(live.consent(guild,channelId,author), false);

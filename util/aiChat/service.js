@@ -60,7 +60,14 @@ function createService(context, { now = Date.now, prices = {}, triggers = new Ma
         return lane.enqueue({ scopes: activeScopes, signal, background }, async signal => {
             if ([config.ownerChannelId, context.config.log.channel].includes(String(job.channelId))) throw new Error('excluded');
             if (await job.authorize() !== true) throw new Error('denied');
-            const ticket = await ledger.reserve({ ...job, providers });
+            let ticket;
+            try { ticket = await ledger.reserve({ ...job, providers }); }
+            catch (error) {
+                // 只在尚未發出模型請求的預扣階段允許縮減輸入。
+                if (error.message !== 'budget' || !job.withoutTone) throw error;
+                job = job.withoutTone();
+                ticket = await ledger.reserve({ ...job, providers });
+            }
             diag.debug('預留 微美元=' + ticket.amount);
             const attempts = [];
             let counted = false, amount = 0, unknown = false;
