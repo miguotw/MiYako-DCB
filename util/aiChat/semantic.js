@@ -1,5 +1,7 @@
 'use strict';
 
+const { privacy } = require('./access');
+
 const diag = require('./diagnostics');
 
 const { modelRef } = require('./models');
@@ -100,7 +102,7 @@ function createSemantic({ settings, store, embed, now = Date.now }) {
             if (compatible(row) && typeof row.vector.data === 'string'
                 && row.vector.data.length === 4 * Math.ceil(dimensions * 4 / 3)) continue;
             if (!belongs(row,row.sources[0]?.channel) || unsafe(row.summary) || !row.sources.every(s => state.channels.includes(s.channel)
-                && (state.modes[s.author] ?? 'normal') === 'normal')) continue;
+                && privacy(state,s.channel,s.author) === 'normal')) continue;
             const channelId = row.sources[0].channel;
             const revision = snapshot(state,channelId);
             async function valid() {
@@ -108,7 +110,7 @@ function createSemantic({ settings, store, embed, now = Date.now }) {
                 const current = await store.read(key(guild));
                 if (!current || snapshot(current,channelId) !== revision || !current.memories.some(r => r.key === row.key && r.version === row.version)) return false;
                 for (const s of row.sources) {
-                    if (!current.channels.includes(s.channel) || (current.modes[s.author] ?? 'normal') !== 'normal'
+                    if (!current.channels.includes(s.channel) || privacy(current,s.channel,s.author) !== 'normal'
                         || !await allowed(s, provider, signal)) return false;
                 }
                 return true;
@@ -126,7 +128,7 @@ function createSemantic({ settings, store, embed, now = Date.now }) {
                 const target = current.memories?.find(r => r.key === row.key);
                 if (target && snapshot(current,channelId) === revision && target.version === row.version
                     && target.summary === row.summary && row.sources.every(s => current.channels.includes(s.channel)
-                        && (current.modes[s.author] ?? 'normal') === 'normal')) {
+                        && privacy(current,s.channel,s.author) === 'normal')) {
                     target.vector = { provider, model, version, dimensions, revision: row.version, data };
                     saved = true;
                 }

@@ -1,5 +1,7 @@
 'use strict';
 
+const { privacy } = require('./access');
+
 const tone = require('./tone');
 
 const { randomBytes } = require('node:crypto');
@@ -81,7 +83,7 @@ function createLearning({ settings, guild, client, service, grantFor, http, stor
         !!channel.permissionsFor(channel.guild.roles.everyone)?.has([P.ViewChannel,P.ReadMessageHistory]);
     const channelFor = id => client.channels.cache.get(id);
     const open = id => settings.learningEnabled && !excluded.includes(id) && channelFor(id)?.guildId === guild && usable(channelFor(id));
-    const normal = (state, id) => (state.modes[id] ?? 'normal') === 'normal';
+    const normal = (state, channel, id) => privacy(state,channel,id) === 'normal';
     const valid = (state, id) => state?.channels.includes(id) && triggerFor(state,id) !== 'mention' && active(state,id) && open(id);
     const update = fn => store.update(key, state => {
         check(state);
@@ -97,7 +99,7 @@ function createLearning({ settings, guild, client, service, grantFor, http, stor
         const state = await store.read(key);
         if (!state?.channels) return;
         const grant = await readGrant();
-        const expired = (id,s,row) => (channelFor(id) && !open(id)) || !normal(state,s.author) || !tone.accepts(grant,id,s.author)
+        const expired = (id,s,row) => (channelFor(id) && !open(id)) || !normal(state,id,s.author) || !tone.accepts(grant,id,s.author)
             || !tone.weight(row,now());
         if (Object.entries(state.tones ?? {}).some(([id,data]) => data.rows.some(r => r.sources.some(s => expired(id,s,r))))) {
             await update(current => tone.prune(current,expired));
@@ -125,7 +127,7 @@ function createLearning({ settings, guild, client, service, grantFor, http, stor
         const time = message.createdTimestamp ?? now();
         let count;
         await update(state => {
-            if (signal.aborted || cancelled() || !valid(state,id) || !normal(state,author.id)) return;
+            if (signal.aborted || cancelled() || !valid(state,id) || !normal(state,id,author.id)) return;
             if (JSON.stringify(optionsFor(state,id)) !== JSON.stringify(options)) return;
             state.learning ??= {};
             if (state.learning[id]?.mode !== mode) state.learning[id] = { mode, since: now(), items: [] };
@@ -165,7 +167,7 @@ function createLearning({ settings, guild, client, service, grantFor, http, stor
             if (!open(id) || channelFor(id) !== channel || await paused(id)) return;
             const state = await store.read(key);
             if (!state.learning?.[id]?.items.some(i => i.message === item.message)) return;
-            if (!normal(state,item.author) || !await permitted(id,item.author,signal)) {
+            if (!normal(state,id,item.author) || !await permitted(id,item.author,signal)) {
                 invalid.add(item.message);
                 continue;
             }
@@ -204,7 +206,7 @@ function createLearning({ settings, guild, client, service, grantFor, http, stor
             attachments: r.files.length ? r.files.map(f => f.image ? 'analyzeImage' : 'readAttachment') : undefined })),
             known: matches.map(r => ({ target: r.key, summary: r.summary })) });
         const current = value => valid(value,id) && memorySnapshot(value,id) === revision && channelFor(id) === channel
-            && value.learning?.[id]?.mode === mode && sources.every(s => normal(value,s.author)
+            && value.learning?.[id]?.mode === mode && sources.every(s => normal(value,id,s.author)
                 && value.learning[id].items.some(i => i.message === s.message && i.author === s.author));
         async function allowed() {
             if (signal.aborted || await paused(id)) return false;

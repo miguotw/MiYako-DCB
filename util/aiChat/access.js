@@ -11,6 +11,10 @@ function capacity({ size, pinned, pinPercent = 30, limit = 300 }) {
     return { add: size < limit, pin: pinned < Math.floor(limit * pinPercent / 100) };
 }
 
+function privacy(state, channel, user) {
+    return state?.channelModes?.[channel]?.[user] ?? state?.modes?.[user] ?? 'normal';
+}
+
 function createAccess(store, { now = Date.now, cancel, channelChanged, excluded = [] }) {
     const grants = new Map();
     const key = guild => 'guild-' + id(guild);
@@ -64,26 +68,37 @@ function createAccess(store, { now = Date.now, cancel, channelChanged, excluded 
         }
     }
 
-    async function mode(guild, user, value) {
+    async function mode(guild, user, value, channel) {
         if (!['normal', 'live', 'out'].includes(value)) throw new Error('mode');
-        return updatePrivacy(guild, user, { value });
+        return updatePrivacy(guild, user, { value, channel });
     }
 
-    async function updatePrivacy(guild, user, { value, eraseSources = false }) {
+    async function updatePrivacy(guild, user, { value, channel, eraseSources = false }) {
         await change(guild, state => {
-            if (!eraseSources) state.modes[id(user)] = value;
+            if (channel && !state.channels.includes(id(channel))) throw Object.assign(Error('頻道已停用。'), { isValidationError: true });
+            if (!eraseSources) {
+                if (channel) {
+                    state.channelModes ??= {};
+                    state.channelModes[channel] ??= {};
+                    state.channelModes[channel][id(user)] = value;
+                } else {
+                    state.modes[id(user)] = value;
+                    for (const modes of Object.values(state.channelModes ?? {})) delete modes[id(user)];
+                }
+            }
             if (eraseSources || value !== 'normal') {
-                require('./tone').prune(state, (_,s) => s.author === id(user));
-                for (const batch of Object.values(state.learning ?? {})) {
+                require('./tone').prune(state, (c,s) => (!channel || channel === c) && s.author === id(user));
+                for (const [c,batch] of Object.entries(state.learning ?? {})) {
+                    if (channel && c !== channel) continue;
                     batch.items = batch.items.filter(item => item.author !== id(user));
                 }
             }
-            if (eraseSources) require('./memory').prune(state, s => s.author === id(user));
+            if (eraseSources) require('./memory').prune(state, s => (!channel || s.channel === channel) && s.author === id(user));
         });
         for (const [token, grant] of grants) {
-            if (grant.binding[0] === id(guild) && grant.binding[1] === id(user)) grants.delete(token);
+            if (grant.binding[0] === id(guild) && grant.binding[1] === id(user) && (!channel || grant.binding[4] === channel)) grants.delete(token);
         }
-        cancel(id(guild));
+        cancel(id(guild),channel);
     }
 
     function confirm({ guild, author, actor, source, version, channelId }) {
@@ -100,9 +115,9 @@ function createAccess(store, { now = Date.now, cancel, channelChanged, excluded 
         if (authorized !== true || excluded.includes(id(channelId))) return false;
         const state = await store.read(key(guild));
         if (!state?.channels.includes(id(channelId))) return false;
-        const privacy = state.modes[id(author)] ?? 'normal';
-        if (privacy === 'normal') return ['chat', 'learn', 'teach'].includes(purpose);
-        if (privacy !== 'live') return false;
+        const mode = privacy(state,channelId,id(author));
+        if (mode === 'normal') return ['chat', 'learn', 'teach'].includes(purpose);
+        if (mode !== 'live') return false;
         if (purpose === 'chat') return true;
         return Boolean(purpose === 'teach' && grant && grant.until > now() && id(actor) === id(author)
             && [id(guild), id(author), id(source), String(version), id(channelId)].every((v, i) => v === grant.binding[i]));
@@ -117,13 +132,13 @@ function createAccess(store, { now = Date.now, cancel, channelChanged, excluded 
         return { name: channel.name, topic: channel.topic ?? '' };
     }
 
-    async function erase(guild, user) {
-        await updatePrivacy(guild, user, { eraseSources: true });
+    async function erase(guild, user, channel) {
+        await updatePrivacy(guild, user, { eraseSources: true, channel });
         // 帳務保留原週期與金額，移除教導紀錄中的本人關聯。
         await store.update('ledger', value => {
             const state = value ?? { entries: {}, paused: [] };
             for (const entry of Object.values(state.entries)) {
-                if (entry.account === id(guild) + '-' + id(user)) entry.account = id(guild) + '-removed';
+                if ((!channel || entry.channel === channel) && entry.account === id(guild) + '-' + id(user)) entry.account = id(guild) + '-removed';
             }
             return state;
         });
@@ -131,4 +146,4 @@ function createAccess(store, { now = Date.now, cancel, channelChanged, excluded 
     return { channel, mode, background, erase, confirm, allows, revoke: token => grants.delete(token) };
 }
 
-module.exports = { createAccess, id, capacity };
+module.exports = { privacy, createAccess, id, capacity };

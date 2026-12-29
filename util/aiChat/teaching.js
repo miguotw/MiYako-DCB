@@ -1,5 +1,7 @@
 'use strict';
 
+const { privacy } = require('./access');
+
 const diag = require('./diagnostics');
 
 const { PermissionFlagsBits: P } = require('discord.js');
@@ -18,7 +20,7 @@ function createTeaching({ settings, client, rooms, permitted, service, estimate,
     }
     async function prepare(i) {
         const state = await memory.read(i.guildId);
-        const mode = state?.modes?.[i.user.id] ?? 'normal';
+        const mode = privacy(state,i.channelId,i.user.id);
         check(mode !== 'out', '你目前已選擇「完全退出」，無法使用教導功能。若想教導，請先用 /ai 切換為「完全參與」或「即時對話」，再發送新訊息。');
         const once = mode === 'live';
         const hint = once ? '你目前選擇「即時對話」，教導需要單次確認。' : '';
@@ -33,7 +35,7 @@ function createTeaching({ settings, client, rooms, permitted, service, estimate,
         const { item, once, revision } = request;
         const guild = channel.guildId;
         const author = item.author;
-        const text = sourceText(item);
+        const text = request.direct ? item.text : sourceText(item);
         const source = 's' + randomBytes(6).toString('hex');
         let matches = [];
         const valid = async provider => {
@@ -42,11 +44,13 @@ function createTeaching({ settings, client, rooms, permitted, service, estimate,
             const state = await memory.read(guild);
             return snapshot(state,channel.id) === revision && matches.every(r => state.memories.some(row => row.key === r.target &&
                 belongs(row,channel.id)))
-                && (state.modes[author] ?? 'normal') === (once ? 'live' : 'normal')
-                && sourceOf(channel.id, item.id) === item && !item.edited && sourceText(item) === text;
+                && privacy(state,channel.id,author) === (once ? 'live' : 'normal')
+                && (request.direct ? request.access() && request.expires > now()
+                    && (state.channelVersions?.[channel.id] ?? 0) === request.version
+                    : sourceOf(channel.id, item.id) === item && !item.edited && sourceText(item) === text);
         };
         check(enabled && !unsafe(text) && request.expires > now() && await valid());
-        if (!natural) {
+        if (!natural && !request.direct) {
             const current = await channel.messages.fetch({ message: item.id, force: true }).catch(() => null);
             check(current?.author?.id === author && current.content === item.text && !current.editedTimestamp && await valid());
         }
@@ -59,8 +63,8 @@ function createTeaching({ settings, client, rooms, permitted, service, estimate,
             check(!args.target || previous);
             try {
                 await memory.save({ guild, channel: channel.id, author, message: item.id, revision, once,
-                    kind: natural ? 'natural' : 'contextMenu', public: publicRoom(channel) }, args, previous);
-                diag.debug(natural ? '自然教導已保存' : '右鍵教導已保存');
+                    interaction: request.direct, kind: request.direct ? 'direct' : natural ? 'natural' : 'contextMenu', public: publicRoom(channel) }, args, previous);
+                diag.debug(request.direct ? '直接教導已保存' : natural ? '自然教導已保存' : '右鍵教導已保存');
                 outcome = '已收錄群體知識。';
             } catch (error) {
                 if (!error.isValidationError) throw error;
@@ -111,7 +115,7 @@ function createTeaching({ settings, client, rooms, permitted, service, estimate,
             if (call.name === 'createMemory') {
                 const m = tools.resolve(call.args.source);
                 return !!m && triggers.includes(m) && !m.self && !m.edited && !unsafe(sourceText(m))
-                    && (state.modes[m.author] ?? 'normal') === 'normal';
+                    && privacy(state,room.id,m.author) === 'normal';
             }
             if (call.name === 'revokeTeaching') return !!single() && /撤銷|忘掉|忘記|刪除/.test(single().text)
                 && visible.size === 1 && visible.has(call.args.target)

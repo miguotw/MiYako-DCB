@@ -273,24 +273,24 @@ function guildView(color, guild, state, stats, token, unavailable = [], memory =
 
 const personalTitle = (user, title) => escapeMarkdown(user.username ?? 'MiYako') + ' ' + title;
 
-function personalView(color, user, { token, mode, memory, notice, time }) {
+function personalView(color, user, { token, mode, memory, notice, time, select }) {
     const prefix = 'ai_self:' + token + ':';
-    const intro = '選擇你在本伺服器與 <@' + user.id + '> 互動的方式。';
+    const intro = '選擇你在指定頻道與 <@' + user.id + '> 互動的方式。';
     const explanation = [
         '**模式說明**',
         '- 完全參與：參與即時對話' + (memory ? '，允許教導、群體記憶及語氣學習' : ''),
-        '- 即時對話：不參與學習' + (memory ? '，可透過右鍵「教導 AI」單次授權' : ''),
+        '- 即時對話：不參與學習' + (memory ? '，可透過右鍵或 /ai-teach 單次授權' : ''),
         '- 完全退出：不參與即時對話、教導或學習'
     ].join('\n');
-    const current = [notice, '**目前模式**', '> 切換模式會保留已收錄的記憶'].filter(Boolean).join('\n');
+    const current = [notice, '**目前頻道**', !select && '目前沒有可用的 AI 頻道。', '> 切換模式會保留已收錄的記憶'].filter(Boolean).join('\n');
     const teaching = ['**我的教導**',
-        memory ? '> 查看你在本伺服器參與建立的群體記憶，並撤銷你對個別記憶的貢獻。' : '> 群體記憶尚未啟用，無法使用教導功能。'
+        memory ? '> 查看你在本頻道參與建立的群體記憶，並撤銷你對個別記憶的貢獻。' : '> 群體記憶尚未啟用，無法使用教導功能。'
     ].join('\n');
     return panel(color, personalTitle(user,'我的 AI 隱私'), [intro, explanation, current], '更新於 ' + stamp(time),
-        row(...Object.entries(modes).map(([key, label]) => button(prefix + key, label, key === mode ? B.Success : B.Secondary))),
-        divider(), textBlock(teaching), ...(memory ? [row(button(prefix + 'memories', '我的教導'))] : []),
+        ...(select ? [select,row(...Object.entries(modes).map(([key, label]) => button(prefix + key, label, key === mode ? B.Success : B.Secondary)))] : []),
+        divider(), textBlock(teaching), ...(memory && select ? [row(button(prefix + 'memories', '我的教導'))] : []),
         divider(), textBlock('**個人資料管理**\n> 刪除後相關資料將無法復原'),
-        row(button(prefix + 'erase', '刪除我的資料', B.Danger)));
+        row({ ...button(prefix + 'eraseHere','刪除本頻道資料',B.Danger),disabled:!select },button(prefix + 'erase','刪除本伺服器資料',B.Danger)));
 }
 
 function contributionsView(color, user, { entry, total, index, size, select, controls, key, notice, time }) {
@@ -298,7 +298,7 @@ function contributionsView(color, user, { entry, total, index, size, select, con
     const list = [notice, '**教導清單' + page + '**', !entry && '目前沒有你參與建立的群體記憶。'].filter(Boolean).join('\n');
     const back = button(key + 'home', '返回隱私設定');
     return panel(color, personalTitle(user,'我的教導'),
-        ['查看你在本伺服器參與建立的群體記憶。', list], '更新於 ' + stamp(time),
+        ['查看你在本頻道參與建立的群體記憶。', list], '更新於 ' + stamp(time),
         ...(entry ? [select, row(...controls), divider(), textBlock([
             '**記憶內容**', summaryBlock(entry.summary),
             '- 來源：<#' + entry.sources[0].channel + '> | `' + (entry.pinned ? '已保護' : '未保護') + '`'
@@ -306,9 +306,9 @@ function contributionsView(color, user, { entry, total, index, size, select, con
         row(button(key + 'mRevoke', '撤銷我的貢獻', B.Danger), back)] : [row(back)]));
 }
 
-function eraseView(color, user, prefix) {
-    return card(color, personalTitle(user,'確認刪除'), ['請確認要在本伺服器執行的操作。',
-        '**刪除我的資料**\n- 清除可識別的個人使用紀錄，撤銷你對群體記憶的貢獻\n> 刪除後無法復原'],
+function eraseView(color, user, prefix, channel) {
+    return card(color, personalTitle(user,'確認刪除'), [channel ? '僅刪除你在 <#' + channel + '> 的資料。' : '刪除你在本伺服器所有頻道的資料。',
+        '**刪除我的資料**\n- 清除可識別的個人使用紀錄，撤銷你對群體記憶的貢獻\n- 保留原有隱私模式\n> 刪除後無法復原'],
     row(button(prefix + 'confirm', '確認刪除', B.Danger), button(prefix + 'home', '取消')));
 }
 

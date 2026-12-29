@@ -1,5 +1,7 @@
 'use strict';
 
+const { privacy } = require('./access');
+
 const tone = require('./tone');
 
 const diag = require('./diagnostics');
@@ -55,7 +57,7 @@ function createLiveChat(context, service, { authorize, maximum, consent, grantFo
         if (!state?.channels.includes(channelId)) return false;
         onEnabled?.(state.enabledAt?.[channelId]);
         for (const author of authors) {
-            if (!['normal', 'live'].includes(state.modes[author] ?? 'normal')
+            if (!['normal', 'live'].includes(privacy(state,channelId,author))
                 || await authorize({ guild, channelId, author, purpose: 'chat', provider, signal }) !== true) return false;
         }
         const paused = (await store.aiChat.read('ledger'))?.paused ?? [];
@@ -206,7 +208,7 @@ function createLiveChat(context, service, { authorize, maximum, consent, grantFo
             const hint = tone.hint(state,room.id,now());
             const grant = hint && (grantFor ? grantFor(room.guild) : await store.aiChat.read('grant-' + room.guild));
             if (hint && Buffer.byteLength(hint) <= 1024 && state.tones[room.id].rows.every(r =>
-                r.sources.every(s => tone.accepts(grant,room.id,s.author) && (state.modes[s.author] ?? 'normal') === 'normal'))) {
+                r.sources.every(s => tone.accepts(grant,room.id,s.author) && privacy(state,room.id,s.author) === 'normal'))) {
                 revision = tone.version(state,room.id);
                 style = hint;
                 tools.input = JSON.stringify({ ...JSON.parse(tools.input), tone: JSON.parse(style) });

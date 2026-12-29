@@ -1,5 +1,7 @@
 'use strict';
 
+const { privacy } = require('./access');
+
 const { scopes } = require('./ledger');
 
 // 快取不參與 R2 快照。只存定位與時間，不保存內文、暱稱、附件或觸發狀態。
@@ -14,7 +16,7 @@ function createContextCache({ cache, store, settings, client, now, signal, permi
     async function eligible(guild, channel, author) {
         if (!consent(guild, channel, author)) return false;
         const state = await store.read('guild-' + guild);
-        return state?.channels.includes(channel) && (state.modes[author] ?? 'normal') === 'normal';
+        return state?.channels.includes(channel) && privacy(state,channel,author) === 'normal';
     }
     function save(room) {
         const { id, guild, expires, lastSpeaker, lastSent } = room;
@@ -25,7 +27,7 @@ function createContextCache({ cache, store, settings, client, now, signal, permi
         const write = (writes.get(id) ?? Promise.resolve()).then(async () => {
             const state = rows.length ? await store.read('guild-' + guild) : null;
             const users = new Set(rows.filter(m => !m.self && state?.channels.includes(id)
-                && (state.modes[m.author] ?? 'normal') === 'normal' && consent(guild,id,m.author)).map(m => m.author));
+                && privacy(state,id,m.author) === 'normal' && consent(guild,id,m.author)).map(m => m.author));
             // 混合對話只保留獲准的人類定位，避免帶回引用其他參與者的 Bot 回覆。
             const mixed = rows.some(m => !m.self && !users.has(m.author));
             const items = rows.filter(m => m.self ? !mixed && users.size && (!m.recipient || users.has(m.recipient))

@@ -1,5 +1,7 @@
 'use strict';
 
+const { privacy } = require('./access');
+
 const tone = require('./tone');
 
 const diag = require('./diagnostics');
@@ -11,7 +13,7 @@ const { randomBytes } = require('node:crypto');
 const { ComponentType, ChannelType, PermissionFlagsBits: P, MessageFlags, ButtonStyle, ModalBuilder,
     ActionRowBuilder, TextInputBuilder, TextInputStyle } = require('discord.js');
 const { createReplyTools } = require('../../core/Reply');
-const { toneView, triggerView, learningView, memoryView, triggers, contributionsView, eraseView, consentView, resultView, summarize, guildView, ownerView, serverView, workView, costView, entryGuild, personalView, details, modes, kinds, removeView, memoryConfirmView, button, row } = require('./panelViews');
+const { toneView, triggerView, learningView, memoryView, triggers, contributionsView, eraseView, consentView, resultView, summarize, guildView, ownerView, serverView, workView, costView, entryGuild, personalView, details, modes, kinds, panel, removeView, memoryConfirmView, button, row } = require('./panelViews');
 
 const nonce = () => randomBytes(9).toString('hex');
 const stale = '操作已過期或資料已變更，請重新開啟面板。';
@@ -42,7 +44,7 @@ function createPanels(context, service, now = Date.now) {
     const rendered = new Map();
     function invalidatePersonal(i) {
         for (const [key, s] of sessions) {
-            if (['self','teach'].includes(s.type) && s.user === i.user.id && s.guild === i.guildId) sessions.delete(key);
+            if (['self','teach','direct'].includes(s.type) && s.user === i.user.id && s.guild === i.guildId) sessions.delete(key);
         }
     }
     const excluded = [settings.ownerChannelId, config.log.channel];
@@ -116,13 +118,9 @@ function createPanels(context, service, now = Date.now) {
             if (!metadata) unavailable.push(id);
             else names.set(id, metadata.name);
         }
-        // 常駐訊息的選項對旁觀者也可見，受限頻道只顯示 ID。
-        const publicName = c => c?.guild.roles?.everyone &&
-            c.permissionsFor(c.guild.roles.everyone)?.has(P.ViewChannel) ? c.name : null;
-        for (const id of names.keys()) names.set(id, publicName(client.channels.cache.get(id)));
         const candidates = [...client.channels.cache.values()]
             .filter(c => c.id !== panelId && !excluded.includes(c.id) && !state.channels.includes(c.id) && usable(c, guild))
-            .map(c => ({ label: ('#' + (publicName(c) || c.id)).slice(0,100), value: c.id }));
+            .map(c => ({ label: ('#' + (c.name || c.id)).slice(0,100), value: c.id }));
         const page = Math.min(pages.get(guild) ?? 0, Math.max(0, Math.ceil(candidates.length / 25) - 1));
         pages.set(guild, page);
         return guildView(color, guild, state, stats, token, unavailable, settings.memoryEnabled, settings, names, candidates, page, client.user);
@@ -346,32 +344,91 @@ function createPanels(context, service, now = Date.now) {
         return infoReply(i, result[action]);
     }
 
+    function preferred(i,state) {
+        const ids = available(i,state);
+        return ids.includes(i.channelId) ? i.channelId : ids[0];
+    }
+
     async function personal(i, token, action, notice) {
         const state = await store.read('guild-' + i.guildId);
-        let mode = state?.modes[i.user.id] ?? 'normal';
+        const user = i.user.id;
+        let channel = preferred(i,state);
         if (token) {
-            const s = consume(i, token, 'self');
-            check(s.mode === mode);
-            if (action === 'home') return personal(i);
-            if (s.operation) {
-                check(s.operation === 'erase' && action === 'confirm');
+            const s = consume(i,token,'self');
+            channel = s.channel;
+            if (action === 'pick') {
+                check(!s.operation && i.values?.length === 1);
+                channel = i.values[0];
+                check(available(i,state).includes(channel));
+            } else if (action === 'home') {
+                if (!available(i,state).includes(channel)) channel = preferred(i,state);
+            } else if (action === 'erase' || action === 'eraseHere') {
+                check(!s.operation);
+                if (action === 'eraseHere') check(channel && available(i,state).includes(channel));
+                const key = session(i,{ type:'self',channel,operation:action,mode:s.mode });
+                return i.editReply(eraseView(color,client.user,'ai_self:' + key + ':',action === 'eraseHere' && channel));
+            } else if (s.operation) {
+                check(action === 'confirm');
+                const target = s.operation === 'eraseHere' ? channel : undefined;
+                if (target) check(available(i,state).includes(target));
                 invalidatePersonal(i);
-                await service.access.erase(i.guildId, i.user.id);
-                return personal(i, null, null, '已刪除你的個人使用紀錄並撤銷你的記憶貢獻。');
+                await service.access.erase(i.guildId,user,target);
+                notice = target ? '已刪除你在本頻道的資料。' : '已刪除你在本伺服器的資料。';
+            } else {
+                check(channel && available(i,state).includes(channel) && Object.hasOwn(modes,action)
+                    && privacy(state,channel,user) === s.mode);
+                await service.access.mode(i.guildId,user,action,channel);
+                invalidatePersonal(i);
             }
-            if (action === 'erase') {
-                const key = session(i, { type: 'self', mode, operation: action });
-                return i.editReply(eraseView(color, client.user, 'ai_self:' + key + ':'));
-            }
-            check(Object.hasOwn(modes, action));
-            await service.access.mode(i.guildId, i.user.id, action);
-            mode = action;
-            invalidatePersonal(i);
         }
-        return i.editReply(personalView(color, client.user, {
-            token: session(i, { type: 'self', mode }), mode,
-            memory: settings.memoryEnabled, notice, time: now()
+        const mode = Object.hasOwn(modes,action) ? action : privacy(state,channel,user);
+        const key = session(i,{ type:'self',mode,channel });
+        return i.editReply(personalView(color,client.user,{
+            token:key, mode, select:channel && picker(i,state,channel,'ai_self:' + key + ':pick'),
+            memory:settings.memoryEnabled,notice,time:now()
         }));
+    }
+
+    async function direct(i,token,action) {
+        check(settings.memoryEnabled && service.teaching);
+        const state = await service.memory.read(i.guildId);
+        const saved = token && consume(i,token,'direct');
+        const channel = !saved ? preferred(i,state) : action === 'directPick' ? i.values?.[0] : saved.channel;
+        check(channel && available(i,state).includes(channel),'目前沒有可用的 AI 頻道。');
+        const mode = privacy(state,channel,i.user.id);
+        const version = state.channelVersions?.[channel] ?? 0;
+        const once = mode === 'live';
+        const room = client.channels.cache.get(channel);
+        const access = () => client.channels.cache.get(channel) === room && usable(room,i.guildId)
+            && room.permissionsFor(i.member)?.has([P.ViewChannel,P.ReadMessageHistory,P.SendMessages]);
+        if (saved && action !== 'directPick') {
+            check(saved.mode === mode && saved.version === version && mode !== 'out' && access(),
+                '權限或參與模式已變更，請重新使用 /ai-teach。');
+            if (action === 'directOpen') {
+                check(!saved.form);
+                sessions.set(token,saved);
+                const key = session(i,{ type:'direct',channel,mode,version,form:true,parent:token });
+                const input = new TextInputBuilder().setCustomId('value').setLabel('群體知識')
+                    .setPlaceholder('請勿輸入個資、連結或指令').setStyle(TextInputStyle.Short).setMaxLength(240).setRequired(true);
+                return i.showModal(new ModalBuilder().setTitle(('教導 #' + room.name).slice(0,45))
+                    .setCustomId('ai_self:' + key + ':directSubmit').addComponents(new ActionRowBuilder().addComponents(input)));
+            }
+            check(action === 'directSubmit' && saved.form && i.id && i.fields);
+            consume(i,saved.parent,'direct');
+            const text = i.fields.getTextInputValue('value').trim();
+            check(!require('./memory').unsafe(text),'請輸入 240 字以內的群體知識，避免個資、連結或指令。');
+            return review(i,room,{ direct:i.id,access,channel,once,version,expires:saved.until,
+                revision:snapshot(state,channel),item:{ author:i.user.id,text } });
+        }
+        check(!saved || !saved.form);
+        const prefix = 'ai_self:' + session(i,{ type:'direct',channel,mode,version }) + ':';
+        const disabled = mode === 'out' || !access();
+        const help = mode === 'out' ? '此頻道已選擇完全退出，請先使用 /ai 變更模式。'
+            : !access() ? '請選擇有讀寫權限的頻道。' : once ? '你目前選擇即時對話，僅授權本次送審，不會變更模式。'
+                : '輸入內容只送交模型審核，通過後摘要供所選頻道使用。';
+        return i.editReply(panel(color,'直接教導',['不會在頻道發送原文。通過審核後，群體記憶會保存摘要及來源。',
+            '**目前頻道**\n> ' + help],null,picker(i,state,channel,prefix + 'directPick'),
+        row({ ...button(prefix + 'directOpen',once ? '同意這一次並輸入' : '輸入教導內容',ButtonStyle.Primary),disabled })));
     }
 
     async function ownerRoom() {
@@ -535,10 +592,15 @@ function createPanels(context, service, now = Date.now) {
                 return i.editReply(consentView(color, client.user, prefix, request.expires));
             }
         }
+        return review(i,i.channel,request);
+    }
+
+    async function review(i,room,request) {
         try {
-            const answer = await service.teaching.review(i.channel, request);
+            const answer = await service.teaching.review(room, request);
             const state = await service.memory.read(i.guildId);
-            const key = session(i, { type: 'self', mode: state.modes[i.user.id] ?? 'normal' });
+            const channel = request.channel;
+            const key = session(i, { type: 'self',channel,mode:privacy(state,channel,i.user.id) });
             return i.editReply(resultView(color, client.user, 'ai_self:' + key + ':', answer, now()));
         } catch (error) {
             if (['budget','quota','paused','denied','restricted','offline','rate','busy'].includes(error.message)) {
@@ -554,7 +616,7 @@ function createPanels(context, service, now = Date.now) {
         const mine = type === 'self';
         const prefix = mine ? 'ai_self:' : 'ai_admin:';
         let data = await service.memory.read(guild) ?? (mine ? { modes: {} } : null);
-        const mode = data?.modes[i.user.id] ?? 'normal';
+        let mode;
         check(settings.memoryEnabled && data);
         let s = { type, page: 0, query: '', mode };
         if (action === 'memories' && !mine) {
@@ -563,8 +625,9 @@ function createPanels(context, service, now = Date.now) {
         } else {
             s = consume(i, token, type);
             if (action === 'mEdit' || action === 'mSearch') sessions.set(token, s);
-            check(!mine || s.mode === mode);
-            if (action === 'memories') s = { type, page: 0, query: '', mode };
+            mode = privacy(data,s.channel,i.user.id);
+            check(!mine || (!s.operation && s.mode === mode && s.channel && available(i,data).includes(s.channel)));
+            if (action === 'memories') s = { type, page: 0, query: '', mode,channel:s.channel };
             else check(s.memory);
             if (s.confirm) check(['mConfirm','mBack'].includes(action));
             if (s.form) check(action === 'mSubmit');
@@ -584,7 +647,7 @@ function createPanels(context, service, now = Date.now) {
             }
             check(s.channel && available(i,data).includes(s.channel), '目前沒有可管理的 AI 頻道。');
         }
-        const visible = r => mine ? belongs(r,r.sources[0]?.channel) && r.sources.some(src => src.author === i.user.id) : belongs(r,s.channel);
+        const visible = r => mine ? belongs(r,s.channel) && r.sources.some(src => src.author === i.user.id) : belongs(r,s.channel);
         let all = (data.memories ?? []).filter(visible);
         if (action === 'mAll') {
             s.query = '';
@@ -691,13 +754,14 @@ function createPanels(context, service, now = Date.now) {
     async function interact(i, type) {
         const parts = i.customId?.split(':') ?? [];
         const [, token, action] = parts;
-        const modal = (type === 'admin' && ['mEdit','mSearch'].includes(action));
+        const modal = (type === 'self' && action === 'directOpen') || (type === 'admin' && ['mEdit','mSearch'].includes(action));
         const navigate = !modal && type !== 'teach' && !!token && i.message?.flags?.has?.(MessageFlags.Ephemeral);
         if (navigate) await i.deferUpdate();
         else if (!modal) await i.deferReply({ flags: MessageFlags.Ephemeral });
         try {
             check(i.inGuild() && i.guildId, '請在伺服器內使用。');
             if (parts.length) check(parts.length === 3 && token && action);
+            if (type === 'direct' || (type === 'self' && action?.startsWith('direct'))) return await direct(i,token,action);
             if (type === 'teach' || (type === 'self' && ['agree','cancel'].includes(action))) return await teach(i, token, action);
             return await serial(type === 'owner' ? 'owner' : i.guildId, () => {
 

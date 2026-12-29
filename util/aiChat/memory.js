@@ -1,5 +1,7 @@
 'use strict';
 
+const { privacy } = require('./access');
+
 const { randomBytes } = require('node:crypto');
 const { id } = require('./access');
 const DAY = 86400000;
@@ -77,9 +79,9 @@ function createMemory(store, settings, now = Date.now, invalidate = () => {}) {
         check(!unsafe(data.summary), '摘要可能包含敏感資料或指令，未收錄。');
         await change(guild, state => {
             check(state.channels.includes(channel) && (typeof revision === 'string' ? snapshot(state,channel) : state.memoryRevision ?? 0) === revision);
-            check((state.modes[author] ?? 'normal') === (once ? 'live' : 'normal'));
+            check(privacy(state,channel,author) === (once ? 'live' : 'normal'));
             const batch = state.learning?.[channel];
-            if (batch) batch.items = batch.items.filter(i => i.message !== message);
+            if (batch && message) batch.items = batch.items.filter(i => i.message !== message);
             const shared = false;
             const rows = state.memories;
             let row = rows.find(r => belongs(r, channel)
@@ -108,7 +110,7 @@ function createMemory(store, settings, now = Date.now, invalidate = () => {}) {
                 rows.push(row);
             }
             if (!row.sources.some(s => s.author === author && s.channel === channel)) {
-                row.sources.push({ author, channel, message, time: now(), public: !!source.public, kind: source.kind });
+                row.sources.push({ author, channel, ...(source.interaction ? { interaction: source.interaction } : { message }), time: now(), public: !!source.public, kind: source.kind });
                 row.confidence = confidence(row);
                 row.updated = now();
                 row.version++;

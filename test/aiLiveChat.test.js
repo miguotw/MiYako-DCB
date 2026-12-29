@@ -908,3 +908,20 @@ test('J.1.11 預扣不足只送原人格，打字時重置會中止已套用語�
         assert.equal(f.sent.length,Number(fallback));
     }
 });
+
+test('J.1.15 直接教導無訊息來源仍可審核，僅保存互動定位，失權拒絕', async t => {
+    const f = await fixture(t,{group:true,settings:{memoryEnabled:true},respond:(_m,_n,_t,input)=>[
+        {name:'createMemory',args:{source:input.source,summary:'週五聚會'}}
+    ]});
+    const state = f.state['guild-1'];
+    state.channelModes = {2:{[author]:'live'}};
+    const request = {direct:'321',channel:'2',version:0,revision:'[]',expires:60000,access:()=>true,
+        item:{author,text:'每週五大家固定聚會'},once:true};
+    await f.chat.teaching.review(f.channel,request);
+    const row = f.state['guild-1'].memories[0];
+    assert.equal(row.sources[0].interaction,'321');
+    assert.equal(row.sources[0].message,undefined);
+    assert.equal(f.sent.length,0);
+    await assert.rejects(f.chat.teaching.review(f.channel,{...request,access:()=>false}));
+    assert.equal(f.requests.length,1);
+});

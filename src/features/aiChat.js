@@ -116,6 +116,9 @@ function createManifest(config, { live } = {}) {
         admin.interactions.push({ kind, id: 'ai_owner', access: 'provider', match: 'prefix', execute: handle('owner') });
     }
     if (config.startup.aiChat.memoryEnabled && live?.group) {
+        admin.commands.push({ data: new SlashCommandBuilder().setName('ai-teach')
+            .setDescription('私密輸入要教導給指定頻道的群體知識').setDMPermission(false), execute: handle('direct'), access: 'public' });
+        admin.interactions.push({ kind: 'modal', id: 'ai_self', match: 'prefix', access: 'public', execute: handle('self') });
         admin.commands.push({ data: new ContextMenuCommandBuilder().setName('教導 AI')
             .setType(ApplicationCommandType.Message).setDMPermission(false), execute: handle('teach'), access: 'public' });
         admin.interactions.push({ kind: 'modal', id: 'ai_admin', match: 'prefix', access: 'admin', execute: handle('admin') });

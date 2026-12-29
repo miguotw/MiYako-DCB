@@ -146,14 +146,15 @@ test('D 頻道權限、同服兩位管理員、重啟、確認移除與舊面板
 
 test('D 個人面板綁定本人、模式持久化與刪除不放寬退出', async t => {
     const { dispatch, store } = await fixture(t);
+    await store.write('guild-1',{ channels:['11'],modes:{} });
     const self = async () => (await dispatch({ commandName: 'ai' })).payload;
     const initial = await self();
-    assert.deepEqual(buttons(initial).map(b => b.label), ['完全參與','即時對話','完全退出','刪除我的資料']);
-    assert.deepEqual(buttons(initial).slice(0,3).map(b => b.style),[3,2,2]);
+    assert.deepEqual(buttons(initial).slice(1).map(b => b.label), ['完全參與','即時對話','完全退出','刪除本頻道資料','刪除本伺服器資料']);
+    assert.deepEqual(buttons(initial).slice(1,4).map(b => b.style),[3,2,2]);
     const token = action(initial, 'out');
     await dispatch({ customId: token, guildId: '4' });
     await dispatch({ customId: token, user: { id: '3' } });
-    assert.equal(await store.read('guild-1'), null);
+    assert.equal((await store.read('guild-1')).channelModes,undefined);
     await dispatch({ customId: token });
     await store.write('ledger', { paused: [], entries: { a: { account: '1-2', amount: 20 }, b: { account: '1-3' } } });
     const stale = action(await self(), 'erase').replace(':erase',':leave');
@@ -163,7 +164,7 @@ test('D 個人面板綁定本人、模式持久化與刪除不放寬退出', asy
     assert.doesNotMatch(JSON.stringify(confirm.payload),/帳務|刪除後的模式|退出學習/);
     assert.equal((await store.read('ledger')).entries.a.account, '1-2');
     await dispatch({ customId: action(confirm.payload, 'confirm') });
-    assert.equal((await store.read('guild-1')).modes['2'], 'out');
+    assert.equal((await store.read('guild-1')).channelModes[11]['2'], 'out');
     assert.deepEqual((await store.read('ledger')).entries, { a: { account: '1-removed', amount: 20 }, b: { account: '1-3' } });
 });
 
@@ -277,6 +278,7 @@ test('D 失權不提供頻道背景，移除後不再讀取名稱主題', async 
 
 test('D 私密確認過期及模式變更後失效，刪除不改變模式', async t => {
     const { ctx, interaction, store } = await fixture(t);
+    await store.write('guild-1',{ channels:['11'],modes:{} });
     let time = 0;
     const service = require('../util/aiChat/service').createService(ctx);
     const panels = require('../util/aiChat/panels').createPanels(ctx, service, () => time);
@@ -288,14 +290,14 @@ test('D 私密確認過期及模式變更後失效，刪除不改變模式', asy
     const expired = action(await open(), 'out');
     time += 300001;
     await open(expired);
-    assert.equal(await store.read('guild-1'), null);
+    assert.equal((await store.read('guild-1')).channelModes,undefined);
     const pending = action(await open(action(await open(), 'erase')), 'confirm');
     await open(action(await open(), 'out'));
     await open(action(await open(), 'normal'));
     await open(pending);
-    assert.equal((await store.read('guild-1')).modes['2'], 'normal');
+    assert.equal((await store.read('guild-1')).channelModes[11]['2'], 'normal');
     await open(action(await open(action(await open(), 'erase')), 'confirm'));
-    assert.equal((await store.read('guild-1')).modes['2'], 'normal');
+    assert.equal((await store.read('guild-1')).channelModes[11]['2'], 'normal');
     await panels.stop();
     await service.stop();
 });
@@ -433,6 +435,7 @@ test('G 兩個記憶選單每頁 25 筆，選取後核對版本及操作目標',
 
 test('J.1.9 首次開啟教導、取消刪除及即時對話刪除後保留模式', async t => {
     const { dispatch, store, ctx } = await fixture(t,true);
+    await store.write('guild-1',{ channels:['11'],modes:{} });
     ctx.client.user.username = '宮子';
     let view = (await dispatch({ commandName: 'ai' })).payload;
     const click = async name => { view = (await dispatch({ customId: action(view,name) })).payload; };
@@ -447,11 +450,11 @@ test('J.1.9 首次開啟教導、取消刪除及即時對話刪除後保留模�
     await click('live');
     await click('erase');
     await click('home');
-    assert.equal((await store.read('guild-1')).modes['2'],'live');
+    assert.equal((await store.read('guild-1')).channelModes[11]['2'],'live');
     await click('erase');
     await click('confirm');
-    assert.equal((await store.read('guild-1')).modes['2'],'live');
-    assert.deepEqual(buttons(view).slice(0,3).map(b => b.style),[2,3,2]);
+    assert.equal((await store.read('guild-1')).channelModes[11]['2'],'live');
+    assert.deepEqual(buttons(view).slice(1,4).map(b => b.style),[2,3,2]);
 });
 
 test('J.1.9 單次教導取消與逾時不送審', async t => {
@@ -476,7 +479,7 @@ test('J.1.9 單次教導取消與逾時不送審', async t => {
 
 test('G 右鍵單次確認沿用私密面板，直接查閱教導並返回設定', async t => {
     const { ctx, interaction, store } = await fixture(t, true);
-    await store.write('guild-1', { modes: { 2: 'live' }, channels: ['11'], memories: [] });
+    await store.write('guild-1', { modes: { 2: 'live' }, channels: ['10'], memories: [] });
     const item = {};
     const panels = require('../util/aiChat/panels').createPanels(ctx, {
         memory: { read: () => store.read('guild-1') },
@@ -576,7 +579,7 @@ test('J.1.5 候選頻道分頁、清理失權頻道與數量上限', async t => 
     rooms.get('12').name = 'public';
     rooms.get('12').guild.roles = { everyone: {} };
     await click('refresh');
-    assert.deepEqual(menu('add').options.map(o => o.label), ['#11','#public','#13']);
+    assert.deepEqual(menu('add').options.map(o => o.label), ['#restricted','#public','#13']);
     assert.deepEqual(menu('add').options.map(o => o.value), ['11','12','13']);
     assert.ok(menu('remove').disabled);
     for (let n = 200; n < 225; n++) rooms.set(String(n), { ...rooms.get('11'), id: String(n) });
@@ -587,6 +590,7 @@ test('J.1.5 候選頻道分頁、清理失權頻道與數量上限', async t => 
     await click('page-0');
     await click('add','11');
     assert.ok(!menu('add').options.some(o => o.value === '11'));
+    assert.equal(menu('remove').options[0].label,'#restricted');
     rooms.delete('11');
     await click('add','12');
     await click('add','13');
@@ -846,8 +850,7 @@ test('J.1.13 新服無名單從現有面板直接啟用，尊重個人隱私，�
         const v = await dispatch({ commandName:'ai',user });
         await dispatch({ customId:action(v.payload,mode),user });
     };
-    await setMode('5','live');
-    await setMode('6','out');
+    await store.write('guild-1',{ channels:[],modes:{ 5:'live',6:'out' } });
     await dispatch();
     const message = await panel();
     const select = name => dispatch({ message,customId:action(message.payload,name),values:['11'] });
@@ -880,4 +883,54 @@ test('J.1.13 新服無名單從現有面板直接啟用，尊重個人隱私，�
     await post('7');
     assert.equal((await state()).learning[11],undefined);
     assert.equal((await state()).enabledAt[11],undefined);
+});
+
+test('J.1.15 頻道隱私沿用舊選擇、分別刪除及無可用頻道全服清除', async t => {
+    const { dispatch,store } = await fixture(t,true);
+    const read = () => store.read('guild-1');
+    const channels = ['11','12'];
+    await store.write('guild-1',{ channels,modes:{2:'out'},memories:channels.map(channel => ({
+        key:'k'+channel,version:1,summary:'群體記憶',sources:[{channel,author:'2',time:1}]
+    })) });
+    let v = await dispatch({ commandName:'ai',channelId:'12' });
+    const click = async (name,values) => { v = await dispatch({customId:action(v.payload,name),values}); };
+    assert.ok(buttons(v.payload)[0].options[1].default);
+    await click('live');
+    await click('pick',['11']);
+    assert.equal(buttons(v.payload)[3].style,3);
+    await click('eraseHere');
+    assert.match(JSON.stringify(v.payload),/<#11>/);
+    await click('confirm');
+    assert.deepEqual((await read()).memories.map(r=>r.key),['k12']);
+    await store.update('guild-1',s=>({...s,channels:[]}));
+    v = await dispatch({commandName:'ai'});
+    assert.ok(buttons(v.payload)[0].disabled);
+    await click('erase');
+    await click('confirm');
+    assert.deepEqual((await read()).memories,[]);
+    assert.equal((await read()).channelModes[12]['2'],'live');
+    assert.equal((await read()).modes['2'],'out');
+});
+
+test('J.1.15 直接教導經私密表單送審，禁止重播及退出者提交', async t => {
+    const model = { provider:'deepseek',model:'deepseek-flash' };
+    const {dispatch,panel,rooms,store} = await fixture(t,true,{primaryModel:model,fallbackModel:model,
+        allowedProviders:['deepseek'],rates:undefined,deepseekApiKey:'fake'});
+    await dispatch();
+    const message = await panel();
+    await dispatch({message,customId:action(message.payload,'add'),values:['11']});
+    rooms.get('11').name = '測試';
+
+    const start = await dispatch({commandName:'ai-teach'});
+    await dispatch({customId:action(start.payload,'directOpen')});
+    const open = await dispatch({customId:action(start.payload,'directOpen')});
+    assert.match(open.modal.title,/測試/);
+    const submit = {customId:open.modal.custom_id,id:'101',fields:{getTextInputValue:()=> '密碼'}};
+    const invalid = await dispatch(submit);
+    assert.match(JSON.stringify(invalid.payload),/個資/);
+    await dispatch(submit);
+    await store.update('guild-1',s=>({...s,modes:{2:'out'}}));
+    const blocked = await dispatch({commandName:'ai-teach'});
+    assert.ok(buttons(blocked.payload)[1].disabled);
+    assert.equal((await store.read('guild-1')).memories?.length ?? 0,0);
 });
