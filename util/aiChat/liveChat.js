@@ -383,7 +383,7 @@ function createLiveChat(context, service, { authorize, maximum, consent, guilds 
                 if (!state) return;
                 await learners.get(home).discard(null, null, member.id);
                 if (state.memories?.some(r => r.sources.some(s => s.author === member.id))) {
-                    await service.access.erase(home, member.id, false);
+                    await service.access.erase(home, member.id);
                 }
             });
         }]

@@ -19,9 +19,9 @@ function createTeaching({ settings, client, rooms, permitted, service, estimate,
     async function prepare(i) {
         const state = await memory.read(i.guildId);
         const mode = state?.modes?.[i.user.id] ?? 'normal';
-        check(mode !== 'out', '你目前已選擇「完全退出」，無法使用教導功能。若想教導，請先用 /ai 切換為「正常參與」或「僅參與即時對話」，再發送新訊息。');
+        check(mode !== 'out', '你目前已選擇「完全退出」，無法使用教導功能。若想教導，請先用 /ai 切換為「完全參與」或「即時對話」，再發送新訊息。');
         const once = mode === 'live';
-        const hint = once ? '你目前選擇「僅參與即時對話」，教導需要單次確認。' : '';
+        const hint = once ? '你目前選擇「即時對話」，教導需要單次確認。' : '';
         const item = sourceOf(i.channelId, i.targetId);
         check(enabled && item && item.author === i.user.id && !item.edited,
             hint + '切換模式會清空近期對話。請在已啟用的 AI 頻道重新發送自己的文字訊息，再右鍵選擇「教導 AI」。');

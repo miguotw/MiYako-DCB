@@ -59,9 +59,9 @@ test('E.1 雙向切換，同名模型的金鑰、費率、故障與帳目互相�
         assert.equal(summary.failures, 1);
         assert.match(summary.models[0], /故障/);
         assert.match(summary.models[1], /正常/);
-        assert.match(details(summary).join(), /OpenAI/);
-        assert.match(details(summary).join(), /DeepSeek/);
-        const view = JSON.stringify(ownerView(0xf8b840, summary, 1, 1, { active: 0, pending: 0 }, 'token'));
+        assert.ok(details(summary).items.some(g => g.provider === 'openai'));
+        assert.ok(details(summary).items.some(g => g.provider === 'deepseek'));
+        const view = JSON.stringify(ownerView(0xf8b840, summary, 1, 1, { active: 0, pending: 0 }, 'token',{ user: { id: '9' } }));
         assert.match(view, /pause-provider-deepseek/);
         assert.match(view, /pause-provider-openai/);
         assert.doesNotMatch(view, /open-key|deep-key/);
@@ -185,7 +185,8 @@ test('E.4 跨月重啟保留未結預扣，核對後只結算一次', async () =
     assert.equal(value.entries[key].pending, true);
     const stats = summarize(value, { monthlyUsd: 8 }, new Map(), now);
     assert.equal(stats.pendingAmount, 600);
-    assert.match(details(stats).join(), /前期未結/);
+    assert.equal(details(stats).items[0].month,value.entries[key].month);
+    assert.equal(details(stats).subtotal,0);
     await restarted.settle(key, { amount: 20, counted: true });
     await restarted.settle(key, { amount: 0, counted: false });
     await restarted.reserve(charge);

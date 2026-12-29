@@ -53,10 +53,14 @@ function createAccess(store, { now = Date.now, cancel, excluded = [] }) {
         }
     }
 
-    async function mode(guild, user, value, eraseSources = false) {
+    async function mode(guild, user, value) {
         if (!['normal', 'live', 'out'].includes(value)) throw new Error('mode');
+        return updatePrivacy(guild, user, { value });
+    }
+
+    async function updatePrivacy(guild, user, { value, eraseSources = false }) {
         await change(guild, state => {
-            state.modes[id(user)] = value;
+            if (!eraseSources) state.modes[id(user)] = value;
             if (eraseSources || value !== 'normal') {
                 for (const batch of Object.values(state.learning ?? {})) {
                     batch.items = batch.items.filter(item => item.author !== id(user));
@@ -101,9 +105,8 @@ function createAccess(store, { now = Date.now, cancel, excluded = [] }) {
         return { name: channel.name, topic: channel.topic ?? '' };
     }
 
-    async function erase(guild, user, leave) {
-        const current = (await store.read(key(guild)))?.modes[id(user)] ?? 'normal';
-        await mode(guild, user, leave && current === 'normal' ? 'live' : current, true);
+    async function erase(guild, user) {
+        await updatePrivacy(guild, user, { eraseSources: true });
         // 帳務保留原週期與金額，移除教導紀錄中的本人關聯。
         await store.update('ledger', value => {
             const state = value ?? { entries: {}, paused: [] };

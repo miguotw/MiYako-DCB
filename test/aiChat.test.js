@@ -335,7 +335,7 @@ test('J.1 交錯暫停中止待送文字，重啟後逐層解除，隱私操作�
     await first.stop();
     const next = make();
     await next.access.mode('1','3','out');
-    await next.access.erase('1','3',true);
+    await next.access.erase('1','3');
     assert.equal((await ctx.store.aiChat.read('guild-1')).modes['3'], 'out');
     for (const scope of layers.reverse()) {
         await assert.rejects(next.run(task), /paused/);

@@ -68,7 +68,7 @@ function createManifest(config, { live } = {}) {
                     if (config.startup.aiChat.learningEnabled) {
                         learnTask = context.scheduler.register({
                             name: 'aiChat.learning', intervalMs: 60000, timeoutMs: 180000, immediate: true,
-                            run: job => diag.trace(context.logger, '自主學習', () => chat.learning.tick(job), { quiet: true })
+                            run: job => diag.trace(context.logger, '學習', () => chat.learning.tick(job), { quiet: true })
                         });
                     }
                 }
@@ -106,7 +106,7 @@ function createManifest(config, { live } = {}) {
     } });
     admin.commands.push(...self.commands);
     admin.interactions.push(...self.interactions);
-    for (const kind of ['button', 'select', 'modal']) {
+    for (const kind of ['button', 'select']) {
         admin.interactions.push({ kind, id: 'ai_owner', access: 'provider', match: 'prefix', execute: handle('owner') });
     }
     if (config.startup.aiChat.memoryEnabled && live?.group) {

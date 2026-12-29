@@ -123,7 +123,7 @@ test('I 首次依啟用時間，成功後清除定位，獨立來源強化、撤
     assert.equal(f.state().memories.length,1);
     assert.equal(f.state().memories[0].confidence,2/3);
     assert.equal(f.state().memories[0].vector,undefined);
-    await f.service.access.erase('1','4',true);
+    await f.service.access.erase('1','4');
     assert.equal(f.state().memories[0].confidence,1/3);
     assert.ok(Object.values(f.data.ledger.entries).every(e => e.kind === 'learn' && e.count && !e.pending));
 });

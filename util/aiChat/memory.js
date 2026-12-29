@@ -145,6 +145,10 @@ function createMemory(store, settings, now = Date.now, invalidate = () => {}) {
         if (!state?.memories?.length) return;
         const time = now();
         if (time - (state.checked ?? 0) < 3600000) return;
+        // 暫停整理只影響低價值淘汰，失效來源仍須按期移除。
+        const paused = (await store.read('ledger'))?.paused ?? [];
+        const cleanupPaused = ['global', 'kind-cleanup', 'ownerGuild-' + guild, 'guild-' + guild]
+            .some(scope => paused.includes(scope));
         await change(guild, current => {
             current.checked = time;
             prune(current, s => time - s.lost >= 30 * DAY);
@@ -152,7 +156,7 @@ function createMemory(store, settings, now = Date.now, invalidate = () => {}) {
                 if (current.channels.includes(s.channel) && available(s.channel)) delete s.lost;
                 else s.lost ??= time;
             }
-            if (time - (current.cleaned ?? 0) >= settings.cleanupDays * DAY) {
+            if (!cleanupPaused && time - (current.cleaned ?? 0) >= settings.cleanupDays * DAY) {
                 current.cleaned = time;
                 current.memories = current.memories.filter(r => r.pinned || rank(r, time) >= 0.5);
             }

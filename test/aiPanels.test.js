@@ -90,6 +90,7 @@ test('D 啟用目錄、改名、命名空間與權限', async t => {
     assert.deepEqual(catalog.commandJson.map(c => c.name), ['ai','管理']);
     assert.equal(catalog.commandJson[1].options[0].options[0].name, 'setup');
     assert.equal(jobs[0].immediate, true);
+    assert.deepEqual(catalog.interactions.filter(r => r.id === 'ai_owner').map(r => r.kind).sort(),['button','select']);
     for (const route of catalog.interactions) {
         assert.equal(route.access, { ai_admin: 'admin', ai_owner: 'provider', ai_self: 'public' }[route.id]);
         assert.throws(() => router.registerInteraction({ ...route, match: 'exact', id: route.id + ':abc' }));
@@ -144,20 +145,27 @@ test('D 頻道權限、同服兩位管理員、重啟、確認移除與舊面板
 test('D 個人面板綁定本人、模式持久化與刪除不放寬退出', async t => {
     const { dispatch, store } = await fixture(t);
     const self = async () => (await dispatch({ commandName: 'ai' })).payload;
-    const token = action(await self(), 'out');
+    const initial = await self();
+    assert.deepEqual(buttons(initial).map(b => b.label), ['完全參與','即時對話','完全退出','刪除我的資料']);
+    assert.deepEqual(buttons(initial).slice(0,3).map(b => b.style),[3,2,2]);
+    const token = action(initial, 'out');
     await dispatch({ customId: token, guildId: '4' });
     await dispatch({ customId: token, user: { id: '3' } });
     assert.equal(await store.read('guild-1'), null);
     await dispatch({ customId: token });
     await store.write('ledger', { paused: [], entries: { a: { account: '1-2', amount: 20 }, b: { account: '1-3' } } });
-    const confirm = await dispatch({ customId: action(await self(), 'leave') });
+    const stale = action(await self(), 'erase').replace(':erase',':leave');
+    const rejected = await dispatch({ customId: stale });
+    assert.doesNotMatch(JSON.stringify(rejected.payload),/確認刪除/);
+    const confirm = await dispatch({ customId: action(await self(), 'erase') });
+    assert.doesNotMatch(JSON.stringify(confirm.payload),/帳務|刪除後的模式|退出學習/);
     assert.equal((await store.read('ledger')).entries.a.account, '1-2');
     await dispatch({ customId: action(confirm.payload, 'confirm') });
     assert.equal((await store.read('guild-1')).modes['2'], 'out');
     assert.deepEqual((await store.read('ledger')).entries, { a: { account: '1-removed', amount: 20 }, b: { account: '1-3' } });
 });
 
-test('D 擁有者私人頻道、緊急停用、Modal、類別及通知去重', async t => {
+test('D 擁有者私人頻道、緊急停用、伺服器選單、類別及通知去重', async t => {
     const { dispatch, store, rooms, tick, panel, warnings, messages } = await fixture(t);
     const deny = rooms.get('90').permissionOverwrites.cache.get('1').deny;
     deny.clear();
@@ -175,10 +183,19 @@ test('D 擁有者私人頻道、緊急停用、Modal、類別及通知去重', a
     assert.equal(await store.read('ledger'), null);
     await dispatch({ ...owner, customId: pauseId });
     await dispatch({ ...owner, customId: pauseId });
+    assert.ok(buttons(message.payload).some(b => b.label === '暫停 DeepSeek'));
     await click('pause-provider-deepseek');
-    await click('kind', { values: ['pause-kind-learn'] });
-    const { modal } = await click('guild');
-    await dispatch({ ...owner, customId: modal.custom_id, fields: { getTextInputValue: k => k === 'guild' ? '1' : '暫停' } });
+    assert.ok(buttons(message.payload).some(b => b.label === '恢復 DeepSeek'));
+    const work = await click('work');
+    assert.equal(buttons(work.payload).length,7);
+    const other = await click('work');
+    const changed = await dispatch({ ...owner, customId: action(work.payload,'work-learn') });
+    const refreshed = await dispatch({ ...owner, customId: action(other.payload,'work-learn') });
+    assert.equal(buttons(refreshed.payload)[1].style,2);
+    assert.equal(buttons(changed.payload)[1].style,2);
+    assert.match(JSON.stringify((await click('cost')).payload),/本月尚無費用紀錄/);
+    const server = await click('guild');
+    await dispatch({ ...owner, customId: action(server.payload,'switch') });
     assert.deepEqual((await store.read('ledger')).paused, ['global','provider-deepseek','kind-learn','ownerGuild-1']);
     await dispatch();
     const local = await panel();
@@ -222,7 +239,7 @@ test('D 主備故障、未結及估算明細分開顯示', () => {
     assert.ok(stats.alarms.includes('主備模型皆故障'));
     assert.equal(stats.failures, 1);
     assert.equal(stats.fallback, 1);
-    assert.doesNotMatch(details(stats)[0], /1-2/);
+    assert.doesNotMatch(JSON.stringify(details(stats)), /1-2/);
 });
 
 test('J.1.5 移除匿名回報，舊操作不再寫入或顯示統計', async t => {
@@ -256,7 +273,7 @@ test('D 失權不提供頻道背景，移除後不再讀取名稱主題', async 
     assert.equal(await read(true), null);
 });
 
-test('D 私密確認過期及模式變更後失效，刪除並退出只收緊模式', async t => {
+test('D 私密確認過期及模式變更後失效，刪除不改變模式', async t => {
     const { ctx, interaction, store } = await fixture(t);
     let time = 0;
     const service = require('../util/aiChat/service').createService(ctx);
@@ -270,13 +287,13 @@ test('D 私密確認過期及模式變更後失效，刪除並退出只收緊模
     time += 300001;
     await open(expired);
     assert.equal(await store.read('guild-1'), null);
-    const pending = action(await open(action(await open(), 'leave')), 'confirm');
+    const pending = action(await open(action(await open(), 'erase')), 'confirm');
     await open(action(await open(), 'out'));
     await open(action(await open(), 'normal'));
     await open(pending);
     assert.equal((await store.read('guild-1')).modes['2'], 'normal');
-    await open(action(await open(action(await open(), 'leave')), 'confirm'));
-    assert.equal((await store.read('guild-1')).modes['2'], 'live');
+    await open(action(await open(action(await open(), 'erase')), 'confirm'));
+    assert.equal((await store.read('guild-1')).modes['2'], 'normal');
     await panels.stop();
     await service.stop();
 });
@@ -342,7 +359,7 @@ test('D 三類主面板的附註位於操作列與分隔線之後', async t => {
         const items = payload.components[0].components;
         assert.equal(items.at(-3).type, 1);
         assert.deepEqual(items.at(-2), { type: 14, divider: true });
-        assert.match(items.at(-1).content, payload === self.payload ? /^-# 接話模式/ : /^-# .*更新於/);
+        assert.match(items.at(-1).content, /^-# .*更新於/);
         assert.ok(items.slice(0, -1).every(item => !item.content?.includes('-# ')));
     }
 });
@@ -364,7 +381,7 @@ test('G 私密面板綁定使用者，管理保護及本人撤銷', async t => {
     const me = await dispatch({ commandName: 'ai' });
     const own = await dispatch({ customId: action(me.payload, 'memories') });
     const empty = await dispatch({ customId: action(own.payload, 'mRevoke') });
-    assert.match(JSON.stringify(empty.payload), /已撤銷.*沒有符合.*返回隱私設定/);
+    assert.match(JSON.stringify(empty.payload), /已撤銷.*目前沒有.*返回隱私設定/);
     assert.deepEqual((await store.read('guild-1')).memories, []);
 });
 
@@ -381,12 +398,13 @@ test('G 兩個記憶選單每頁 25 筆，選取後核對版本及操作目標',
         const first = await dispatch({ message, customId: action(home.payload, 'memories') });
         assert.equal(select(first).options.length, 25);
         if (!mine) assert.equal(first.payload.components[0].components[12].content.split('```').length,3);
-        assert.equal(select(first).options[2].label,mine ? '3 ・ 內容2' : '03. 內容2');
+        assert.equal(select(first).options[2].label,'03. 內容2');
         const last = await dispatch({ customId: action(first.payload, 'mNext') });
         assert.equal(select(last).options.length, 2);
         const view = await dispatch({ customId: select(last).custom_id, values: ['k26'] });
         assert.ok(select(view).options.find(o => o.value === 'k26').default);
         if (mine) {
+            assert.match(JSON.stringify(view.payload),/- 來源：<#11> [|] `未保護`/);
             await store.update('guild-1', state => { state.memories[26].version++; return state; });
             const stale = await dispatch({ customId: select(view).custom_id, values: ['k26'] });
             assert.ok(!select(stale));
@@ -411,13 +429,56 @@ test('G 兩個記憶選單每頁 25 筆，選取後核對版本及操作目標',
     }
 });
 
+test('J.1.9 首次開啟教導、取消刪除及即時對話刪除後保留模式', async t => {
+    const { dispatch, store, ctx } = await fixture(t,true);
+    ctx.client.user.username = '宮子';
+    let view = (await dispatch({ commandName: 'ai' })).payload;
+    const click = async name => { view = (await dispatch({ customId: action(view,name) })).payload; };
+    assert.equal(view.components[0].components[0].content,'### 🤖 ┃ 宮子 我的 AI 隱私');
+    assert.doesNotMatch(JSON.stringify(view),/本頻道接話模式|教導上限|每日 5 次/);
+    assert.match(JSON.stringify(view),/撤銷你對個別記憶的貢獻.*刪除後相關資料將無法復原/);
+    assert.deepEqual(view.allowedMentions,{ parse: [] });
+    await click('memories');
+    assert.match(JSON.stringify(view),/目前沒有你參與建立/);
+    assert.deepEqual(buttons(view).map(b => b.label),['返回隱私設定']);
+    await click('home');
+    await click('live');
+    await click('erase');
+    await click('home');
+    assert.equal((await store.read('guild-1')).modes['2'],'live');
+    await click('erase');
+    await click('confirm');
+    assert.equal((await store.read('guild-1')).modes['2'],'live');
+    assert.deepEqual(buttons(view).slice(0,3).map(b => b.style),[2,3,2]);
+});
+
+test('J.1.9 單次教導取消與逾時不送審', async t => {
+    const { ctx, interaction } = await fixture(t,true);
+    let time = 0, calls = 0;
+    const item = {};
+    const panels = require('../util/aiChat/panels').createPanels(ctx, {
+        teaching: { prepare: async () => ({ once: true, item, channel: '10', expires: 60000 }),
+            review: async () => { calls++; } }
+    }, () => time);
+    for (const key of ['cancel','agree']) {
+        const start = interaction();
+        await panels.execute(start,'teach');
+        assert.match(JSON.stringify(start.payload),/確認期限至 <t:60:R>/);
+        if (key === 'agree') time = 60000;
+        const i = interaction({ customId: action(start.payload,key) });
+        await panels.execute(i,'self');
+        if (key === 'cancel') assert.match(JSON.stringify(i.payload),/已取消/);
+    }
+    assert.equal(calls,0);
+});
+
 test('G 右鍵單次確認沿用私密面板，直接查閱教導並返回設定', async t => {
     const { ctx, interaction, store } = await fixture(t, true);
     await store.write('guild-1', { modes: { 2: 'live' }, channels: ['11'], memories: [] });
     const item = {};
     const panels = require('../util/aiChat/panels').createPanels(ctx, {
         memory: { read: () => store.read('guild-1') },
-        teaching: { prepare: async () => ({ once: true, item, channel: '10' }), review: async () => '已收錄群體知識。' }
+        teaching: { prepare: async () => ({ once: true, item, channel: '10', expires: Date.now() + 60000 }), review: async () => '已收錄群體知識。' }
     });
     const start = interaction({});
     await panels.execute(start, 'teach');
@@ -443,7 +504,8 @@ test('J.1 向量故障與恢復、未結延遲告警、快取不重複計入輸�
     const entries = { a: { ...a, pending: true }, b: { ...a, attempts: attempts.concat(attempts) } };
     const stats = summarize({ entries }, settings, new Map([['v',{ until: now + 60000 }]]), now);
     assert.deepEqual(stats.alarms, ['向量模型故障']);
-    assert.match(details(stats).join(' '), /6／2／4/);
+    const usage = details(stats).items.find(g => g.model === 'p');
+    assert.deepEqual([usage.input,usage.output,usage.cached],[6,2,4]);
     const overdue = summarize({ entries }, settings, new Map(), now + 180000, new Set(['v']));
     assert.deepEqual(overdue.alarms, ['有未結預留']);
     assert.match(overdue.models[2], /正常/);
@@ -460,14 +522,14 @@ test('J.1 主備同一模型只計一次故障，日額用完顯示重置時間�
     assert.deepEqual(summarize({ entries }, settings, new Map(), now + 1000).alarms, []);
 });
 
-test('管理員分頻道切換自主學習與三類來源，清除舊定位並拒絕其他操作者', async t => {
+test('管理員分頻道切換學習與三類來源，清除舊定位並拒絕其他操作者', async t => {
     const { ctx, dispatch, store, panel } = await fixture(t, true);
     ctx.config.startup.aiChat.learningEnabled = true;
     await dispatch();
     const message = await panel();
     for (const id of ['11','12']) await dispatch({ message, customId: action(message.payload,'add'), values: [id] });
     assert.deepEqual(buttons(message.payload).filter(c => c.type === 2).map(c => c.label),
-        ['接話模式設定','自主學習設定','群體記憶設定','暫停本伺服器','重新整理']);
+        ['接話模式設定','學習設定','群體記憶設定','暫停本伺服器','重新整理']);
     const state = () => store.read('guild-1');
     const initial = { text: true, tagged: true, untagged: false };
     assert.deepEqual((await state()).learningOptions[11],initial);
@@ -477,7 +539,7 @@ test('管理員分頻道切換自主學習與三類來源，清除舊定位並�
     let view = await dispatch({ message, customId: action(message.payload,'learning') });
     const parts = view.payload.components[0].components;
     assert.deepEqual(parts.map(c => c.type),[10,10,14,10,14,10,14,10,1,1,14,10]);
-    assert.equal(parts[0].content,'### 🤖 ┃ 宮子 自主學習設定');
+    assert.equal(parts[0].content,'### 🤖 ┃ 宮子 學習設定');
     assert.match(parts[3].content,/學習來源說明.*提及 宮子 的附件：標記 <@99>/s);
     assert.match(parts[5].content,/學習進度 \(累積中\).*待學習訊息：`1 則`.*數量門檻：`3 則`.*時間門檻：`10 分鐘 \(且至少需 2 則\)`/s);
     assert.deepEqual(parts[9].components.map(b => b.label),['文字與預覽','提及 宮子 的附件','未提及 宮子 的附件']);
@@ -549,7 +611,7 @@ test('J.1.7 頻道模式、舊操作與重啟隔離', async t => {
     assert.equal(items[0].content,'### 🤖 ┃ 宮子 接話模式設定');
     assert.equal(items[1].content,'選擇 <@99> 在指定頻道參與對話的方式。');
     assert.equal(items[3].content,'**模式介紹**\n- 僅限提及：只回應直接標記 <@99> 的對話\n- 對話延續：也回應對 宮子 的回覆及延續話題\n- 自主接話：也可主動加入一般對話');
-    assert.equal(items[5].content,'**目前頻道**\n> 切換模式會清空本頻道的短期上下文。\n> 選擇「僅限提及」也會暫停自主學習與上下文恢復，並清除待學習訊息定位。');
+    assert.equal(items[5].content,'**目前頻道**\n> 切換模式會清空本頻道的短期上下文。\n> 選擇「僅限提及」也會暫停學習與上下文恢復，並清除待學習訊息定位。');
     assert.match(items.at(-1).content,/^-# 更新於 <t:\d+:R>$/);
     assert.deepEqual(view.payload.allowedMentions,{ parse: [] });
     const current = () => buttons(view.payload).filter(c => c.style === 3 && !c.disabled).map(c => c.label);
@@ -636,13 +698,13 @@ test('J.1.7 常駐面板按頻道列出今日與本月用量，分開設定與�
     assert.equal(items[0].content,'### 🤖 ┃ 宮子 AI 群友管理');
     assert.match(items[1].content,/讓 <@99> 在指定頻道參與對話。\n你可以/);
     assert.equal(items[10].components[0].placeholder,'選擇啟用文字頻道');
-    assert.equal(items[3].content, '**已啟用頻道 (今日/本月)**\n> 最多可以啟用 3 個頻道\n- <#11>：`自主接話 1/2 則` | `已學習 0/0 則`\n- <#12>：`僅限提及 0/0 則` | `已學習 1/1 則`');
+    assert.equal(items[3].content, '**已啟用頻道 (今日/本月)**\n> 目前最多可以啟用 3 個頻道。\n- <#11>：`自主接話 1/2 則` | `已學習 0/0 則`\n- <#12>：`僅限提及 0/0 則` | `已學習 1/1 則`');
     assert.equal(items[5].content,'**已使用額度 (今日/本月)**\n- 對話：`1/50` | `2/1,000`\n- 學習：`1/3` | `1/75`');
     assert.deepEqual(items[6], { type: 14, divider: true });
     assert.equal(items[7].content,'**距額度重置**\n- 今日：將於 <t:72000:R> 後重置\n- 本月：將於 <t:2664000:R> 後重置');
     assert.match(items[9].content,/頻道設定.*\n> 本功能與「關鍵字回應」不相容，啟用後將停用該頻道的「關鍵字回應」功能。/);
     assert.equal(items[11].components[0].placeholder,'移除已啟用的頻道');
-    assert.deepEqual(items.at(-5).components.map(b => b.label),['接話模式設定','自主學習設定','群體記憶設定']);
+    assert.deepEqual(items.at(-5).components.map(b => b.label),['接話模式設定','學習設定','群體記憶設定']);
     assert.deepEqual(items.at(-3).components.map(b => b.label),['暫停本伺服器','重新整理']);
     assert.match(items.at(-1).content,/^-# 更新於/);
     stats.paused.push('guild-1');
@@ -650,7 +712,7 @@ test('J.1.7 常駐面板按頻道列出今日與本月用量，分開設定與�
     assert.equal(render()[3].content, items[3].content);
     state.learning[11].retry = 2000;
     assert.match(render()[1].content,/本服暫停/);
-    assert.match(render()[3].content,/自主學習退避中/);
+    assert.match(render()[3].content,/學習退避中/);
 });
 
 test('額度重置時間在台灣時間元旦四點跨日及跨月', () => {
@@ -660,4 +722,57 @@ test('額度重置時間在台灣時間元旦四點跨日及跨月', () => {
     assert.equal(read(boundary - 1).monthly, boundary);
     assert.equal(read(boundary).reset, boundary + 86400000);
     assert.equal(read(boundary).monthly, Date.parse('2027-02-01T04:00:00+08:00'));
+});
+
+test('J.1.10 費用交叉篩選、雙向翻頁、前期未結及伺服器隔離', async t => {
+    const { ctx, dispatch, store, tick, panel } = await fixture(t);
+    const { month, day } = require('../util/aiChat/ledger').period(Date.now());
+    const entries = {};
+    for (let n = 1; n <= 26; n++) {
+        ctx.client.guilds.cache.set(String(n),{ name:'測試' });
+        entries[n] = { day,month,account:String(n),channel:'11',kind:'chat',provider:'deepseek',amount:1000 };
+    }
+    entries.old = { ...entries[1],month:'2020-02',pending:true };
+    await store.write('ledger',{ paused:[],entries });
+    await tick();
+    const message = await panel('owner');
+    const owner = { message,channelId:'90',user:{ id:'9' } };
+    const open = async name => (await dispatch({ ...owner,customId:action(message.payload,name) })).payload;
+    let view = await open('cost');
+    const click = async (key,value) => {
+        const i = await dispatch({ ...owner,customId:action(view,key),values:value ? [value] : undefined,
+            message:{ flags:{ has:() => true } }, async deferUpdate() { this.deferred = true; this.flags = MessageFlags.Ephemeral; } });
+        view = i.payload;
+    };
+    const content = () => JSON.stringify(view);
+    assert.equal(buttons(view)[0].options.length,25);
+    assert.ok(buttons(view).find(b => b.label === '清除篩選').disabled);
+    await click('next');
+    assert.match(content(),/第 2\/6 頁/);
+    await click('prev');
+    await click('choose','1');
+    await click('filter','chat');
+    assert.match(content(),/0\.026000.*0\.001000.*前期未結/);
+    await click('filter','learn');
+    assert.match(content(),/沒有符合/);
+    await click('clear');
+    await click('more');
+    assert.equal(buttons(view)[0].options.length,3);
+    await click('back');
+    view = await open('guild');
+    await click('more');
+    await click('back');
+    await click('choose','2');
+    assert.deepEqual((await store.read('ledger')).paused,[]);
+    const stale = view;
+    await click('switch');
+    assert.deepEqual((await store.read('ledger')).paused,['ownerGuild-2']);
+    assert.match(content(),/恢復此伺服器/);
+    await dispatch({ ...owner,customId:action(stale,'switch') });
+    assert.deepEqual((await store.read('ledger')).paused,['ownerGuild-2']);
+    await click('switch');
+    assert.deepEqual((await store.read('ledger')).paused,[]);
+    ctx.client.guilds.cache.delete('2');
+    await click('switch');
+    assert.deepEqual((await store.read('ledger')).paused,[]);
 });

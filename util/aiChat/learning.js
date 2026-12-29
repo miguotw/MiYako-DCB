@@ -232,7 +232,7 @@ function createLearning({ settings, guild, client, service, http, store, now = D
                     if (error.isValidationError || active.aborted || !await allowed()) throw error;
                     await save();
                 }
-                diag.info('自主學習完成 處理筆數=' + done.size);
+                diag.info('學習完成 處理筆數=' + done.size);
             }
         });
     }
@@ -245,7 +245,7 @@ function createLearning({ settings, guild, client, service, http, store, now = D
             try { await processBatch(id,batch,signal); }
             catch (error) {
                 if (signal.aborted) return;
-                diag.warn('自主學習暫停，保留進度', error);
+                diag.warn('學習暫停，保留進度', error);
                 await update(value => {
                     const b = value.learning?.[id];
                     if (b) b.retry = now() + 300000;

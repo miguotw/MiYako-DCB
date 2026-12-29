@@ -671,7 +671,7 @@ test('G 右鍵單次授權只讀本人當則，過期與編輯阻擋，未收錄
 test('G 右鍵教導先辨識本人隱私模式，舊訊息不送審也不公開提示', async t => {
     const f = await fixture(t, { group: true, settings: { memoryEnabled: true } });
     const i = { guildId: '1', channelId: '2', channel: f.channel, user: { id: author }, targetId: 'old' };
-    for (const [mode, message] of [['live', /僅參與即時對話.*單次確認.*重新發送/], ['out', /完全退出.*無法使用教導.*ai/]]) {
+    for (const [mode, message] of [['live', /即時對話.*單次確認.*重新發送/], ['out', /完全退出.*無法使用教導.*ai/]]) {
         f.state['guild-1'].modes[author] = mode;
         await assert.rejects(f.chat.teaching.prepare(i), message);
     }

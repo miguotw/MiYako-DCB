@@ -42,7 +42,7 @@ function runtimeOptions(settings, grants = new Map()) {
     if (!modelRef(settings.primaryModel).model) return;
     if (settings.learningEnabled && (!settings.memoryEnabled
         || !modelRef(settings.fallbackModel).model)) {
-        throw Error('自主學習需開啟記憶及備用模型');
+        throw Error('學習需開啟記憶及備用模型');
     }
     const providers = settings.allowedProviders ?? ['deepseek'];
     const prices = Object.fromEntries(names.map(name => [name, Object.create(null)]));

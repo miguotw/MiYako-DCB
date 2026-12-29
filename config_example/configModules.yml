@@ -61,7 +61,7 @@ aiChat:
     enabled: false
 
     learning:
-      # 啟用自主學習。須開啟記憶及備用模型，頻道與學習內容由管理員在面板設定。
+      # 啟用學習。須開啟記憶及備用模型，頻道與學習內容由管理員在面板設定。
       enabled: false
 
       trigger:
